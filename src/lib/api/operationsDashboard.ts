@@ -1,5 +1,6 @@
 import { getApiErrorMessage } from './session';
 import { QueryCache } from './queryCache';
+import { seeded } from '$lib/ssr/pageSeed';
 
 /**
  * Live operational snapshot for staff dashboards — `GET /api/dashboard/operations`.
@@ -35,6 +36,13 @@ export interface OperationsOverview {
 	};
 	itemsOut: number;
 	replacementsPending: number;
+	/** Stock needing attention; absent from older servers. */
+	stock?: {
+		low: number;
+		out: number;
+		underRepair: number;
+		countsAwaitingApproval: number;
+	};
 	queues: {
 		underReview: OperationsQueueItem[];
 		approved: OperationsQueueItem[];
@@ -52,12 +60,17 @@ const SNAPSHOT_KEY = 'overview';
  * clock alone, so it is never trusted for more than a minute regardless.
  */
 const snapshotCache = new QueryCache<OperationsOverview>({
-	topics: ['borrow_request_change', 'replacement_obligation_change'],
+	topics: ['borrow_request_change', 'replacement_obligation_change', 'inventory_change'],
 	staleAfterMs: 60_000
 });
 
+/** URL of the operations snapshot read. */
+export function operationsOverviewUrl(): string {
+	return '/api/dashboard/operations';
+}
+
 export function peekCachedOperationsOverview(): OperationsOverview | null {
-	return snapshotCache.peek(SNAPSHOT_KEY);
+	return snapshotCache.peek(SNAPSHOT_KEY) ?? seeded<OperationsOverview>(operationsOverviewUrl());
 }
 
 export async function fetchOperationsOverview(
@@ -67,7 +80,7 @@ export async function fetchOperationsOverview(
 	return snapshotCache.fetch(
 		SNAPSHOT_KEY,
 		async () => {
-			const res = await fetch('/api/dashboard/operations', {
+			const res = await fetch(operationsOverviewUrl(), {
 				credentials: 'include',
 				cache: 'no-store'
 			});

@@ -5,7 +5,7 @@ import type { BorrowRequestEvent, BorrowRequestEventName, BorrowRequestRecord } 
  * role's detail view, so the student, instructor, custodian, admin and
  * superadmin all see the same history.
  *
- * Happy path:  Submitted → Approved → Awaiting Preparation → Ready for Pickup
+ * Happy path:  Submitted → Approved → Being Prepared → Ready for Pickup
  *              → Released → Return Submitted → Inspected → Returned
  *
  * Times and names come from the request's recorded events, which name the
@@ -163,12 +163,12 @@ export function buildRequestTimeline(r: BorrowRequestRecord, options: TimelineOp
 	const pickupLabel = viewer === 'student' ? 'Picked Up' : 'Released to Student';
 
 	if (r.status === 'approved_instructor') {
-		add({ kind: 'preparing', label: 'Awaiting Preparation', state: 'current', at: null, actor: 'Custodian', note: 'Items being prepared' });
+		add({ kind: 'preparing', label: 'Being Prepared', state: 'current', at: null, actor: 'Custodian', note: 'Items being prepared' });
 	} else if (r.approvedAt && r.releasedAt) {
 		const took = duration(r.approvedAt, r.releasedAt);
 		add({
 			kind: 'preparing',
-			label: 'Awaiting Preparation',
+			label: 'Being Prepared',
 			state: 'complete',
 			// The wait starts the moment the request is approved.
 			at: r.approvedAt,
@@ -295,7 +295,7 @@ export function buildRequestTimeline(r: BorrowRequestRecord, options: TimelineOp
 	const reached = new Set(steps.map((s) => s.kind));
 	const upcoming: Array<[TimelineStepKind, string, string]> = [
 		['approved', 'Approved', instructor],
-		['preparing', 'Awaiting Preparation', 'Custodian'],
+		['preparing', 'Being Prepared', 'Custodian'],
 		['ready', 'Ready for Pickup', 'Custodian'],
 		['pickup', pickupLabel, viewer === 'student' ? student : 'Custodian'],
 		['return', 'Returned', student]

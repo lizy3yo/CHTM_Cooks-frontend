@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import logo from '$lib/assets/CHTM_LOGO.png';
+	import logo from '$lib/assets/CHTM_LOGO-96.webp';
 
 	const currentYear = new Date().getFullYear();
 	let activeSection = $state('introduction');

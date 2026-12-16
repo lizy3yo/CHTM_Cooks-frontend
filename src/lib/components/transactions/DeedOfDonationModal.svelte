@@ -240,7 +240,7 @@
 							/>
 						</div>
 					</div>
-					<p class="mt-2 text-xs text-gray-500">The amount is recorded. Nothing is added to stock.</p>
+					<p class="mt-2 text-xs text-gray-500">The amount is recorded. Nothing is added to the inventory.</p>
 				{:else}
 					<datalist id="deedItemNames">
 						{#each suggestions as name (name)}

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { user, authStore, justLoggedIn } from '$lib/stores/auth';
 	import { toastStore } from '$lib/stores/toast';
@@ -50,8 +49,11 @@
 	}
 
 	// ── state ─────────────────────────────────────────────────────────────────
-	const initialRequests = browser ? borrowRequestsAPI.peekCachedList({ limit: 100 }) : null;
-	const initialStats = browser ? statisticsAPI.peek('all') : null;
+	// From the cache, or from the data the server rendered this page with, so the
+	// first screen (also the server HTML) already shows the student's figures.
+	const initialRequests = borrowRequestsAPI.peekCachedList({ limit: 100 });
+	const initialStats = statisticsAPI.peek('all');
+	const initialNotifications = notificationsAPI.peekCachedList(10, 0);
 
 	let loading = $state(!initialRequests || !initialStats);
 	let trustScoreLoading = $state(!initialStats);
@@ -66,9 +68,11 @@
 	let currentTime = $state(new Date());
 
 	// ── notification widget state ──────────────────────────────────────────
-	let dashboardNotifications = $state<NotificationRecord[]>([]);
-	let notificationUnreadCount = $state(0);
-	let notificationsLoading = $state(true);
+	let dashboardNotifications = $state<NotificationRecord[]>(initialNotifications?.notifications ?? []);
+	let notificationUnreadCount = $state(initialNotifications?.unreadCount ?? 0);
+	let notificationsLoading = $state(!initialNotifications);
+	// Whether the request list has been read at least once (it can be empty).
+	let requestsLoaded = !!initialRequests;
 
 	// ── helpers ───────────────────────────────────────────────────────────────
 	function formatRequestCode(id: string) {
@@ -109,9 +113,9 @@
 			pending: 'Under Review',
 			approved: 'Approved',
 			ready: 'Ready for Pickup',
-			'picked-up': 'Currently Borrowed',
+			'picked-up': 'Borrowed',
 			'pending-return': 'Return Initiated',
-			missing: 'Item Missing',
+			missing: 'Missing',
 			returned: 'Returned',
 			cancelled: 'Cancelled',
 			rejected: 'Rejected'
@@ -155,7 +159,7 @@
 
 	/** `background` re-reads without putting the skeletons back up. */
 	async function loadDashboard(force = false, background = false) {
-		const hasCache = !!performanceStats && allRequests.length > 0;
+		const hasCache = !!performanceStats && requestsLoaded;
 
 		if (!background && (force || !hasCache)) {
 			trustScoreLoading = true;
@@ -182,6 +186,7 @@
 
 			if (requestsResult.status === 'fulfilled') {
 				allRequests = requestsResult.value.requests.map(mapToCard);
+				requestsLoaded = true;
 			} else {
 				console.error('[Dashboard] Failed to load requests:', requestsResult.reason);
 			}
@@ -714,7 +719,7 @@
 						class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-emerald-700 uppercase"
 					>
 						<CheckCircle2 size={12} />
-						<span>Completed Requests</span>
+						<span>Returned Requests</span>
 					</div>
 					<p class="mt-2 text-3xl font-bold text-emerald-700 sm:text-4xl">{metrics.returnedCount}</p>
 					<p class="mt-0.5 text-xs text-emerald-500">Successfully returned</p>

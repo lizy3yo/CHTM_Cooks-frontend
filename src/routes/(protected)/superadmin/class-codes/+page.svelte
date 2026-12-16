@@ -1,4 +1,6 @@
 <script lang="ts">
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
 	import SpreadsheetImportModal, { type ImportColumn } from '$lib/components/ui/SpreadsheetImportModal.svelte';
 	import { importsAPI, type ClassCodeImportRow } from '$lib/api/imports';
 	import { onMount } from 'svelte';
@@ -38,11 +40,21 @@
 	import { usersAPI, type UserResponse } from '$lib/api/users';
 	import { toastStore } from '$lib/stores/toast';
 	import { confirmStore } from '$lib/stores/confirm';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 
 	type Tab = 'all' | 'archived';
 
+	const saved = recallView<{
+		activeTab: Tab;
+		searchQuery: string;
+		selectedSemester: string;
+		selectedYear: string;
+		page: number;
+		archivedPage: number;
+	}>();
+
 	// ─── UI State ─────────────────────────────────────────────────────────────────
-	let activeTab = $state<Tab>('all');
+	let activeTab = $state<Tab>(saved.activeTab ?? 'all');
 	let sseConnected = $state(false);
 
 	// ─── Modal State ─────────────────────────────────────────────────────────────
@@ -52,14 +64,23 @@
 	// ─── List State ───────────────────────────────────────────────────────────────
 	let classCodes = $state<ClassCodeResponse[]>([]);
 	let archivedCodes = $state<ClassCodeResponse[]>([]);
-	let pagination = $state({ page: 1, limit: 24, total: 0, totalPages: 1 });
-	let archivedPagination = $state({ page: 1, limit: 24, total: 0, totalPages: 1 });
+	let pagination = $state({ page: saved.page ?? 1, limit: 24, total: 0, totalPages: 1 });
+	let archivedPagination = $state({ page: saved.archivedPage ?? 1, limit: 24, total: 0, totalPages: 1 });
 	let loading = $state(false);
 	let archivedLoading = $state(false);
-	let searchQuery = $state('');
-	let selectedSemester = $state('');
-	let selectedYear = $state('');
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let selectedSemester = $state(saved.selectedSemester ?? '');
+	let selectedYear = $state(saved.selectedYear ?? '');
 	let debounceTimer: ReturnType<typeof setTimeout>;
+
+	rememberView(() => ({
+		activeTab,
+		searchQuery,
+		selectedSemester,
+		selectedYear,
+		page: pagination.page,
+		archivedPage: archivedPagination.page
+	}));
 
 	// ─── Stats State ─────────────────────────────────────────────────────────────
 	let stats = $state<ClassCodeStats>({
@@ -175,9 +196,31 @@
 
 	// ─── Lifecycle ────────────────────────────────────────────────────────────────
 	let unsubscribeSSE: (() => void) | null = null;
+
+	// First render (server and hydration): start from the cache or the server
+	// seed, so the class list and stat cards render with data.
+	hydrateFromCache();
+	{
+		const cachedStats = classCodesAPI.peekCachedStats();
+		if (cachedStats) stats = cachedStats;
+	}
+	// Only reachable on a return visit (the server always renders the 'all' tab).
+	function hydrateArchivedFromCache(): void {
+		if (activeTab !== 'archived') return;
+		const cached = classCodesAPI.peekCachedList({
+			archived: true,
+			page: archivedPagination.page,
+			limit: archivedPagination.limit
+		});
+		if (!cached) return;
+		archivedCodes = cached.classCodes;
+		archivedPagination = cached.pagination;
+	}
+	hydrateArchivedFromCache();
+
 	onMount(() => {
-		hydrateFromCache();
 		void loadClasses(classCodes.length === 0, false);
+		if (activeTab === 'archived') void loadArchived(archivedCodes.length === 0, false);
 		void loadStats(false);
 		void loadInstructors();
 		void loadStudents();
@@ -1602,99 +1645,47 @@
 	<!-- ── ALL CLASSES TAB ─────────────────────────────────────────────────── -->
 	{#if activeTab === 'all'}
 		<!-- Stats Cards -->
-		<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-			{#if loading && classCodes.length === 0}
-				{#each Array(4) as _}
-					<div class="rounded-lg bg-white p-3 shadow sm:p-5">
-						<div class="animate-pulse space-y-2">
-							<div class="h-3 w-20 rounded bg-gray-200"></div>
-							<div class="h-7 w-12 rounded bg-gray-200"></div>
-							<div class="h-3 w-28 rounded bg-gray-200"></div>
-						</div>
-					</div>
-				{/each}
-			{:else}
-			<button
-				type="button"
+		<StatBar class="grid-cols-2 lg:grid-cols-4">
+			<StatCard
+				loading={loading && classCodes.length === 0}
+				label="Total Classes"
+				value={stats.totalClasses}
+				hint={`${stats.activeClasses} active · ${stats.archivedClasses} archived`}
+				active={(!selectedSemester && !selectedYear && !searchQuery)}
 				onclick={() => {
 					selectedSemester = '';
 					selectedYear = '';
 					searchQuery = '';
 					onFilterChange();
 				}}
-				class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-gray-500/20 cursor-pointer sm:p-5
-				{(!selectedSemester && !selectedYear && !searchQuery) ? 'border border-gray-300 bg-gray-50/50 ring-1 ring-gray-200 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-gray-200/50 hover:bg-gray-50/50'}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Total Classes</p>
-						<p class="mt-1 text-2xl font-semibold text-gray-900 sm:mt-2 sm:text-3xl">{stats.totalClasses}</p>
-						<p class="mt-0.5 text-xs text-gray-500">{stats.activeClasses} active · {stats.archivedClasses} archived</p>
-					</div>
-					<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gray-100 sm:h-12 sm:w-12">
-						<BookOpen size={18} class="text-gray-600 sm:hidden" aria-hidden="true" />
-						<BookOpen size={24} class="hidden text-gray-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
-			<button
-				type="button"
+			/>
+			<StatCard
+				loading={loading && classCodes.length === 0}
+				label="Total Students"
+				value={stats.totalStudents.toLocaleString()}
+				hint="Enrolled across all classes"
 				onclick={() => goto('/superadmin/users?role=student')}
-				class="w-full text-left rounded-lg p-3 bg-white border border-transparent shadow hover:shadow-md hover:border-pink-200/50 hover:bg-gray-50/50 transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-pink-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Total Students</p>
-						<p class="mt-1 text-2xl font-semibold text-pink-600 sm:mt-2 sm:text-3xl">{stats.totalStudents.toLocaleString()}</p>
-						<p class="mt-0.5 text-xs text-gray-500">Enrolled across all classes</p>
-					</div>
-					<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 sm:h-12 sm:w-12">
-						<GraduationCap size={18} class="text-pink-600 sm:hidden" aria-hidden="true" />
-						<GraduationCap size={24} class="hidden text-pink-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
-			<button
-				type="button"
+			/>
+			<StatCard
+				loading={loading && classCodes.length === 0}
+				label="Average Class Size"
+				value={stats.avgClassSize}
+				hint="Students per class"
 				onclick={() => {
 					selectedSemester = '';
 					selectedYear = '';
 					searchQuery = '';
 					onFilterChange();
 				}}
-				class="w-full text-left rounded-lg p-3 bg-white border border-transparent shadow hover:shadow-md hover:border-purple-200/50 hover:bg-gray-50/50 transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-purple-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Average Class Size</p>
-						<p class="mt-1 text-2xl font-semibold text-purple-600 sm:mt-2 sm:text-3xl">{stats.avgClassSize}</p>
-						<p class="mt-0.5 text-xs text-gray-500">Students per class</p>
-					</div>
-					<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-purple-100 sm:h-12 sm:w-12">
-						<BarChart3 size={18} class="text-purple-600 sm:hidden" aria-hidden="true" />
-						<BarChart3 size={24} class="hidden text-purple-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
-			<button
-				type="button"
+			/>
+			<StatCard
+				loading={loading && classCodes.length === 0}
+				label="Assigned Instructors"
+				value={stats.totalInstructors}
+				hint="Teaching this semester"
 				onclick={() => goto('/superadmin/users?role=instructor')}
-				class="w-full text-left rounded-lg p-3 bg-white border border-transparent shadow hover:shadow-md hover:border-blue-200/50 hover:bg-gray-50/50 transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Assigned Instructors</p>
-						<p class="mt-1 text-2xl font-semibold text-blue-600 sm:mt-2 sm:text-3xl">{stats.totalInstructors}</p>
-						<p class="mt-0.5 text-xs text-gray-500">Teaching this semester</p>
-					</div>
-					<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 sm:h-12 sm:w-12">
-						<UserCheck size={18} class="text-blue-600 sm:hidden" aria-hidden="true" />
-						<UserCheck size={24} class="hidden text-blue-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
-			{/if}
-		</div>
+			/>
+					</StatBar>
 
 		<!-- Filters -->
 		<div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { sizedItemImage, EAGER_IMAGE_COUNT } from '$lib/utils/itemImage';
 	import { onMount } from 'svelte';
 	import SearchWithHistory from '$lib/components/ui/SearchWithHistory.svelte';
 	import { user } from '$lib/stores/auth';
@@ -9,10 +10,37 @@
 	import CatalogItemModal from '$lib/components/ui/CatalogItemModal.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import ItemBorrowersModal from '$lib/components/ui/ItemBorrowersModal.svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
+
+	// Where the instructor was on this page last time (search, filters, sort,
+	// layout, page number); empty on a fresh load and on the server.
+	const saved = recallView<{
+		viewMode: 'grid' | 'list';
+		searchQuery: string;
+		selectedCategory: string;
+		selectedAvailability: string;
+		selectedCondition: string;
+		sortBy: string;
+		currentPage: number;
+	}>();
 
 	// UI State
-	let viewMode = $state<'grid' | 'list'>('grid');
-	let isLoading = $state(true);
+	let viewMode = $state<'grid' | 'list'>(saved.viewMode ?? 'grid');
+	const progressivePageSize = 20;
+	// First render (server and hydration): start from the cache or the server
+	// seed for the first page, with the same filters onMount loads. A remembered
+	// view only exists after a client-side visit, so the server render and
+	// hydration both use the defaults.
+	const initialCatalog = catalogAPI.peekCachedCatalog({
+		search: saved.searchQuery || undefined,
+		category:
+			saved.selectedCategory && saved.selectedCategory !== 'all' ? saved.selectedCategory : undefined,
+		availability: (saved.selectedAvailability as CatalogFilters['availability']) || 'all',
+		sortBy: (saved.sortBy as CatalogFilters['sortBy']) || 'name',
+		page: 1,
+		limit: progressivePageSize
+	});
+	let isLoading = $state(!initialCatalog);
 	let error = $state<string | null>(null);
 	let selectedItem = $state<CatalogItem | null>(null);
 	let showFullImage = $state(false);
@@ -32,15 +60,15 @@
 	let saveSuccess = $state(false);
 
 	// Filter State
-	let searchQuery = $state('');
-	let selectedCategory = $state('all');
-	let selectedAvailability = $state('all');
-	let selectedCondition = $state('all');
-	let sortBy = $state('name');
-	let currentPage = $state(1);
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let selectedCategory = $state(saved.selectedCategory ?? 'all');
+	let selectedAvailability = $state(saved.selectedAvailability ?? 'all');
+	let selectedCondition = $state(saved.selectedCondition ?? 'all');
+	let sortBy = $state(saved.sortBy ?? 'name');
+	let currentPage = $state(saved.currentPage ?? 1);
 
 	// Data State & Progressive Loading Controls
-	let catalogData = $state<CatalogResponse | null>(null);
+	let catalogData = $state<CatalogResponse | null>(initialCatalog);
 	let allItems = $derived.by(() => {
 		if (!catalogData) return [];
 		const items = [...catalogData.items];
@@ -59,8 +87,7 @@
 	});
 	let categories = $derived.by(() => catalogData?.categories ?? []);
 	let inFlightLoadId = 0;
-	const progressivePageSize = 20;
-	
+
 	// Edit form state
 	let editForm = $state({
 		name: '',
@@ -109,7 +136,7 @@
 		{ value: 'available', label: 'Available' },
 		{ value: 'borrowed', label: 'Borrowed' },
 		{ value: 'maintenance', label: 'In Maintenance' },
-		{ value: 'outofstock', label: 'Out of Stock' }
+		{ value: 'outofstock', label: 'None available' }
 	];
 
 	const conditionOptions = [
@@ -421,16 +448,22 @@
 		};
 	});
 	
-	// Reset to page 1 when filters or view mode changes
-	$effect(() => {
-		searchQuery;
-		selectedCategory;
-		selectedAvailability;
-		selectedCondition;
-		sortBy;
-		viewMode;
-		currentPage = 1;
-	});
+	// Reset to page 1 when filters or view mode changes (not on open: that would
+	// undo a remembered page number).
+	onViewChange(
+		() => [searchQuery, selectedCategory, selectedAvailability, selectedCondition, sortBy, viewMode],
+		() => (currentPage = 1)
+	);
+
+	rememberView(() => ({
+		viewMode,
+		searchQuery,
+		selectedCategory,
+		selectedAvailability,
+		selectedCondition,
+		sortBy,
+		currentPage
+	}));
 </script>
 
 <svelte:window
@@ -755,7 +788,7 @@
 	<!-- Grid View -->
 	{#if !isLoading && viewMode === 'grid' && filteredItems.length > 0}
 		<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 lg:gap-3">
-			{#each filteredItems as item (item.id)}
+			{#each filteredItems as item, i (item.id)}
 				{#if item.isPlaceholder}
 					<div class="animate-pulse overflow-hidden rounded-lg bg-white shadow-sm">
 						<div class="aspect-4/3 bg-gray-200"></div>
@@ -776,7 +809,7 @@
 					>
 						<div class="relative aspect-4/3 overflow-hidden bg-gray-100 flex items-center justify-center w-full">
 							{#if item.picture}
-								<img src={item.picture} alt={item.name} class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" loading="lazy" />
+								<img src={sizedItemImage(item.picture, 220)} alt={item.name} width="220" height="165" class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" loading={i < EAGER_IMAGE_COUNT ? 'eager' : 'lazy'} fetchpriority={i < EAGER_IMAGE_COUNT ? 'high' : 'auto'} />
 							{:else}
 								<svg class="h-10 w-10 sm:h-12 sm:w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
@@ -842,7 +875,7 @@
 
 						<div class="h-12 w-12 shrink-0 overflow-hidden rounded-md bg-gray-100 sm:h-14 sm:w-14 flex items-center justify-center">
 							{#if item.picture}
-								<img src={item.picture} alt={item.name} class="h-full w-full object-cover" loading="lazy" />
+								<img src={sizedItemImage(item.picture, 56)} alt={item.name} width="56" height="56" class="h-full w-full object-cover" loading={i < EAGER_IMAGE_COUNT ? 'eager' : 'lazy'} />
 							{:else}
 								<svg class="h-6 w-6 sm:h-7 sm:w-7 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />

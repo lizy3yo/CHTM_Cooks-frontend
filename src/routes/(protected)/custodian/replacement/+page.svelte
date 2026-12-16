@@ -1,4 +1,7 @@
 <script lang="ts">
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
+	import { statusLabel, statusBadge } from '$lib/utils/statusDisplay';
 	import { onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { browser } from '$app/environment';
@@ -31,13 +34,27 @@
 	import { catalogAPI } from '$lib/api/catalog';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import { Package, AlertCircle, CheckCircle2, TrendingUp } from 'lucide-svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 
-	let activeTab = $state<'donations' | 'replacements' | 'adjustments' | 'borrowers'>('donations');
-	
+	type ReplacementTab = 'donations' | 'replacements' | 'adjustments' | 'borrowers';
+	// Where the custodian was on this page last time (tab, filters, searches,
+	// layout, page number); empty on a fresh load. ?tab= / ?item= still win.
+	const saved = recallView<{
+		activeTab: ReplacementTab;
+		replacementsFilter: 'pending' | 'replaced' | 'all';
+		viewMode: 'card' | 'list';
+		donationsSearch: string;
+		borrowersSearch: string;
+		selectedItemIdFilter: string | null;
+		currentPage: number;
+	}>();
+
+	let activeTab = $state<ReplacementTab>(saved.activeTab ?? 'donations');
+
 	let borrowersList = $state<any[]>([]);
 	let borrowersLoading = $state(false);
-	let borrowersSearch = $state('');
-	let selectedItemIdFilter = $state<string | null>(null);
+	let borrowersSearch = $state(saved.borrowersSearch ?? '');
+	let selectedItemIdFilter = $state<string | null>(saved.selectedItemIdFilter ?? null);
 
 	async function loadActiveBorrowers() {
 		borrowersLoading = true;
@@ -76,33 +93,11 @@
 	}
 
 	function getBorrowerStatusColor(status: string): string {
-		switch (status) {
-			case 'borrowed':
-				return 'bg-blue-50 text-blue-700 ring-blue-600/10';
-			case 'pending_return':
-				return 'bg-amber-50 text-amber-700 ring-amber-600/10';
-			case 'pending_appeal':
-				return 'bg-purple-50 text-purple-700 ring-purple-600/10';
-			case 'missing':
-				return 'bg-rose-50 text-rose-700 ring-rose-600/10';
-			default:
-				return 'bg-gray-50 text-gray-700 ring-gray-600/10';
-		}
+		return statusBadge(status);
 	}
 
 	function formatBorrowerStatus(status: string): string {
-		switch (status) {
-			case 'borrowed':
-				return 'Checked Out';
-			case 'pending_return':
-				return 'Pending Return';
-			case 'pending_appeal':
-				return 'In Appeal';
-			case 'missing':
-				return 'Missing';
-			default:
-				return status.replace(/_/g, ' ');
-		}
+		return statusLabel(status);
 	}
 
 	const filteredBorrowers = $derived.by(() => {
@@ -128,8 +123,8 @@
 			void loadActiveBorrowers();
 		}
 	});
-	let replacementsFilter = $state<'pending' | 'replaced' | 'all'>('pending');
-	let viewMode = $state<'card' | 'list'>('list');
+	let replacementsFilter = $state<'pending' | 'replaced' | 'all'>(saved.replacementsFilter ?? 'pending');
+	let viewMode = $state<'card' | 'list'>(saved.viewMode ?? 'list');
 	let obligations = $state<ReplacementObligation[]>([]);
 	let itemPictureCache = $state<Map<string, string>>(new Map());
 	let isLoading = $state(false);
@@ -138,7 +133,7 @@
 	let accountabilityLoading = $state(true);
 	let adjustmentsLoading = $state(true);
 	let error = $state<string | null>(null);
-	let currentPage = $state(1);
+	let currentPage = $state(saved.currentPage ?? 1);
 	const itemsPerPageByRequest = 5; // Cards view - max 5 cards
 	const itemsPerPageByItem = 10; // Table/List view
 	const itemsPerPageDonations = 10; // Donations table
@@ -192,10 +187,10 @@
 	// Donations real data
 	let donations = $state<DonationResponse[]>([]);
 	let donationsLoading = $state(false);
-	let donationsSearch = $state('');
+	let donationsSearch = $state(saved.donationsSearch ?? '');
 	let showDonationModal = $state(false);
 
-	// Donation modal â€” step & mode
+	// Donation modal — step & mode
 	type DonationMode = 'new_item' | 'add_to_existing';
 	let donationMode = $state<DonationMode>('new_item');
 
@@ -385,6 +380,39 @@
 		}).length
 	);
 
+	// First render (server and hydration): pick the tab from the URL and start
+	// from the cache or the server seed, so the page renders with its data.
+	// (The mount-time reconcile() POST drops the seed hand-off, so the mount
+	// reads themselves still go to the network.)
+	{
+		const tabParam = get(page).url.searchParams.get('tab');
+		if (tabParam === 'replacements') {
+			activeTab = 'replacements';
+		} else if (tabParam === 'borrowers') {
+			activeTab = 'borrowers';
+			selectedItemIdFilter = get(page).url.searchParams.get('item');
+		}
+		// A link to a different tab than the remembered one starts at its first page.
+		if ((tabParam === 'replacements' || tabParam === 'borrowers') && tabParam !== saved.activeTab) {
+			currentPage = 1;
+		}
+	}
+	const cachedObligations = replacementObligationsAPI.peekCachedObligations({ limit: 500 });
+	// With a remembered donations search, paint that search's cached results.
+	const cachedDonations = donationsAPI.peekCachedDonations({
+		search: saved.donationsSearch || undefined,
+		limit: 200
+	});
+	const hasObligationsCache = !!cachedObligations;
+	const hasDonationsCache = !!cachedDonations;
+	if (cachedObligations) obligations = cachedObligations.obligations;
+	if (cachedDonations) donations = cachedDonations.donations;
+	cardsLoading = !hasObligationsCache || !hasDonationsCache;
+	donationsTabLoading = !hasDonationsCache;
+	accountabilityLoading = !hasObligationsCache;
+	adjustmentsLoading = !hasDonationsCache;
+	isLoading = !hasObligationsCache || !hasDonationsCache;
+
 	let unsubscribeDonations: (() => void) | null = null;
 	let unsubscribereplacement: (() => void) | null = null;
 	let unsubscribeInventory: (() => void) | null = null;
@@ -516,35 +544,10 @@
 	onMount(() => {
 		isMounted = true;
 
-		const tabParam = get(page).url.searchParams.get('tab');
-		if (tabParam === 'replacements') {
-			activeTab = 'replacements';
-		} else if (tabParam === 'borrowers') {
-			activeTab = 'borrowers';
-			selectedItemIdFilter = get(page).url.searchParams.get('item');
-		}
-
-		// Initialize from cache if available, otherwise show loading
-		const cachedObligations = replacementObligationsAPI.peekCachedObligations({ limit: 500 });
-		const cachedDonations = donationsAPI.peekCachedDonations({ limit: 200 });
-
+		// Tab, cached/seeded data and loading flags were set during init (above).
 		if (cachedObligations) {
-			obligations = cachedObligations.obligations;
 			void backfillItemPictures();
 		}
-		if (cachedDonations) {
-			donations = cachedDonations.donations;
-		}
-
-		// Initialize loading states based on cache presence
-		const hasObligationsCache = !!cachedObligations;
-		const hasDonationsCache = !!cachedDonations;
-
-		cardsLoading = !hasObligationsCache || !hasDonationsCache;
-		donationsTabLoading = !hasDonationsCache;
-		accountabilityLoading = !hasObligationsCache;
-		adjustmentsLoading = !hasDonationsCache;
-		isLoading = cardsLoading || donationsTabLoading || accountabilityLoading || adjustmentsLoading;
 
 		// Sequential data offload loading using Promise.allSettled
 		(async () => {
@@ -560,7 +563,7 @@
 					// Served from cache while current; the realtime hub flags
 					// either list the moment it changes.
 					replacementObligationsAPI.getObligations({ limit: 500 }),
-					donationsAPI.getAll({ limit: 200 })
+					donationsAPI.getAll({ search: donationsSearch || undefined, limit: 200 })
 				]);
 				if (cardsResult[0].status === 'fulfilled') {
 					obligations = cardsResult[0].value.obligations;
@@ -576,7 +579,7 @@
 					donationsTabLoading = true;
 				}
 				const donationsResult = await Promise.allSettled([
-					donationsAPI.getAll({ limit: 200 })
+					donationsAPI.getAll({ search: donationsSearch || undefined, limit: 200 })
 				]);
 				if (donationsResult[0].status === 'fulfilled') {
 					donations = donationsResult[0].value.donations;
@@ -601,7 +604,7 @@
 					adjustmentsLoading = true;
 				}
 				const adjustmentsResult = await Promise.allSettled([
-					donationsAPI.getAll({ limit: 200 })
+					donationsAPI.getAll({ search: donationsSearch || undefined, limit: 200 })
 				]);
 				if (adjustmentsResult[0].status === 'fulfilled') {
 					donations = adjustmentsResult[0].value.donations;
@@ -713,7 +716,7 @@
 		if (missingIds.size === 0) return;
 
 		try {
-			const response = await catalogAPI.getCatalog({ availability: 'all', limit: 300 });
+			const response = await catalogAPI.getFullCatalog({ availability: 'all' });
 			const next = new Map(itemPictureCache);
 			for (const catalogItem of response.items) {
 				if (missingIds.has(catalogItem.id) && catalogItem.picture) {
@@ -1253,12 +1256,29 @@
 		}
 	}
 
-	// Reset to page 1 when filters or view changes
+	// Reset to page 1 when filters or view changes (not on open: that would undo
+	// a remembered page number).
+	onViewChange(() => [replacementsFilter, viewMode, activeTab], () => (currentPage = 1));
+
+	// A remembered page past the end (the list shrank meanwhile): show the last
+	// one. Only against loaded data; an empty list has no pages to clamp to.
 	$effect(() => {
-		if (replacementsFilter || viewMode || activeTab) {
-			currentPage = 1;
-		}
+		if (isLoading) return;
+		let maxPages = totalPages;
+		if (activeTab === 'donations') maxPages = totalDonationsPages;
+		else if (activeTab === 'replacements' && viewMode === 'card') maxPages = totalRequestPages;
+		if (maxPages >= 1 && currentPage > maxPages) currentPage = maxPages;
 	});
+
+	rememberView(() => ({
+		activeTab,
+		replacementsFilter,
+		viewMode,
+		donationsSearch,
+		borrowersSearch,
+		selectedItemIdFilter,
+		currentPage
+	}));
 </script>
 
 <div class="space-y-6">
@@ -1271,89 +1291,32 @@
 	</div>
 
 	<!-- Stats Overview -->
-	<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-		{#if cardsLoading}
-			{#each Array(3) as _}
-				<div class="rounded-lg bg-white p-3 shadow sm:p-5">
-					<div class="flex items-center justify-between gap-2">
-						<div class="min-w-0 space-y-2">
-							<Skeleton class="h-3.5 w-32" />
-							<Skeleton class="h-8 w-24" />
-						</div>
-						<Skeleton class="h-9 w-9 rounded-full sm:h-12 sm:w-12" />
-					</div>
-				</div>
-			{/each}
-		{:else}
-			<button
-				type="button"
+	<StatBar class="grid-cols-3">
+			<StatCard
+				loading={cardsLoading}
+				label="Donated Items"
+				value={totalDonatedItems.toLocaleString()}
+				hint={`${uniqueItemTypes} type${uniqueItemTypes !== 1 ? 's' : ''}`}
 				onclick={() => { activeTab = 'donations'; }}
-				class="rounded-lg border border-pink-200 bg-pink-50 p-3 shadow-sm hover:shadow-md hover:border-pink-300/60 hover:bg-pink-100/30 transition-all duration-200 active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-pink-500/20 sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Donated Items</p>
-						<p class="mt-1 text-2xl font-semibold text-pink-600 sm:mt-2 sm:text-3xl">
-							{totalDonatedItems.toLocaleString()}
-						</p>
-						<p class="mt-0.5 text-xs text-gray-500">
-							{uniqueItemTypes} type{uniqueItemTypes !== 1 ? 's' : ''}
-						</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 sm:h-12 sm:w-12"
-					>
-						<Package size={18} class="text-pink-600 sm:hidden" />
-						<Package size={24} class="hidden text-pink-600 sm:block" />
-					</div>
-				</div>
-			</button>
+			/>
 
-			<button
-				type="button"
+			<StatCard
+				loading={cardsLoading}
+				label="Pending Replacements"
+				value={obligationCounts.pending}
+				hint="Awaiting resolution"
+				tone="attention"
 				onclick={() => { activeTab = 'replacements'; replacementsFilter = 'pending'; }}
-				class="rounded-lg border border-orange-200 bg-orange-50 p-3 shadow-sm hover:shadow-md hover:border-orange-300/60 hover:bg-orange-100/30 transition-all duration-200 active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-orange-500/20 sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Pending Replacements</p>
-						<p class="mt-1 text-2xl font-semibold text-orange-600 sm:mt-2 sm:text-3xl">
-							{obligationCounts.pending}
-						</p>
-						<p class="mt-0.5 text-xs text-gray-500">Awaiting resolution</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-orange-100 sm:h-12 sm:w-12"
-					>
-						<AlertCircle size={18} class="text-orange-600 sm:hidden" />
-						<AlertCircle size={24} class="hidden text-orange-600 sm:block" />
-					</div>
-				</div>
-			</button>
+			/>
 
-			<button
-				type="button"
+			<StatCard
+				loading={cardsLoading}
+				label="Resolved Replacements"
+				value={obligationCounts.replaced}
+				hint="Items replaced"
 				onclick={() => { activeTab = 'replacements'; replacementsFilter = 'replaced'; }}
-				class="rounded-lg border border-green-200 bg-green-50 p-3 shadow-sm hover:shadow-md hover:border-green-300/60 hover:bg-green-100/30 transition-all duration-200 active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-green-500/20 sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Resolved Replacements</p>
-						<p class="mt-1 text-2xl font-semibold text-green-600 sm:mt-2 sm:text-3xl">
-							{obligationCounts.replaced}
-						</p>
-						<p class="mt-0.5 text-xs text-gray-500">Items replaced</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-green-100 sm:h-12 sm:w-12"
-					>
-						<CheckCircle2 size={18} class="text-green-600 sm:hidden" />
-						<CheckCircle2 size={24} class="hidden text-green-600 sm:block" />
-					</div>
-				</div>
-			</button>
-		{/if}
-	</div>
+			/>
+			</StatBar>
 
 	<!-- Tabs Navigation -->
 	<div class="border-b border-gray-200">
@@ -1905,9 +1868,9 @@
 						<!-- Header row -->
 						<div class="flex items-center justify-between">
 							<div>
-								<h3 class="text-lg font-semibold text-gray-900">Stock Adjustments</h3>
+								<h3 class="text-lg font-semibold text-gray-900">Count Adjustments</h3>
 								<p class="mt-0.5 text-sm text-gray-500">
-									Audit and track manual stock level updates, restocks, damages, and loss reconciliations.
+									Audit and track manual count updates, additions, damages, and loss reconciliations.
 								</p>
 							</div>
 						</div>
@@ -1981,7 +1944,7 @@
 						<!-- Stock Adjustments List -->
 						<div>
 							{#if donationsLoading}
-								<div class="space-y-3" role="status" aria-label="Loading stock adjustments">
+								<div class="space-y-3" role="status" aria-label="Loading count adjustments">
 									{#each Array(4) as _}
 										<div
 											class="flex items-center gap-4 rounded-xl border border-gray-200 bg-white p-4"
@@ -2014,7 +1977,7 @@
 												d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
 											></path>
 										</svg>
-										<h3 class="mt-4 text-lg font-medium text-gray-900">No stock adjustments yet</h3>
+										<h3 class="mt-4 text-lg font-medium text-gray-900">No count adjustments yet</h3>
 										<p class="mt-2 text-sm text-gray-500">
 											Manual stock level increases and decreases performed in the Inventory page will be tracked and audited here.
 										</p>
@@ -2049,7 +2012,7 @@
 																? 'bg-emerald-100 text-emerald-700'
 																: 'bg-red-100 text-red-700'}"
 														>
-															{isAdd ? 'Restock / Add' : 'Damage / Subtract'}
+															{isAdd ? 'Add pieces' : 'Damage / Subtract'}
 														</span>
 													</div>
 													<div class="mt-4 flex flex-wrap items-center gap-4 text-xs text-gray-500">
@@ -2212,7 +2175,7 @@
 																	? 'bg-emerald-100 text-emerald-700'
 																	: 'bg-red-100 text-red-700'}"
 															>
-																{isAdd ? 'Restock / Add' : 'Damage / Subtract'}
+																{isAdd ? 'Add pieces' : 'Damage / Subtract'}
 															</span>
 														</td>
 														<!-- Qty Change -->
@@ -3296,7 +3259,7 @@
 								d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
 							></path></svg
 						>
-						<span class="text-sm">Loading inventoryâ€¦</span>
+						<span class="text-sm">Loading inventory…</span>
 					</div>
 				{:else if donationMode === 'new_item'}
 					<div>
@@ -3482,7 +3445,7 @@
 							<input
 								type="search"
 								bind:value={inventorySearch}
-								placeholder="Search itemsâ€¦"
+								placeholder="Search items…"
 								class="w-full rounded-lg border border-gray-300 py-2 pr-3 pl-9 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none"
 							/>
 						</div>
@@ -3511,7 +3474,7 @@
 											<p class="text-sm font-semibold text-gray-700">
 												{getInventoryCurrentStock(item).toLocaleString()}
 											</p>
-											<p class="text-xs text-gray-400">in stock</p>
+											<p class="text-xs text-gray-400">available</p>
 										</div>
 									</button>
 								{/each}
@@ -3533,7 +3496,7 @@
 										d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
 									/></svg
 								>
-								Selected: <span class="font-semibold">{selectedInventoryItem.name}</span> â€”
+								Selected: <span class="font-semibold">{selectedInventoryItem.name}</span> —
 								current stock: {getInventoryCurrentStock(selectedInventoryItem)}
 							</div>
 						{/if}
@@ -3643,7 +3606,7 @@
 								d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
 							></path></svg
 						>
-						Recordingâ€¦
+						Recording…
 					{:else}
 						{donationMode === 'new_item'
 							? 'Record & Add to Inventory'
@@ -3685,7 +3648,7 @@
 						Add Quantity
 					</h2>
 					<p class="mt-0.5 text-xs text-gray-500">
-						{selectedDonationForQty.itemName} Â· current qty: {selectedDonationForQty.quantity.toLocaleString()}{selectedDonationForQty.unit
+						{selectedDonationForQty.itemName} · current qty: {selectedDonationForQty.quantity.toLocaleString()}{selectedDonationForQty.unit
 							? ` ${selectedDonationForQty.unit}`
 							: ''}
 					</p>
@@ -3788,7 +3751,7 @@
 								d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
 							></path>
 						</svg>
-						Updatingâ€¦
+						Updating…
 					{:else}
 						Add Quantity
 					{/if}
@@ -3847,7 +3810,7 @@
 									id="donation-modal-title"
 									class="text-lg font-bold text-gray-900 sm:text-xl md:text-2xl"
 								>
-									{selectedDonation.donorName === 'Custodian Stock Adjustment' ? 'Stock Adjustment Details' : 'Donation Details'}
+									{selectedDonation.donorName === 'Custodian Stock Adjustment' ? 'Count Adjustment Details' : 'Donation Details'}
 								</h2>
 								<p class="mt-0.5 font-mono text-xs font-semibold {selectedDonation.donorName === 'Custodian Stock Adjustment' ? 'text-blue-600' : 'text-emerald-600'} sm:text-sm">
 									{selectedDonation.receiptNumber}
@@ -3925,7 +3888,7 @@
 									{:else}
 										<p class="mt-1 text-sm text-gray-600">
 											{#if selectedDonation.donorName === 'Custodian Stock Adjustment'}
-												Type: <span class="font-semibold text-gray-900">Manual Stock Adjustment</span>
+												Type: <span class="font-semibold text-gray-900">Manual Count Adjustment</span>
 											{:else}
 												Donated by <span class="font-semibold text-gray-900"
 													>{selectedDonation.donorName}</span
@@ -3942,7 +3905,7 @@
 													: 'bg-red-50 text-red-700 ring-red-200'}"
 											>
 												<span class="h-1.5 w-1.5 rounded-full bg-current"></span>
-												{isAdd ? 'Restock / Add' : 'Damage / Subtract'}
+												{isAdd ? 'Add pieces' : 'Damage / Subtract'}
 											</span>
 										{:else}
 											<span

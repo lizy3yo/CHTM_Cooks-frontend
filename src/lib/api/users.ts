@@ -6,6 +6,7 @@
 import { subscribeToTopic, type RealtimeReason, type RealtimeTopic } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -49,6 +50,8 @@ export interface UsersListResponse {
 		total: number;
 		totalPages: number;
 	};
+	/** Every user, counted by role (not just this page). */
+	roleCounts?: Partial<Record<UserRole, number>>;
 }
 
 export interface CreateUserRequest {
@@ -150,6 +153,24 @@ function buildListCacheKey(params: {
 	].join(':');
 }
 
+/** URL of the users list read (no `_t` cache-buster). */
+export function usersListUrl(
+	params: { role?: UserRole; search?: string; page?: number; limit?: number } = {}
+): string {
+	const searchParams = new URLSearchParams();
+	if (params.role) searchParams.set('role', params.role);
+	if (params.search) searchParams.set('search', params.search);
+	if (params.page) searchParams.set('page', String(params.page));
+	if (params.limit) searchParams.set('limit', String(params.limit));
+	const query = searchParams.toString();
+	return `/api/users${query ? `?${query}` : ''}`;
+}
+
+/** URL of the single user read (no `_t` cache-buster). */
+export function userDetailUrl(userId: string): string {
+	return `/api/users/${userId}`;
+}
+
 function invalidateAllCaches(): void {
 	listCache.markStale();
 	detailCache.markStale();
@@ -170,15 +191,8 @@ export const usersAPI = {
 			forceRefresh?: boolean;
 		} = {}
 	): Promise<UsersListResponse> {
-		const searchParams = new URLSearchParams();
-		if (params.role) searchParams.set('role', params.role);
-		if (params.search) searchParams.set('search', params.search);
-		if (params.page) searchParams.set('page', String(params.page));
-		if (params.limit) searchParams.set('limit', String(params.limit));
-		if (params.forceRefresh) searchParams.set('_t', String(Date.now()));
-
-		const query = searchParams.toString();
-		const url = `/api/users${query ? `?${query}` : ''}`;
+		let url = usersListUrl(params);
+		if (params.forceRefresh) url += `${url.includes('?') ? '&' : '?'}_t=${Date.now()}`;
 		const cacheKey = buildListCacheKey(params);
 		const inFlightKey = `list:${cacheKey}`;
 
@@ -219,7 +233,7 @@ export const usersAPI = {
 			if (existing) return existing;
 		}
 
-		const url = forceRefresh ? `/api/users/${userId}?_t=${Date.now()}` : `/api/users/${userId}`;
+		const url = forceRefresh ? `${userDetailUrl(userId)}?_t=${Date.now()}` : userDetailUrl(userId);
 		const req = (async () => {
 			const res = await fetch(url, getFetchOptions('GET'));
 			const data = await handleResponse<{ user: UserResponse }>(res);
@@ -291,12 +305,15 @@ export const usersAPI = {
 		page?: number;
 		limit?: number;
 	} = {}): UsersListResponse | null {
-		return listCache.peek(buildListCacheKey(params));
+		return listCache.peek(buildListCacheKey(params)) ?? seeded<UsersListResponse>(usersListUrl(params));
 	},
 
 	peekCachedUser(userId: string): UserResponse | null {
-		return detailCache.peek(userId);
+		return detailCache.peek(userId) ?? seeded<{ user: UserResponse }>(userDetailUrl(userId))?.user ?? null;
 	},
+
+	listUrl: usersListUrl,
+	detailUrl: userDetailUrl,
 
 	invalidateCache(): void {
 		invalidateAllCaches();

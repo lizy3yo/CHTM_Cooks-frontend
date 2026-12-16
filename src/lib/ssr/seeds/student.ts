@@ -1,0 +1,110 @@
+import type { RoleSeeds } from './index';
+import { borrowRequestsListUrl } from '$lib/api/borrowRequests';
+import { notificationsListUrl } from '$lib/api/notifications';
+import { studentStatisticsUrl } from '$lib/api/statistics';
+import { catalogUrl, CATALOG_MAX_PAGE_SIZE } from '$lib/api/catalog';
+import { cartUrl } from '$lib/api/cart';
+import { replacementObligationsListUrl } from '$lib/api/replacementObligations';
+import { profileUrl } from '$lib/api/profile';
+
+/** Read by the catalog and request pages on every load (raw fetch). */
+const MY_CLASSES = '/api/class-codes/my-classes';
+
+/** "Is there a request still in progress?" — catalog and request pages. */
+const OPEN_REQUEST_CHECK = borrowRequestsListUrl({
+	statuses: [
+		'pending_instructor',
+		'approved_instructor',
+		'ready_for_pickup',
+		'pending_return',
+		'pending_appeal',
+		'missing'
+	],
+	limit: 1
+});
+
+/** Onboarding tour: is a request in progress? (OnboardingController) */
+const ONBOARDING_OPEN_REQUEST_CHECK = borrowRequestsListUrl({
+	statuses: [
+		'pending_instructor',
+		'approved_instructor',
+		'ready_for_pickup',
+		'pending_return',
+		'pending_appeal'
+	],
+	limit: 1
+});
+
+/** "Anything still owed?" — catalog and request pages. */
+const OBLIGATION_CHECKS = [
+	replacementObligationsListUrl({ status: 'pending', limit: 1 }),
+	borrowRequestsListUrl({ status: 'missing', limit: 1 })
+];
+
+/** The two days a student can book (tomorrow, the day after): request page. */
+function bookableDates(): string[] {
+	const pad = (n: number) => String(n).padStart(2, '0');
+	const day = (offset: number) => {
+		const d = new Date();
+		d.setDate(d.getDate() + offset);
+		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+	};
+	return [day(1), day(2)];
+}
+
+/** Support tickets (raw fetch on the help/support pages). */
+const SUPPORT = '/api/support';
+
+/** Server-rendered reads for student pages (see ./index.ts). */
+export const studentSeeds: RoleSeeds = {
+	// Every student page: unread count (sidebar, account menu), the saved request
+	// list (layout), and the onboarding tour's enrollment / open-request checks.
+	layout: () => [notificationsListUrl(5, 0), cartUrl(), MY_CLASSES, ONBOARDING_OPEN_REQUEST_CHECK],
+	pages: {
+		'/(protected)/student/dashboard': () => [
+			studentStatisticsUrl('all'),
+			borrowRequestsListUrl({ limit: 100 }),
+			notificationsListUrl(10, 0)
+		],
+		'/(protected)/student/catalog': {
+			render: () => [
+				catalogUrl({ availability: 'all', required: 'all', sortBy: 'name', page: 1, limit: 20 })
+			],
+			later: () => [OPEN_REQUEST_CHECK, ...OBLIGATION_CHECKS]
+		},
+		'/(protected)/student/request': {
+			// Eligibility banners (drawn at the top of the form).
+			render: () => [
+				OPEN_REQUEST_CHECK,
+				...OBLIGATION_CHECKS,
+				borrowRequestsListUrl({ statuses: ['borrowed', 'pending_return'], limit: 20 }),
+				studentStatisticsUrl('180d')
+			],
+			// The equipment list is drawn once the saved list (browser-side) is in.
+			// The page reads every 200-item page; the first two cover the current
+			// inventory (any further page is read by the browser).
+			later: () =>
+				[1, 2].map((page) =>
+					catalogUrl({
+						availability: 'all',
+						sortBy: 'name',
+						page,
+						limit: CATALOG_MAX_PAGE_SIZE,
+						dates: bookableDates()
+					})
+				)
+		},
+		'/(protected)/student/requests': () => [borrowRequestsListUrl({})],
+		'/(protected)/student/account/history': () => [
+			borrowRequestsListUrl({
+				statuses: ['returned', 'resolved', 'cancelled', 'rejected', 'expired'],
+				sortBy: 'createdAt',
+				page: 1,
+				limit: 10
+			})
+		],
+		'/(protected)/student/account/notifications': () => [notificationsListUrl(200, 0)],
+		'/(protected)/student/account/profile': () => [profileUrl()],
+		'/(protected)/student/account/help': () => [SUPPORT]
+	}
+};

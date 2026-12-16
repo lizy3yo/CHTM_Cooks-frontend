@@ -7,6 +7,7 @@
 import { subscribeToTopic, type RealtimeReason, type RealtimeTopic } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -163,6 +164,42 @@ function buildListCacheKey(params: {
 	].join(':');
 }
 
+export interface ClassCodesListParams {
+	search?: string;
+	semester?: string;
+	academicYear?: string;
+	archived?: boolean;
+	page?: number;
+	limit?: number;
+}
+
+function classCodesListQuery(params: ClassCodesListParams = {}): URLSearchParams {
+	const searchParams = new URLSearchParams();
+	if (params.search) searchParams.set('search', params.search);
+	if (params.semester) searchParams.set('semester', params.semester);
+	if (params.academicYear) searchParams.set('academicYear', params.academicYear);
+	if (params.archived !== undefined) searchParams.set('archived', String(params.archived));
+	if (params.page) searchParams.set('page', String(params.page));
+	if (params.limit) searchParams.set('limit', String(params.limit));
+	return searchParams;
+}
+
+/** URL of the class codes list read (no `_t` cache-buster). */
+export function classCodesListUrl(params: ClassCodesListParams = {}): string {
+	const query = classCodesListQuery(params).toString();
+	return `/api/class-codes${query ? `?${query}` : ''}`;
+}
+
+/** URL of the single class code read. */
+export function classCodeDetailUrl(classCodeId: string, populate = false): string {
+	return `/api/class-codes/${classCodeId}${populate ? '?populate=true' : ''}`;
+}
+
+/** URL of the class code statistics read (no `_t` cache-buster). */
+export function classCodeStatsUrl(): string {
+	return '/api/class-codes/stats';
+}
+
 function invalidateAllCaches(): void {
 	listCache.markStale();
 	detailCache.markStale();
@@ -186,17 +223,8 @@ export const classCodesAPI = {
 			forceRefresh?: boolean;
 		} = {}
 	): Promise<ClassCodesListResponse> {
-		const searchParams = new URLSearchParams();
-		if (params.search) searchParams.set('search', params.search);
-		if (params.semester) searchParams.set('semester', params.semester);
-		if (params.academicYear) searchParams.set('academicYear', params.academicYear);
-		if (params.archived !== undefined) searchParams.set('archived', String(params.archived));
-		if (params.page) searchParams.set('page', String(params.page));
-		if (params.limit) searchParams.set('limit', String(params.limit));
-		if (params.forceRefresh) searchParams.set('_t', String(Date.now()));
-
-		const query = searchParams.toString();
-		const url = `/api/class-codes${query ? `?${query}` : ''}`;
+		let url = classCodesListUrl(params);
+		if (params.forceRefresh) url += `${url.includes('?') ? '&' : '?'}_t=${Date.now()}`;
 		return listCache.fetch(
 			buildListCacheKey(params),
 			async () => {
@@ -211,7 +239,7 @@ export const classCodesAPI = {
 	 * Fetch a single class code by ID (with optional population)
 	 */
 	async getById(classCodeId: string, populate = false): Promise<ClassCodeResponse> {
-		const url = `/api/class-codes/${classCodeId}${populate ? '?populate=true' : ''}`;
+		const url = classCodeDetailUrl(classCodeId, populate);
 
 		return detailCache.fetch(`${classCodeId}:${populate}`, async () => {
 			const res = await fetch(url, getFetchOptions('GET'));
@@ -301,8 +329,8 @@ export const classCodesAPI = {
 	 */
 	async getStats(forceRefresh = false): Promise<ClassCodeStats> {
 		const url = forceRefresh
-			? `/api/class-codes/stats?_t=${Date.now()}`
-			: '/api/class-codes/stats';
+			? `${classCodeStatsUrl()}?_t=${Date.now()}`
+			: classCodeStatsUrl();
 
 		return statsCache.fetch(
 			'stats',
@@ -341,10 +369,26 @@ export const classCodesAPI = {
 		page?: number;
 		limit?: number;
 	} = {}): ClassCodesListResponse | null {
-		return listCache.peek(buildListCacheKey(params));
+		return (
+			listCache.peek(buildListCacheKey(params)) ??
+			seeded<ClassCodesListResponse>(classCodesListUrl(params))
+		);
 	},
 
 	peekCachedStats(): ClassCodeStats | null {
-		return statsCache.peek('stats');
-	}
+		return statsCache.peek('stats') ?? seeded<{ stats: ClassCodeStats }>(classCodeStatsUrl())?.stats ?? null;
+	},
+
+	/** Cached class code (or its server-rendered seed), same args as `getById`. */
+	peekCachedById(classCodeId: string, populate = false): ClassCodeResponse | null {
+		return (
+			detailCache.peek(`${classCodeId}:${populate}`) ??
+			seeded<{ classCode: ClassCodeResponse }>(classCodeDetailUrl(classCodeId, populate))?.classCode ??
+			null
+		);
+	},
+
+	listUrl: classCodesListUrl,
+	detailUrl: classCodeDetailUrl,
+	statsUrl: classCodeStatsUrl
 };

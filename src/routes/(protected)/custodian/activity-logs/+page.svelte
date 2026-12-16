@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { browser } from '$app/environment';
 	import { get } from 'svelte/store';
 	import { toastStore } from '$lib/stores/toast';
@@ -16,14 +17,51 @@
 	import { RotateCcw, Trash2 } from 'lucide-svelte';
 
 	type Tab = 'activity-logs' | 'archived' | 'deleted';
+
+	const saved = recallView<{
+		activeTab: Tab;
+		activityPage: number;
+		archivedPage: number;
+		archivedSearch: string;
+		deletedPage: number;
+		deletedSearch: string;
+		filterAction: string;
+		filterEntityType: string;
+		filterStartDate: string;
+		filterEndDate: string;
+		activitySearchQuery: string;
+		archivedFilterCondition: string;
+		archivedFilterCategory: string;
+		deletedFilterType: string;
+		deletedFilterDaysLeft: string;
+	}>();
 	
-	let activeTab = $state<Tab>('activity-logs');
+	let activeTab = $state<Tab>(saved.activeTab ?? 'activity-logs');
 	
 	// Get cached data from store
 	const cachedStore = browser ? get(activityLogsStore) : null;
-	const hasCachedData = cachedStore && 
-		cachedStore.activityLogsLoaded && 
-		activityLogsStore.isActivityLogsCacheValid();
+	const hasStoreData = !!(
+		cachedStore &&
+		cachedStore.activityLogsLoaded &&
+		activityLogsStore.isActivityLogsCacheValid()
+	);
+	// Without the store (always the case on a full page load, on the server and
+	// while hydrating) fall back to the peek, which also returns the
+	// server-rendered seed — same params as the first load in onMount — so the
+	// first HTML already shows the logs. A remembered view (in-app return only;
+	// empty on the server) peeks its own page and filters, in the same key order
+	// as getActivityLogs.
+	const peekedLogs = hasStoreData
+		? null
+		: inventoryActivityLogsAPI.peekCachedLogs({
+				action: saved.filterAction || undefined,
+				entityType: (saved.filterEntityType as any) || undefined,
+				startDate: saved.filterStartDate || undefined,
+				endDate: saved.filterEndDate || undefined,
+				page: saved.activityPage ?? 1,
+				limit: 10
+			});
+	const hasCachedData = hasStoreData || peekedLogs !== null;
 	
 	let initialLoadComplete = $state(hasCachedData);
 	let activityLogsLoading = $state(!hasCachedData);
@@ -38,45 +76,65 @@
 	);
 	
 	// Activity Logs state - from store
-	let activityLogs = $state<InventoryActivityLogEntry[]>(hasCachedData ? cachedStore!.activityLogs : []);
-	let activityTotal = $state(hasCachedData ? cachedStore!.activityTotal : 0);
-	let activityPage = $state(1);
+	let activityLogs = $state<InventoryActivityLogEntry[]>(
+		hasStoreData ? cachedStore!.activityLogs : (peekedLogs?.activityLogs ?? [])
+	);
+	let activityTotal = $state(hasStoreData ? cachedStore!.activityTotal : (peekedLogs?.total ?? 0));
+	let activityPage = $state(saved.activityPage ?? 1);
 	let activityLimit = $state(10); // Items per page
 	let activityLogsLoaded = $state(hasCachedData); // Track if activity logs have been loaded
 	
 	// Archived Items state
 	let archivedItems = $state<any[]>([]);
 	let archivedTotal = $state(0);
-	let archivedPage = $state(1);
+	let archivedPage = $state(saved.archivedPage ?? 1);
 	let archivedLimit = $state(10); // Items per page
-	let archivedSearch = $state('');
+	let archivedSearch = $state(saved.archivedSearch ?? '');
 	let archivedLoaded = $state(false); // Track if archived items have been loaded
 	
 	// Recently Deleted state
 	let deletedItems = $state<DeletedItem[]>([]);
 	let deletedTotal = $state(0);
-	let deletedPage = $state(1);
+	let deletedPage = $state(saved.deletedPage ?? 1);
 	let deletedLimit = $state(10); // Items per page
-	let deletedSearch = $state('');
+	let deletedSearch = $state(saved.deletedSearch ?? '');
 	let deletedLoaded = $state(false); // Track if deleted items have been loaded
 
 	// Filters for activity logs
-	let filterAction = $state('');
-	let filterEntityType = $state('');
-	let filterStartDate = $state('');
-	let filterEndDate = $state('');
-	let activitySearchQuery = $state('');
+	let filterAction = $state(saved.filterAction ?? '');
+	let filterEntityType = $state(saved.filterEntityType ?? '');
+	let filterStartDate = $state(saved.filterStartDate ?? '');
+	let filterEndDate = $state(saved.filterEndDate ?? '');
+	let activitySearchQuery = $state(saved.activitySearchQuery ?? '');
 	let showActivityFilters = $state(false);
 
 	// Archived Items filters
-	let archivedFilterCondition = $state('');
-	let archivedFilterCategory = $state('');
+	let archivedFilterCondition = $state(saved.archivedFilterCondition ?? '');
+	let archivedFilterCategory = $state(saved.archivedFilterCategory ?? '');
 	let showArchivedFilters = $state(false);
 
 	// Deleted Items filters
-	let deletedFilterType = $state('');
-	let deletedFilterDaysLeft = $state('');
+	let deletedFilterType = $state(saved.deletedFilterType ?? '');
+	let deletedFilterDaysLeft = $state(saved.deletedFilterDaysLeft ?? '');
 	let showDeletedFilters = $state(false);
+
+	rememberView(() => ({
+		activeTab,
+		activityPage,
+		archivedPage,
+		archivedSearch,
+		deletedPage,
+		deletedSearch,
+		filterAction,
+		filterEntityType,
+		filterStartDate,
+		filterEndDate,
+		activitySearchQuery,
+		archivedFilterCondition,
+		archivedFilterCategory,
+		deletedFilterType,
+		deletedFilterDaysLeft
+	}));
 
 	// Real-time sync state
 	let liveSyncActive = $state(false);

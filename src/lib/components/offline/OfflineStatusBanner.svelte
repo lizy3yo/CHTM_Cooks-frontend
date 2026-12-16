@@ -7,7 +7,8 @@
 
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { syncStatus, forceSyncNow, type SyncResult } from '$lib/services/syncService';
+	// Status only: the sync engine (and IndexedDB layer) is loaded on demand.
+	import { syncStatus, type SyncResult } from '$lib/services/syncStatus';
 	import { fade, slide } from 'svelte/transition';
 
 	let syncing = $state(false);
@@ -22,6 +23,7 @@
 		showSyncResult = false;
 
 		try {
+			const { forceSyncNow } = await import('$lib/services/syncService');
 			const result = await forceSyncNow();
 			syncResult = result;
 			showSyncResult = true;

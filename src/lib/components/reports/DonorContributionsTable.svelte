@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { DonationRecord } from '$lib/api/analyticsReports';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import { Heart, ChevronLeft, ChevronRight, Search } from 'lucide-svelte';
 	import { opensDetail, DETAIL_HOVER } from './reportDetail.svelte';
 	import { donationDetail } from './reportDetailBuilders';
@@ -11,8 +12,10 @@
 	}
 	let { donations, pageSize = 10 }: Props = $props();
 
-	let page = $state(1);
-	let search = $state('');
+	// Own scope: the host ReportsAnalytics remembers its view under 'page'.
+	const saved = recallView<{ page: number; search: string }>('donations');
+	let page = $state(saved.page ?? 1);
+	let search = $state(saved.search ?? '');
 
 	const filtered = $derived.by(() => {
 		const q = search.trim().toLowerCase();
@@ -39,13 +42,12 @@
 	const paged = $derived(filtered.slice((page - 1) * pageSize, page * pageSize));
 
 	// Reset to the first page whenever the search narrows the list.
-	$effect(() => {
-		search;
-		page = 1;
-	});
+	onViewChange(() => [search], () => (page = 1));
 	$effect(() => {
 		if (page > totalPages) page = totalPages;
 	});
+
+	rememberView(() => ({ page, search }), 'donations');
 
 	function fmtDate(iso?: string | null): string {
 		if (!iso) return '—';
@@ -127,7 +129,7 @@
 							<td class="px-4 py-3">
 								<div class="font-semibold text-gray-900">{d.donorName}</div>
 								<div class="text-xs text-gray-500">
-									{d.inventoryAction === 'new_item' ? 'New item donated' : 'Added to existing stock'}
+									{d.inventoryAction === 'new_item' ? 'New item donated' : 'Added to existing equipment'}
 								</div>
 							</td>
 							<td class="px-4 py-3 text-sm text-gray-700">{d.itemName}</td>

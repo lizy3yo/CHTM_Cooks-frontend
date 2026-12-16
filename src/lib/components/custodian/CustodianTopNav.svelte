@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { statusLabel as sharedStatusLabel, statusBadge } from '$lib/utils/statusDisplay';
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
@@ -9,7 +10,7 @@
 	import { notificationsAPI, watchNotifications, type NotificationRecord } from '$lib/api/notifications';
 	import { Moon, Sun, HelpCircle, Bell, ChevronDown, LogOut, User, Settings, CalendarDays, History, ScanLine, X, CheckCircle2 } from 'lucide-svelte';
 	import SignOutModal from '$lib/components/ui/SignOutModal.svelte';
-	import logo from '$lib/assets/CHTM_LOGO.png';
+	import logo from '$lib/assets/CHTM_LOGO-96.webp';
 	import { borrowRequestsAPI } from '$lib/api/borrowRequests';
 	import QrScanner from '$lib/components/custodian/QrScanner.svelte';
 
@@ -34,6 +35,13 @@
 	}
 
 	async function handleScanResult(rawId: string) {
+		// Item labels (printed from Inventory) open the item's stock card.
+		const itemMatch = /^CHTM-ITEM:(\d+)$/i.exec(rawId.trim());
+		if (itemMatch) {
+			closeScanner();
+			goto(`/custodian/inventory?item=${itemMatch[1]}`);
+			return;
+		}
 		lookingUp = true;
 		try {
 			const res = await borrowRequestsAPI.getById(rawId);
@@ -60,28 +68,11 @@
 	}
 
 	function statusLabel(s: string): string {
-		const map: Record<string, string> = {
-			pending_instructor:  'Under Review',
-			approved_instructor: 'Pending Release',
-			ready_for_pickup:    'Ready for Pickup',
-			borrowed:            'Currently Borrowed',
-			pending_return:      'Pending Return',
-			missing:             'Missing',
-			returned:            'Returned'
-		};
-		return map[s] ?? s.replace(/_/g, ' ');
+		return sharedStatusLabel(s);
 	}
 
 	function statusColor(s: string): string {
-		const map: Record<string, string> = {
-			approved_instructor: 'bg-amber-100 text-amber-800',
-			ready_for_pickup:    'bg-indigo-100 text-indigo-800',
-			borrowed:            'bg-violet-100 text-violet-800',
-			pending_return:      'bg-orange-100 text-orange-800',
-			missing:             'bg-red-100 text-red-800',
-			returned:            'bg-emerald-100 text-emerald-800'
-		};
-		return map[s] ?? 'bg-gray-100 text-gray-700';
+		return statusBadge(s);
 	}
 	// ─────────────────────────────────────────────────────────────────────────
 
@@ -100,14 +91,11 @@
 		notificationTicker = setInterval(() => {
 			void loadNotifications();
 		}, 60000);
-		document.body.style.paddingTop = '4rem';
-		return () => { document.body.style.paddingTop = ''; };
 	});
 	onDestroy(() => {
 		clearInterval(ticker);
 		clearInterval(notificationTicker);
 		stopWatchingNotifications?.();
-		document.body.style.paddingTop = '';
 	});
 
 	const formattedDateTime = $derived(
@@ -188,6 +176,14 @@
 		}
 	}
 </script>
+
+<!-- Offset for the fixed top bar. Server-rendered CSS (removed with this component), so the page does not jump when scripts load. -->
+<svelte:head>
+	<style>
+		body { padding-top: 4rem; }
+	</style>
+</svelte:head>
+
 
 <svelte:window on:click={handleWindowClick} on:keydown={(e) => e.key === 'Escape' && (profileOpen = false, notifOpen = false)} />
 
@@ -366,7 +362,7 @@
 							<svg class="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
 							</svg>
-							Reports & Analytics
+							Reports
 						</a>
 						<a href="/custodian/account/help" onclick={() => profileOpen = false} role="menuitem" class="flex items-center gap-3 px-4 py-2.5 text-sm text-gray-700 transition-colors hover:bg-pink-50 hover:text-pink-600">
 							<HelpCircle size={15} class="text-gray-400" /> Support & Assistance

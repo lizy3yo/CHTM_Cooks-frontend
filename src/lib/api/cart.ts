@@ -1,4 +1,5 @@
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 /**
  * Cart Item from API
@@ -87,6 +88,11 @@ async function handleResponse<T>(response: Response): Promise<T> {
 	return data;
 }
 
+/** URL of the cart read. */
+export function cartUrl(): string {
+	return '/api/cart';
+}
+
 /**
  * Cart API Client
  * Professional, industry-standard API for cart management with database persistence
@@ -106,13 +112,20 @@ export const cartAPI = {
 	 */
 	async getCart(): Promise<CartResponse> {
 		try {
-			const response = await fetch('/api/cart', getFetchOptions('GET'));
+			const response = await fetch(cartUrl(), getFetchOptions('GET'));
 			return handleResponse<CartResponse>(response);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : 'Failed to fetch cart';
 			throw new Error(message);
 		}
 	},
+
+	/** Server-rendered seed of `getCart()` (the cart read is not cached). */
+	peekCart(): CartResponse | null {
+		return seeded<CartResponse>(cartUrl());
+	},
+
+	cartUrl,
 
 	/**
 	 * Add item to cart or increment quantity if already exists

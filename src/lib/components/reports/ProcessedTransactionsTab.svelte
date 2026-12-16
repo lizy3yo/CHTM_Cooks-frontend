@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { borrowRequestsAPI } from '$lib/api/borrowRequests';
 	import type { BorrowRequestRecord, BorrowRequestStatus } from '$lib/api/borrowRequests';
 	import { catalogAPI } from '$lib/api/catalog';
@@ -22,16 +23,30 @@
 		ArrowRight
 	} from 'lucide-svelte';
 
+	// Own scope: the host ReportsAnalytics remembers its view under 'page'.
+	const saved = recallView<{
+		searchQuery: string;
+		statusFilter: string;
+		startDateFilter: string;
+		endDateFilter: string;
+		currentPage: number;
+	}>('processed');
+
 	// Filters
-	let searchQuery = $state('');
-	let statusFilter = $state<string>(''); // empty means all processed statuses
-	let startDateFilter = $state('');
-	let endDateFilter = $state('');
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let statusFilter = $state<string>(saved.statusFilter ?? ''); // empty means all processed statuses
+	let startDateFilter = $state(saved.startDateFilter ?? '');
+	let endDateFilter = $state(saved.endDateFilter ?? '');
 	let showFilters = $state(false);
 
 	// Pagination
-	let currentPage = $state(1);
+	let currentPage = $state(saved.currentPage ?? 1);
 	const itemsPerPage = 10;
+
+	rememberView(
+		() => ({ searchQuery, statusFilter, startDateFilter, endDateFilter, currentPage }),
+		'processed'
+	);
 
 	// State
 	let requests = $state<BorrowRequestRecord[]>([]);
@@ -81,8 +96,12 @@
 		try {
 			loading = true;
 			const activeStatuses = statusFilter ? [statusFilter as BorrowRequestStatus] : processedStatuses;
+			// Search and dates run on the server, across every processed request.
 			const response = await borrowRequestsAPI.list({
 				statuses: activeStatuses,
+				search: searchQuery.trim() || undefined,
+				from: startDateFilter || undefined,
+				to: endDateFilter || undefined,
 				page: currentPage,
 				limit: itemsPerPage
 			});
@@ -109,7 +128,7 @@
 		if (missingIds.size === 0) return;
 
 		try {
-			const response = await catalogAPI.getCatalog({ availability: 'all', limit: 300 });
+			const response = await catalogAPI.getFullCatalog({ availability: 'all' });
 			const next = new Map(itemPictureCache);
 			for (const catalogItem of response.items) {
 				if (missingIds.has(catalogItem.id) && catalogItem.picture) {
@@ -127,39 +146,24 @@
 		loadRequests();
 	});
 
-	// Derived filtering for client-side search and date range
-	const filteredRequests = $derived.by(() => {
-		let filtered = requests;
-
-		if (startDateFilter) {
-			const start = new Date(startDateFilter);
-			filtered = filtered.filter(r => new Date(r.createdAt) >= start);
+	// Reload from the first page when the search (after a pause) or dates change.
+	let filterTimer: ReturnType<typeof setTimeout> | null = null;
+	// null until the first run, which only records the starting filters (onMount loads).
+	let lastFilterKey: string | null = null;
+	$effect(() => {
+		const key = `${searchQuery.trim()}|${startDateFilter}|${endDateFilter}`;
+		if (lastFilterKey === null || key === lastFilterKey) {
+			lastFilterKey = key;
+			return;
 		}
-		if (endDateFilter) {
-			const end = new Date(endDateFilter);
-			end.setHours(23, 59, 59, 999);
-			filtered = filtered.filter(r => new Date(r.createdAt) <= end);
-		}
-
-		if (searchQuery) {
-			const q = searchQuery.toLowerCase();
-			filtered = filtered.filter(r => {
-				const studentName = r.student?.fullName || r.student?.firstName || '';
-				const studentEmail = r.student?.email || '';
-				const reqId = r.id || '';
-				const itemsStr = r.items.map(item => item.name).join(' ');
-
-				return (
-					studentName.toLowerCase().includes(q) ||
-					studentEmail.toLowerCase().includes(q) ||
-					reqId.toLowerCase().includes(q) ||
-					itemsStr.toLowerCase().includes(q)
-				);
-			});
-		}
-
-		return filtered;
+		lastFilterKey = key;
+		if (filterTimer) clearTimeout(filterTimer);
+		filterTimer = setTimeout(() => loadRequests(true), 350);
 	});
+
+	// The server already applied search and dates.
+	const filteredRequests = $derived(requests);
+
 
 	function formatTimestamp(dateStr: Date | string): string {
 		if (!dateStr) return 'N/A';

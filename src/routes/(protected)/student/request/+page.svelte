@@ -3,13 +3,13 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { get } from 'svelte/store';
-	import { catalogAPI, type CatalogItem } from '$lib/api/catalog';
+	import { catalogAPI, type CatalogItem, type CatalogResponse } from '$lib/api/catalog';
 	import { subscribeToInventoryChanges, type DayAvailability } from '$lib/api/inventory';
-	import { borrowRequestsAPI } from '$lib/api/borrowRequests';
+	import { borrowRequestsAPI, type BorrowRequestRecord } from '$lib/api/borrowRequests';
 	import { replacementObligationsAPI } from '$lib/api/replacementObligations';
 	import { donationsAPI } from '$lib/api/donations';
 	import { classCodesAPI, type ClassCodeResponse } from '$lib/api/classCodes';
-	import { statisticsAPI } from '$lib/api/statistics';
+	import { statisticsAPI, type StudentStatisticsData } from '$lib/api/statistics';
 	import {
 		requestCartStore,
 		requestCartItems,
@@ -276,24 +276,27 @@
 
 	async function checkOverdueHold(): Promise<void> {
 		try {
-			const res = await borrowRequestsAPI.list({ statuses: ['borrowed', 'pending_return'], limit: 20 });
-			const now = Date.now();
-			const late = res.requests
-				.map((r) => ({ r, days: Math.floor((now - new Date(r.returnDate).getTime()) / 86_400_000) }))
-				.filter(({ days }) => days >= OVERDUE_HOLD_DAYS)
-				.sort((a, b) => b.days - a.days)[0];
-
-			overdueHold = late
-				? {
-						items: late.r.items.map((i) => `${i.name} ×${i.quantity}`).join(', '),
-						dueDate: new Date(late.r.returnDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-						daysOverdue: late.days
-					}
-				: null;
+			applyOverdueHold(await borrowRequestsAPI.list({ statuses: ['borrowed', 'pending_return'], limit: 20 }));
 		} catch (err) {
 			overdueHold = null;
 			console.error('[OVERDUE-HOLD] Failed to check overdue items:', err);
 		}
+	}
+
+	function applyOverdueHold(res: { requests: BorrowRequestRecord[] }): void {
+		const now = Date.now();
+		const late = res.requests
+			.map((r) => ({ r, days: Math.floor((now - new Date(r.returnDate).getTime()) / 86_400_000) }))
+			.filter(({ days }) => days >= OVERDUE_HOLD_DAYS)
+			.sort((a, b) => b.days - a.days)[0];
+
+		overdueHold = late
+			? {
+					items: late.r.items.map((i) => `${i.name} ×${i.quantity}`).join(', '),
+					dueDate: new Date(late.r.returnDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+					daysOverdue: late.days
+				}
+			: null;
 	}
 
 	// Operating hours: 8:00 AM – 5:00 PM (08:00–17:00)
@@ -490,7 +493,7 @@
 			if (selectedItems.length === 0) stepErrors.items = 'Please select at least one item';
 			const outOfStock = selectedItems.filter((i) => i.available === 0);
 			if (outOfStock.length > 0)
-				stepErrors.items = `Out of stock items must be removed: ${outOfStock.map((i) => i.name).join(', ')}`;
+				stepErrors.items = `Items with none available must be removed: ${outOfStock.map((i) => i.name).join(', ')}`;
 			if (hasUnresolvedObligations)
 				stepErrors.obligations = `You have ${unresolvedObligationCount} unresolved obligation${unresolvedObligationCount > 1 ? 's' : ''}. Please settle before continuing.`;
 			if (hasPendingRequest)
@@ -511,7 +514,7 @@
 
 				if (shortfalls.length > 0) {
 					stepErrors.borrowDate =
-						`Not enough stock on ${shortDayLabel(borrowDate)}: ` +
+						`Not enough pieces available on ${shortDayLabel(borrowDate)}: ` +
 						shortfalls
 							.map((i) => `${i.name} (${freeOn(i, borrowDate)} free, you need ${i.requestedQuantity})`)
 							.join(', ');
@@ -964,12 +967,12 @@
 	/** Resolves true when the catalog loaded; false when it failed and the old list stands. */
 	async function loadAvailableEquipment(options?: { forceRefresh?: boolean }): Promise<boolean> {
 		try {
-			const response = await catalogAPI.getCatalog(
+			// Every page: the server sends at most 200 items per read, and an item
+			// missing here cannot be requested (and is pruned from the saved list).
+			const response = await catalogAPI.getFullCatalog(
 				{
 					availability: 'all',
 					sortBy: 'name',
-					page: 1,
-					limit: 1000,
 					// Only two days can ever be booked, so ask for both up front and
 					// show the student each one before they commit to a date.
 					dates: bookableDates
@@ -1142,7 +1145,7 @@
 				} else {
 					toastStore.info(
 						`Only ${item.available} ${item.available === 1 ? 'unit' : 'units'} of "${item.name}" available`,
-						'Stock Limit'
+						'Limit reached'
 					);
 				}
 			}
@@ -1269,7 +1272,7 @@
 		const outOfStockItems = selectedItems.filter((item) => item.available === 0);
 		if (outOfStockItems.length > 0) {
 			const itemNames = outOfStockItems.map((i) => i.name).join(', ');
-			errors.items = `The following items are out of stock and must be removed: ${itemNames}`;
+			errors.items = `The following items have none available and must be removed: ${itemNames}`;
 		}
 
 		// Validate quantities including maxQuantityPerRequest limits
@@ -1289,7 +1292,7 @@
 			})
 		) {
 			errors.items =
-				'Each selected item must have a valid quantity within available stock and request limits';
+				'Each selected item must have a valid quantity within the pieces available and request limits';
 		}
 
 		if (!borrowDate) {
@@ -1465,15 +1468,19 @@
 					limit: 1
 				})
 			]);
-			const pendingObligations = obResponse.total || 0;
-			const missingRequests = reqResponse.total || 0;
-			unresolvedObligationCount = Math.max(pendingObligations, missingRequests);
-			hasUnresolvedObligations = unresolvedObligationCount > 0;
+			applyObligationStatus(obResponse, reqResponse);
 		} catch {
 			// Fail open — don't block the student if the check itself errors
 			hasUnresolvedObligations = false;
 			unresolvedObligationCount = 0;
 		}
+	}
+
+	function applyObligationStatus(obResponse: { total?: number }, reqResponse: { total?: number }): void {
+		const pendingObligations = obResponse.total || 0;
+		const missingRequests = reqResponse.total || 0;
+		unresolvedObligationCount = Math.max(pendingObligations, missingRequests);
+		hasUnresolvedObligations = unresolvedObligationCount > 0;
 	}
 
 	/**
@@ -1483,12 +1490,7 @@
 	 */
 	async function loadTrustScoreStatus(): Promise<void> {
 		try {
-			const data = await statisticsAPI.get({ period: '180d' });
-			trustScoreValue = data.trustScore?.score ?? null;
-			trustTierLabel = data.trustScore?.tierLabel ?? data.trustScore?.tier ?? '';
-
-			// Block when score is Poor (40-59) or Critical (<40)
-			hasLowTrust = typeof trustScoreValue === 'number' && trustScoreValue < 60;
+			applyTrustScore(await statisticsAPI.get({ period: '180d' }));
 		} catch (err) {
 			// Fail open: do not restrict requests if stats cannot be read
 			trustScoreValue = null;
@@ -1496,6 +1498,36 @@
 			hasLowTrust = false;
 			console.error('[TRUST] Failed to load trust score:', err);
 		}
+	}
+
+	function applyTrustScore(data: StudentStatisticsData): void {
+		trustScoreValue = data.trustScore?.score ?? null;
+		trustTierLabel = data.trustScore?.tierLabel ?? data.trustScore?.tier ?? '';
+
+		// Block when score is Poor (40-59) or Critical (<40)
+		hasLowTrust = typeof trustScoreValue === 'number' && trustScoreValue < 60;
+	}
+
+	// First screen (server HTML and hydration): the eligibility banners from the
+	// cache or the data the server rendered this page with, so they are drawn in
+	// place instead of appearing seconds later and pushing the form down. The
+	// params mirror the checks run on mount.
+	{
+		const open = borrowRequestsAPI.peekCachedList({
+			statuses: ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'pending_return', 'pending_appeal', 'missing'],
+			limit: 1
+		});
+		if (open) hasPendingRequest = open.total > 0;
+
+		const borrowed = borrowRequestsAPI.peekCachedList({ statuses: ['borrowed', 'pending_return'], limit: 20 });
+		if (borrowed) applyOverdueHold(borrowed);
+
+		const pendingObligations = replacementObligationsAPI.peekCachedObligations({ status: 'pending', limit: 1 });
+		const missing = borrowRequestsAPI.peekCachedList({ status: 'missing', limit: 1 });
+		if (pendingObligations && missing) applyObligationStatus(pendingObligations, missing);
+
+		const stats = statisticsAPI.peek('180d');
+		if (stats) applyTrustScore(stats);
 	}
 
 	/**
@@ -1552,6 +1584,30 @@
 		}
 	}
 
+	/** Fill the item lists from a catalog read (cache, server data or network). */
+	function applyCatalogSnapshot(snapshot: CatalogResponse): void {
+		const allItems = snapshot.items.map((item) => ({
+			id: item.id,
+			name: item.name,
+			code: buildItemCode(item),
+			image: inferItemIcon(item.name),
+			picture: item.picture,
+			category: item.category || 'Uncategorized',
+			available: availableQuantityForItem(item),
+			specification: item.specification || 'No specification provided',
+			status: item.status,
+			location: (item as any).location,
+			isrequired: (item as any).isrequired || false,
+			maxQuantityPerRequest: item.maxQuantityPerRequest
+		}));
+
+		requiredItems = allItems.filter((item) => item.isrequired === true);
+		availableEquipment = allItems.filter((item) => item.available > 0 && !item.isrequired);
+
+		// Hide skeleton immediately when cache is available
+		isLoading = false;
+	}
+
 	onMount(() => {
 		console.log('[MOUNT] Component mounted, loading equipment...');
 
@@ -1561,38 +1617,20 @@
 		const currentFilters = {
 			availability: 'all' as const,
 			sortBy: 'name' as const,
-			page: 1,
-			limit: 1000
+			// Same filters as loadAvailableEquipment(), or the cache never matches
+			// and every visit shows the skeleton while the list reloads.
+			dates: bookableDates
 		};
 
-		const cached = catalogAPI.peekCachedCatalog(currentFilters);
+		const cached = catalogAPI.peekFullCatalog(currentFilters);
 
 		if (cached) {
 			console.log('[MOUNT] ✅ Cache hit - rendering instantly without skeleton');
 			// Process cached data SYNCHRONOUSLY for instant render
-			const allItems = cached.items.map((item) => ({
-				id: item.id,
-				name: item.name,
-				code: buildItemCode(item),
-				image: inferItemIcon(item.name),
-				picture: item.picture,
-				category: item.category || 'Uncategorized',
-				available: availableQuantityForItem(item),
-				specification: item.specification || 'No specification provided',
-				status: item.status,
-				location: (item as any).location,
-				isrequired: (item as any).isrequired || false,
-				maxQuantityPerRequest: item.maxQuantityPerRequest
-			}));
-
-			requiredItems = allItems.filter((item) => item.isrequired === true);
-			availableEquipment = allItems.filter((item) => item.available > 0 && !item.isrequired);
-
-			// Hide skeleton immediately when cache is available
-			isLoading = false;
+			applyCatalogSnapshot(cached);
 
 			console.log('[MOUNT] 📊 Loaded from cache:', {
-				total: allItems.length,
+				total: cached.items.length,
 				required: requiredItems.length,
 				available: availableEquipment.length
 			});
@@ -1629,8 +1667,10 @@
 				const currentCartItems = get(requestCartItems);
 				console.log('[MOUNT] Current cart items before adding requireds:', currentCartItems.length);
 
-				// Auto-add required items to cart ONLY if they don't exist
-				if (requiredItems.length > 0) {
+				// Auto-add required items to cart ONLY if they don't exist — and only
+				// when the saved list actually loaded: an unknown list looks empty, and
+				// re-adding an item the student has raises its quantity on the server.
+				if (requiredItems.length > 0 && get(requestCartInitialized)) {
 					for (const item of requiredItems) {
 						// Check if item already exists in cart (using the snapshot we took)
 						const alreadyInCart = currentCartItems.some((cartItem) => cartItem.itemId === item.id);
@@ -1671,8 +1711,10 @@
 				const currentCartItems = get(requestCartItems);
 				console.log('[MOUNT] Current cart items before adding requireds:', currentCartItems.length);
 
-				// Auto-add required items to cart ONLY if they don't exist
-				if (requiredItems.length > 0) {
+				// Auto-add required items to cart ONLY if they don't exist — and only
+				// when the saved list actually loaded: an unknown list looks empty, and
+				// re-adding an item the student has raises its quantity on the server.
+				if (requiredItems.length > 0 && get(requestCartInitialized)) {
 					for (const item of requiredItems) {
 						// Check if item already exists in cart (using the snapshot we took)
 						const alreadyInCart = currentCartItems.some((cartItem) => cartItem.itemId === item.id);
@@ -1915,7 +1957,10 @@
 			<!-- Selected Items -->
 			{#if currentStep === 1}
 				<div data-tour="request-items-section" class="animate-fadeIn rounded-lg bg-white p-4 shadow sm:p-6">
-					{#if hasNoEnrollment || availableClassCodes.length === 0}
+					<!-- Only once the class list has loaded empty (or failed): an empty list
+					     before it loads is not "no enrollment", and showing the box then made
+					     the page jump when it vanished. -->
+					{#if hasNoEnrollment}
 						<div class="mb-4 rounded-xl border border-red-200 bg-red-50 p-4">
 							<div class="flex gap-3">
 								<div
@@ -2478,7 +2523,7 @@
 																	clip-rule="evenodd"
 																/>
 															</svg>
-															<span>Out of stock - Remove to continue</span>
+															<span>None available - remove to continue</span>
 														</div>
 													{/if}
 													{#if item.maxQuantityPerRequest && item.available > 0}
@@ -3998,6 +4043,7 @@
 		categories={previewCategories}
 		onClose={() => (previewItem = null)}
 		footerHint="Viewing item from your request list"
+		hideInventoryFields={true}
 	>
 		{#snippet footerAction()}
 			<span

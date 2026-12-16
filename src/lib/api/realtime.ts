@@ -1,3 +1,4 @@
+import { handleEndedSession } from '$lib/session/sessionGuard';
 import { browser } from '$app/environment';
 
 /**
@@ -281,7 +282,11 @@ async function pollSignatures(): Promise<void> {
 			credentials: 'include',
 			cache: 'no-store'
 		});
-		if (!response.ok) return;
+		if (!response.ok) {
+			// This poll is how a Force Logout reaches an open tab within seconds.
+			if (response.status === 401) handleEndedSession(401, await response.json().catch(() => null));
+			return;
+		}
 
 		applySnapshot((await response.json()) as Snapshot);
 	} catch {

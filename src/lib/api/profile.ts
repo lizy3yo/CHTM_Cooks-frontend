@@ -2,6 +2,7 @@ import { browser } from '$app/environment';
 import { subscribeToTopic } from './realtime';
 import type { UserResponse } from '$lib/types/auth';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 interface ApiError {
 	error?: string;
@@ -47,6 +48,11 @@ function setCachedProfile(user: UserResponse): void {
 	};
 }
 
+/** URL of the profile read (no `_t` cache-buster). */
+export function profileUrl(): string {
+	return '/api/auth/profile';
+}
+
 async function parseError(response: Response): Promise<string> {
 	const payload = (await response.json().catch(() => ({}))) as ApiError;
 	return await getApiErrorMessage(response, payload.error || payload.message || `Request failed with status ${response.status}`);
@@ -54,7 +60,7 @@ async function parseError(response: Response): Promise<string> {
 
 export const profileApi = {
 	async get(forceRefresh = false): Promise<UserResponse> {
-		const url = forceRefresh ? `/api/auth/profile?_t=${Date.now()}` : '/api/auth/profile';
+		const url = forceRefresh ? `${profileUrl()}?_t=${Date.now()}` : profileUrl();
 		
 		// Always fetch first to get the current user ID
 		if (inFlight) return inFlight;
@@ -86,6 +92,13 @@ export const profileApi = {
 
 		return inFlight;
 	},
+
+	/** Cached profile, or the server-rendered seed of `get()`. Never hits the network. */
+	peek(): UserResponse | null {
+		return getCachedProfile() ?? seeded<ProfileResponse>(profileUrl())?.user ?? null;
+	},
+
+	profileUrl,
 
 	async update(input: {
 		firstName: string;

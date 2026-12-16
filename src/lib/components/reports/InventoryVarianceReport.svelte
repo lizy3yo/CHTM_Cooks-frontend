@@ -9,6 +9,7 @@
 	 * begins empty again, while Under keeps running until every unit is back.
 	 */
 	import { untrack } from 'svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import { Search, Download, AlertCircle, ChevronLeft, ChevronRight, Scale, TriangleAlert, Package } from 'lucide-svelte';
 	import { openReportDetail, opensDetail, detailDate, DETAIL_HOVER } from './reportDetail.svelte';
 	import { overEntryDetail, underEntryDetail, varianceGroupDetail } from './reportDetailBuilders';
@@ -37,13 +38,17 @@
 		return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 	}
 
-	let month = $state(currentMonth());
-	let tab = $state<'over' | 'under'>('under');
+	// Own scope: the host ReportsAnalytics remembers its view under 'page'.
+	const saved = recallView<{ month: string; tab: 'over' | 'under'; search: string; page: number }>(
+		'inventory-variance'
+	);
+	let month = $state(saved.month ?? currentMonth());
+	let tab = $state<'over' | 'under'>(saved.tab ?? 'under');
 	let report = $state.raw<InventoryVarianceReport | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
-	let search = $state('');
-	let page = $state(1);
+	let search = $state(saved.search ?? '');
+	let page = $state(saved.page ?? 1);
 	let exporting = $state(false);
 
 	let loadSeq = 0;
@@ -65,17 +70,18 @@
 	$effect(() => {
 		void month;
 		void refreshKey;
-		untrack(() => {
-			page = 1;
-			void load();
-		});
+		untrack(() => void load());
 	});
 
+	// A new month, tab or search starts at page 1; a refresh (and the first load
+	// on a return visit) keeps the page, pulled back into range once loaded.
+	onViewChange(() => [month, search, tab], () => (page = 1));
 	$effect(() => {
-		void search;
-		void tab;
-		untrack(() => (page = 1));
+		if (!report) return;
+		if (page > totalPages) page = totalPages;
 	});
+
+	rememberView(() => ({ month, tab, search, page }), 'inventory-variance');
 
 	function shiftMonth(delta: number): void {
 		const [y, m] = month.split('-').map(Number);
@@ -146,7 +152,7 @@
 
 	function underBadge(e: VarianceUnderEntry): string {
 		if (e.kind === 'unreturned') {
-			return e.daysOverdue ? `Unreturned · ${days(e.daysOverdue)} overdue` : `Out on loan · ${days(e.daysOutstanding)}`;
+			return e.daysOverdue ? `Unreturned · ${days(e.daysOverdue)} overdue` : `Still borrowed · ${days(e.daysOutstanding)}`;
 		}
 		if (e.kind === 'adjustment') return UNDER_KIND_LABEL.adjustment;
 		return `${UNDER_KIND_LABEL[e.kind]} · ${days(e.daysOutstanding)}`;
@@ -261,7 +267,7 @@
 				<dd class="mt-1 text-2xl font-bold text-gray-900">
 					{report.summary.startingCount === null ? '—' : report.summary.startingCount.toLocaleString()}
 				</dd>
-				<p class="mt-1 text-xs text-gray-500">
+				<p class="mt-1 text-xs text-gray-600">
 					{#if report.summary.startingCount === null}
 						Counting starts with the first month-end closing.
 					{:else if report.summary.isRestart}
@@ -307,7 +313,7 @@
 					{report.unexplained.length} item{report.unexplained.length === 1 ? '' : 's'} need a recount
 				</p>
 				<p class="mt-1 text-xs text-amber-800">
-					The count changed without a donation, loan, replacement or stock adjustment on record.
+					The count changed without a donation, borrowing, replacement or stock adjustment on record.
 				</p>
 				<ul class="mt-2 flex flex-wrap gap-1.5 text-xs">
 					{#each report.unexplained.slice(0, 12) as u (u.itemId)}
@@ -340,7 +346,7 @@
 				{/each}
 			</div>
 			<div class="relative sm:w-72">
-				<Search size={16} class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-gray-400" />
+				<Search size={16} class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-gray-600" />
 				<input
 					type="search"
 					bind:value={search}
@@ -351,13 +357,13 @@
 			</div>
 		</div>
 
-		<p class="mt-3 text-xs text-gray-500">
+		<p class="mt-3 text-xs text-gray-600">
 			{#if tab === 'over'}
 				Stock gained in {report.monthLabel}. The list is cleared at month end, when these units join the starting count.
 			{:else if report.isCurrentMonth}
 				A running list. Each entry stays here, across months, until the units are returned or replaced.
 			{:else}
-				Stock removed by adjustment in {report.monthLabel}. Open loans and replacements are listed under the current month.
+				Stock removed by adjustment in {report.monthLabel}. Items still borrowed and replacements are listed under the current month.
 			{/if}
 		</p>
 
@@ -391,13 +397,13 @@
 						{#if entry.picture}
 							<img src={entry.picture} alt="" loading="lazy" class="h-10 w-10 rounded-lg border border-gray-200 object-cover" />
 						{:else}
-							<div class="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 bg-gray-100 text-gray-400" aria-hidden="true">
+							<div class="flex h-10 w-10 items-center justify-center rounded-lg border border-gray-200 bg-gray-100 text-gray-600" aria-hidden="true">
 								<Package size={18} />
 							</div>
 						{/if}
 						<div class="min-w-0">
 							<p class="truncate text-sm font-semibold text-gray-900" title={entry.itemName}>{entry.itemName}</p>
-							<p class="truncate text-xs text-gray-500">{entry.category ?? 'Uncategorized'}</p>
+							<p class="truncate text-xs text-gray-600">{entry.category ?? 'Uncategorized'}</p>
 						</div>
 						<p class="text-right text-base font-bold tabular-nums sm:text-left {tab === 'over' ? 'text-emerald-700' : 'text-red-700'}">
 							{tab === 'over' ? '+' : '−'}{entry.quantity}

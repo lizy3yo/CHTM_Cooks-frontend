@@ -47,7 +47,7 @@
 	{#if picture}
 		<img src={picture} alt={name} loading="lazy" class="{size} shrink-0 rounded-lg border border-gray-200 object-cover" />
 	{:else}
-		<div class="{size} flex shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-gray-100 text-gray-400" aria-hidden="true">
+		<div class="{size} flex shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-gray-100 text-gray-600" aria-hidden="true">
 			<Package class="h-1/2 w-1/2" />
 		</div>
 	{/if}
@@ -65,7 +65,7 @@
 						{/if}
 						<div class="min-w-0">
 							<h2 class="text-lg font-bold break-words text-gray-900">{detail.title}</h2>
-							{#if detail.subtitle}<p class="text-xs text-gray-500">{detail.subtitle}</p>{/if}
+							{#if detail.subtitle}<p class="text-xs text-gray-600">{detail.subtitle}</p>{/if}
 							{#if detail.badge}
 								<span class="mt-1 inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold {TONE[detail.badge.tone]}">{detail.badge.label}</span>
 							{/if}
@@ -74,7 +74,7 @@
 					<button
 						type="button"
 						onclick={closeReportDetail}
-						class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+						class="rounded-lg p-1.5 text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-600"
 						aria-label="Close"
 					>
 						<X class="h-5 w-5" />
@@ -93,7 +93,7 @@
 						<dl class="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
 							{#each detail.fields as field (field.label)}
 								<div class="min-w-0">
-									<dt class="text-[11px] font-semibold tracking-wide text-gray-400 uppercase">{field.label}</dt>
+									<dt class="text-[11px] font-semibold tracking-wide text-gray-600 uppercase">{field.label}</dt>
 									<dd class="mt-0.5 text-sm break-words text-gray-900">
 										{field.value === null || field.value === undefined || field.value === '' ? '—' : field.value}
 									</dd>
@@ -104,14 +104,14 @@
 
 					{#if detail.note}
 						<div>
-							<p class="text-[11px] font-semibold tracking-wide text-gray-400 uppercase">{detail.note.label}</p>
+							<p class="text-[11px] font-semibold tracking-wide text-gray-600 uppercase">{detail.note.label}</p>
 							<p class="mt-0.5 text-sm whitespace-pre-line text-gray-700">{detail.note.text}</p>
 						</div>
 					{/if}
 
 					{#if detail.photos?.length}
 						<div>
-							<p class="text-[11px] font-semibold tracking-wide text-gray-400 uppercase">Photos</p>
+							<p class="text-[11px] font-semibold tracking-wide text-gray-600 uppercase">Photos</p>
 							<div class="mt-2 grid grid-cols-3 gap-2">
 								{#each detail.photos as photo (photo)}
 									<a href={photo} target="_blank" rel="noopener noreferrer" class="block overflow-hidden rounded-lg border border-gray-200">
@@ -140,8 +140,8 @@
 					{#each detail.sections ?? [] as section (section.title)}
 						<section>
 							<div class="mb-2 flex items-baseline justify-between gap-3">
-								<h3 class="text-[11px] font-semibold tracking-wide text-gray-400 uppercase">{section.title}</h3>
-								{#if section.rows.length}<span class="text-xs text-gray-500">{section.rows.length}</span>{/if}
+								<h3 class="text-[11px] font-semibold tracking-wide text-gray-600 uppercase">{section.title}</h3>
+								{#if section.rows.length}<span class="text-xs text-gray-600">{section.rows.length}</span>{/if}
 							</div>
 							{#if section.rows.length === 0}
 								<p class="rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-4 py-6 text-center text-sm text-gray-600">
@@ -157,7 +157,7 @@
 											<div class="min-w-0 flex-1">
 												<p class="truncate text-sm font-semibold text-gray-900" title={row.title}>{row.title}</p>
 												{#if row.subtitle}<p class="truncate text-xs text-gray-600" title={row.subtitle}>{row.subtitle}</p>{/if}
-												{#if row.meta}<p class="truncate text-xs text-gray-500">{row.meta}</p>{/if}
+												{#if row.meta}<p class="truncate text-xs text-gray-600">{row.meta}</p>{/if}
 											</div>
 											<div class="flex shrink-0 flex-col items-end gap-1">
 												{#if row.right}<span class="text-sm font-bold text-gray-900 tabular-nums">{row.right}</span>{/if}

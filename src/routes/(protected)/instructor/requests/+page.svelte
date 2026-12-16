@@ -1,11 +1,15 @@
 <script lang="ts">
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
+	import { formatDateTime as sharedFormatDateTime } from '$lib/utils/dates';
 	import { onMount, tick } from 'svelte';
-	import { browser } from '$app/environment';
+
 	import { page } from '$app/stores';
 	import { replaceState, afterNavigate } from '$app/navigation';
 	import { authStore } from '$lib/stores/auth';
 	import { confirmStore } from '$lib/stores/confirm';
 	import { toastStore } from '$lib/stores/toast';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import {
 		borrowRequestsAPI,
 		type BorrowRequestRecord,
@@ -37,39 +41,57 @@
 	} from 'lucide-svelte';
 
 	type Tab = 'all' | 'pending' | 'fulfillment' | 'borrowed' | 'unresolved' | 'history';
-	let activeTab = $state<Tab>('all');
-	let overdueOnly = $state(false);
+	type HistorySubTab = 'all' | 'completed' | 'resolved' | 'cancelled' | 'done';
+
+	// Where the user was on this page last time (tab, filters, search, sort,
+	// layout, page number); empty on a fresh load. A link with ?tab= / ?filter=
+	// still wins (applied on mount).
+	const saved = recallView<{
+		activeTab: Tab;
+		overdueOnly: boolean;
+		historySubTab: HistorySubTab;
+		searchQuery: string;
+		sortBy: 'date' | 'student' | 'status';
+		viewMode: 'list' | 'card';
+		currentPage: number;
+	}>();
+
+	let activeTab = $state<Tab>(saved.activeTab ?? 'all');
+	let overdueOnly = $state(saved.overdueOnly ?? false);
 
 	let highlightedRequestId = $state<string | null>(null);
-	let historySubTab = $state<'all' | 'completed' | 'resolved' | 'cancelled' | 'done'>('all');
+	let historySubTab = $state<HistorySubTab>(saved.historySubTab ?? 'all');
 	let showDetailModal = $state(false);
 	let selectedRequest = $state<any>(null);
 	let selectedRequests = $state<string[]>([]);
 	let showBulkRejectModal = $state(false);
 	let rejectReason = $state('');
 	let rejectDetails = $state('');
-	let searchQuery = $state('');
-	let sortBy = $state<'date' | 'student' | 'status'>('date');
-	let viewMode = $state<'list' | 'card'>('list');
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let sortBy = $state<'date' | 'student' | 'status'>(saved.sortBy ?? 'date');
+	let viewMode = $state<'list' | 'card'>(saved.viewMode ?? 'list');
 
 	// Filtering and paging happen client-side, so fetch every request.
 	// Without an explicit limit the API returns only the newest 20.
 	const LIST_PARAMS = { limit: 1000 };
 	const PAGE_SIZE = 10;
-	let currentPage = $state(1);
+	let currentPage = $state(saved.currentPage ?? 1);
 
-	const cachedRequests = browser ? borrowRequestsAPI.peekCachedList(LIST_PARAMS) : null;
+	// The peek also returns the server-rendered seed. Start from it (as onMount
+	// does with a cached list) so the first HTML and hydration show the requests
+	// with no skeleton.
+	const cachedRequests = borrowRequestsAPI.peekCachedList(LIST_PARAMS);
 	const hasCachedData = cachedRequests && cachedRequests.requests.length > 0;
 
-	let requests = $state<any[]>([]);
-	let loading = $state(true);
-	let cardsLoading = $state(true);
-	let allLoading = $state(true);
-	let pendingLoading = $state(true);
-	let fulfillmentLoading = $state(true);
-	let borrowedLoading = $state(true);
-	let unresolvedLoading = $state(true);
-	let historyLoading = $state(true);
+	let requests = $state<any[]>(cachedRequests ? cachedRequests.requests.map(mapRequest) : []);
+	let loading = $state(!cachedRequests);
+	let cardsLoading = $state(!cachedRequests);
+	let allLoading = $state(!cachedRequests);
+	let pendingLoading = $state(!cachedRequests);
+	let fulfillmentLoading = $state(!cachedRequests);
+	let borrowedLoading = $state(!cachedRequests);
+	let unresolvedLoading = $state(!cachedRequests);
+	let historyLoading = $state(!cachedRequests);
 	let inFlightLoadId = 0;
 
 	async function loadRequestsProgressive(forceRefresh = false) {
@@ -252,10 +274,7 @@
 	}
 
 	function formatDateTime(value?: string): string | undefined {
-		if (!value) return undefined;
-		const date = new Date(value);
-		if (Number.isNaN(date.getTime())) return undefined;
-		return date.toLocaleString();
+		return value && !Number.isNaN(new Date(value).getTime()) ? sharedFormatDateTime(value) : undefined;
 	}
 
 	function mapRequest(record: BorrowRequestRecord): any {
@@ -396,7 +415,7 @@
 		if (missingIds.size === 0) return;
 
 		try {
-			const response = await catalogAPI.getCatalog({ availability: 'all', limit: 300 });
+			const response = await catalogAPI.getFullCatalog({ availability: 'all' });
 			const next = new Map(itemPictureCache);
 			for (const catalogItem of response.items) {
 				if (missingIds.has(catalogItem.id) && catalogItem.picture) {
@@ -448,6 +467,8 @@
 		closeDetailModal();
 
 		activeTab = target.status;
+		// A remembered search could filter the linked row out of view.
+		searchQuery = '';
 		highlightedRequestId = rawId;
 
 		setTimeout(async () => {
@@ -480,7 +501,8 @@
 			const filterParam = to.url.searchParams.get('filter');
 			if (filterParam === 'overdue' && activeTab === 'borrowed') {
 				overdueOnly = true;
-			} else if (activeTab === 'borrowed') {
+			} else if (activeTab === 'borrowed' && (tabParam || filterParam)) {
+				// A plain link (also this hook's run on open) keeps the remembered toggle.
 				overdueOnly = false;
 			}
 		}
@@ -520,6 +542,8 @@
 		if (filterParam === 'overdue' && activeTab === 'borrowed') {
 			overdueOnly = true;
 		}
+		// A linked view starts at page 1 (onViewChange has not started watching yet).
+		if (tabParam || filterParam) currentPage = 1;
 
 		// Cache-first: render instantly from cache if available, then revalidate in background.
 		const cached = borrowRequestsAPI.peekCachedList(LIST_PARAMS);
@@ -615,19 +639,27 @@
 		filteredRequests.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 	);
 
-	// Back to page 1 whenever the filters, search, sort, or view change.
-	$effect(() => {
-		activeTab;
-		historySubTab;
-		overdueOnly;
-		searchQuery;
-		sortBy;
-		viewMode;
-		currentPage = 1;
-	});
+	// Back to page 1 whenever the filters, search, sort, or view change (not on
+	// open: that would undo a remembered page number).
+	onViewChange(
+		() => [activeTab, historySubTab, overdueOnly, searchQuery, sortBy, viewMode],
+		() => (currentPage = 1)
+	);
+
+	rememberView(() => ({
+		activeTab,
+		overdueOnly,
+		historySubTab,
+		searchQuery,
+		sortBy,
+		viewMode,
+		currentPage
+	}));
 
 	// Keep the page in range when requests disappear (approved, rejected, refreshed).
+	// Only against a loaded list: while it loads there is one page.
 	$effect(() => {
+		if (loading) return;
 		if (currentPage > totalPages) currentPage = totalPages;
 		if (currentPage < 1) currentPage = 1;
 	});
@@ -1046,9 +1078,9 @@
 			return rawStatus === 'ready_for_pickup' ? 'Ready for Pickup' : 'In Preparation';
 		if (status === 'borrowed') {
 			if (rawStatus === 'pending_return') return 'Return Requested';
-			return 'Currently Borrowed';
+			return 'Borrowed';
 		}
-		if (status === 'unresolved') return 'Unresolved';
+		if (status === 'unresolved') return 'Missing';
 		if (status === 'history') {
 			if (rawStatus === 'resolved') return 'Resolved';
 			if (isCancelledRequest(rawStatus ?? 'returned', rejectionReason)) return 'Cancelled';
@@ -1163,7 +1195,7 @@
 				};
 			case 'fulfillment':
 				return {
-					text: custodianStatus || 'With Custodian',
+					text: custodianStatus || 'Being Prepared',
 					color:
 						rawStatus === 'ready_for_pickup'
 							? 'bg-green-100 text-green-800'
@@ -1193,7 +1225,7 @@
 				};
 			case 'unresolved':
 				return {
-					text: 'Unresolved',
+					text: 'Missing',
 					color: 'bg-rose-100 text-rose-800',
 					icon: 'Alert'
 				};
@@ -1284,136 +1316,61 @@
 </script>
 
 <svelte:head>
-	<title>Student Requests - Instructor Portal</title>
+	<title>Requests - Instructor Portal</title>
 </svelte:head>
 
 <div class="space-y-6">
 	<!-- Header -->
 	<div>
-		<h1 data-tour="instructor-requests-header" class="text-2xl font-bold text-gray-900 sm:text-3xl">Student Requests</h1>
+		<h1 data-tour="instructor-requests-header" class="text-2xl font-bold text-gray-900 sm:text-3xl">Requests</h1>
 		<p class="mt-1 text-sm text-gray-500">Review and approve equipment borrow requests</p>
 	</div>
 
 	<!-- Stats Cards -->
-	{#if cardsLoading}
-		<div class="grid grid-cols-2 gap-3 lg:grid-cols-4 animate-pulse">
-			{#each Array(4) as _}
-				<div class="rounded-lg bg-white p-3 shadow sm:p-5 h-[80px] sm:h-[116px]">
-					<div class="flex items-center justify-between gap-2 h-full">
-						<div class="space-y-2 flex-1">
-							<div class="h-4 bg-gray-200 rounded w-2/3"></div>
-							<div class="h-6 bg-gray-200 rounded w-1/3"></div>
-						</div>
-						<div class="h-9 w-9 sm:h-12 sm:w-12 bg-gray-200 rounded-full"></div>
-					</div>
-				</div>
-			{/each}
-		</div>
-	{:else}
-		<div class="grid grid-cols-2 gap-3 lg:grid-cols-4" data-tour="instructor-requests-stats">
-			<button
-				type="button"
+		<StatBar class="grid-cols-2 lg:grid-cols-4" data-tour="instructor-requests-stats">
+			<StatCard
+				loading={cardsLoading}
+				label="Total Requests"
+				value={stats.totalRequests}
+				active={activeTab === 'all'}
 				onclick={() => {
 					setWorkflowFilter('all');
 					searchQuery = '';
 				}}
-				class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-blue-500/20 sm:p-5
-					{activeTab === 'all'
-						? 'border-blue-400 bg-blue-50 ring-2 ring-blue-500/30'
-						: ''}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Total Requests</p>
-						<p class="mt-1 text-xl font-semibold text-gray-900 sm:mt-2 sm:text-3xl">
-							{stats.totalRequests}
-						</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 sm:h-12 sm:w-12"
-					>
-						<ClipboardList class="h-5 w-5 text-blue-600 sm:h-6 sm:w-6" />
-					</div>
-				</div>
-			</button>
+			/>
 
-			<button
-				type="button"
+			<StatCard
+				loading={cardsLoading}
+				label="Under Review"
+				value={stats.pendingCount}
+				tone="attention"
+				active={activeTab === 'pending'}
 				onclick={() => {
 					setWorkflowFilter('pending');
 				}}
-				class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-amber-500/20 sm:p-5
-					{activeTab === 'pending'
-						? 'border-amber-400 bg-amber-50 ring-2 ring-amber-500/30'
-						: ''}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Under Review</p>
-						<p class="mt-1 text-xl font-semibold text-amber-600 sm:mt-2 sm:text-3xl">
-							{stats.pendingCount}
-						</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-600 sm:h-12 sm:w-12"
-					>
-						<Clock3 class="h-5 w-5 text-amber-600 sm:h-6 sm:w-6" />
-					</div>
-				</div>
-			</button>
+			/>
 
-			<button
-				type="button"
+			<StatCard
+				loading={cardsLoading}
+				label="Custodian Fulfillment"
+				value={stats.fulfillmentCount}
+				active={activeTab === 'fulfillment'}
 				onclick={() => {
 					setWorkflowFilter('fulfillment');
 				}}
-				class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-indigo-500/20 sm:p-5
-					{activeTab === 'fulfillment'
-						? 'border-indigo-400 bg-indigo-50 ring-2 ring-indigo-500/30'
-						: ''}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Custodian Fulfillment</p>
-						<p class="mt-1 text-xl font-semibold text-indigo-600 sm:mt-2 sm:text-3xl">
-							{stats.fulfillmentCount}
-						</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-600 sm:h-12 sm:w-12"
-					>
-						<PackageCheck class="h-5 w-5 text-indigo-600 sm:h-6 sm:w-6" />
-					</div>
-				</div>
-			</button>
+			/>
 
-			<button
-				type="button"
+			<StatCard
+				loading={cardsLoading}
+				label="Returned Requests"
+				value={stats.completedCount}
+				active={workflowFilter === 'resolved_completed'}
 				onclick={() => {
 					setWorkflowFilter('resolved_completed');
 				}}
-				class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:p-5
-					{workflowFilter === 'resolved_completed'
-						? 'border-emerald-400 bg-emerald-50 ring-2 ring-emerald-500/30'
-						: ''}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Completed Requests</p>
-						<p class="mt-1 text-xl font-semibold text-emerald-600 sm:mt-2 sm:text-3xl">
-							{stats.completedCount}
-						</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 sm:h-12 sm:w-12"
-					>
-						<CheckCircle2 class="h-5 w-5 text-emerald-600 sm:h-6 sm:w-6" />
-					</div>
-				</div>
-			</button>
-		</div>
-	{/if}
-
+			/>
+		</StatBar>
+	
 	<!-- Card Container -->
 	<div class="rounded-xl bg-white shadow-sm ring-1 ring-gray-900/5">
 		<div class="border-b border-gray-200 bg-gray-50/50 p-4 sm:p-6" data-tour="instructor-requests-filters">
@@ -1476,7 +1433,7 @@
 							<option value="all">All Statuses</option>
 							<option value="pending">Under Review</option>
 							<option value="fulfillment">Approved / Ready</option>
-							<option value="borrowed">Currently Borrowed</option>
+							<option value="borrowed">Borrowed</option>
 							<option value="overdue">Overdue Only</option>
 							<option value="unresolved">Unresolved Issues</option>
 							<option value="resolved_completed">Resolved / Completed</option>

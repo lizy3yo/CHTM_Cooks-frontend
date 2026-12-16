@@ -8,15 +8,19 @@
 		type NotificationRecord
 	} from '$lib/api/notifications';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 
 	const PAGE_SIZE = 10;
-	const initialNotifications = browser ? notificationsAPI.peekCachedList(200, 0) : null;
+	// Cache or server-rendered data: the list is in the first HTML.
+	const initialNotifications = notificationsAPI.peekCachedList(200, 0);
 
 	let notifications = $state<NotificationRecord[]>(initialNotifications?.notifications ?? []);
 	let unreadCount = $state(initialNotifications?.unreadCount ?? 0);
 	let loading = $state(!initialNotifications);
-	let currentPage = $state(1);
-	let filter = $state<'all' | 'unread'>('all');
+	// Filter and page number from the last visit (empty on a fresh load).
+	const saved = recallView<{ filter: 'all' | 'unread'; currentPage: number }>();
+	let currentPage = $state(saved.currentPage ?? 1);
+	let filter = $state<'all' | 'unread'>(saved.filter ?? 'all');
 
 	const filteredNotifications = $derived(
 		filter === 'all' ? notifications : notifications.filter((n) => !n.isRead)
@@ -25,6 +29,15 @@
 	const pagedNotifications = $derived(
 		filteredNotifications.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 	);
+
+	rememberView(() => ({ filter, currentPage }));
+
+	// Notifications read elsewhere can shorten the list: keep the page in range,
+	// but only against a loaded list.
+	$effect(() => {
+		if (loading) return;
+		if (currentPage > totalPages) currentPage = totalPages;
+	});
 
 	function formatDate(value: string): string {
 		return new Date(value).toLocaleString('en-US', {
@@ -47,14 +60,16 @@
 			.join('');
 	}
 
-	async function loadNotifications(options: { forceRefresh?: boolean; background?: boolean } = {}) {
+	async function loadNotifications(
+		options: { forceRefresh?: boolean; background?: boolean; keepPage?: boolean } = {}
+	) {
 		const background = options.background === true;
 		if (!background) loading = true;
 		try {
 			const data = await notificationsAPI.list(200, 0, { forceRefresh: options.forceRefresh });
 			notifications = data.notifications;
 			unreadCount = data.unreadCount;
-			if (!background) currentPage = 1;
+			if (!background && !options.keepPage) currentPage = 1;
 		} finally {
 			loading = false;
 		}
@@ -80,7 +95,8 @@
 	$effect(() => {
 		// With a cached list on screen this only reaches the network when the
 		// realtime hub has flagged it out of date.
-		void loadNotifications({ background: initialNotifications !== null });
+		// The first load keeps a remembered page number.
+		void loadNotifications({ background: initialNotifications !== null, keepPage: true });
 
 		// A notification that arrives while the page is open appears at once.
 		return watchNotifications(() => void loadNotifications({ background: true }));

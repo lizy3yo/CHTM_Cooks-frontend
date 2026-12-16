@@ -1,4 +1,5 @@
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 export interface BorrowSettingsResponse {
 	id: string;
@@ -24,11 +25,21 @@ export interface UpdateBorrowSettingsRequest {
 	allowedExtendedReasons: string[];
 }
 
+/** URL of the borrowing policy settings read. */
+export function borrowSettingsUrl(): string {
+	return '/api/borrow-settings';
+}
+
+/** Server-rendered seed of `getBorrowSettings()` (this read is not cached). */
+export function peekBorrowSettings(): BorrowSettingsResponse | null {
+	return seeded<BorrowSettingsResponse>(borrowSettingsUrl());
+}
+
 /**
  * Fetch system borrowing policy settings
  */
 export async function getBorrowSettings(): Promise<BorrowSettingsResponse> {
-	const res = await fetch('/api/borrow-settings', {
+	const res = await fetch(borrowSettingsUrl(), {
 		credentials: 'include'
 	});
 

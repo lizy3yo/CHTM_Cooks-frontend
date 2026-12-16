@@ -1,4 +1,6 @@
 <script lang="ts">
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
 	/**
 	 * Staff operations dashboard, shared by the admin and custodian roles.
 	 *
@@ -15,7 +17,6 @@
 	 * analytics report in a loop.
 	 */
 	import { onMount } from 'svelte';
-	import { browser } from '$app/environment';
 	import { user, authStore, justLoggedIn } from '$lib/stores/auth';
 	import { toastStore } from '$lib/stores/toast';
 	import {
@@ -61,9 +62,14 @@
 		 * requests page has no Under Review tab; the card is then display-only.
 		 */
 		reviewHref?: string | null;
+		/**
+		 * Inside another dashboard (superadmin): skip the greeting and KPI cards,
+		 * which that page already has, and show only the live panels.
+		 */
+		embedded?: boolean;
 	}
 
-	let { basePath, tourPrefix, analyticsHref, replacementHref, reviewHref = null }: Props = $props();
+	let { basePath, tourPrefix, analyticsHref, replacementHref, reviewHref = null, embedded = false }: Props = $props();
 
 	interface QueueRowStyle {
 		rowClass: string;
@@ -76,15 +82,20 @@
 	// ── State ─────────────────────────────────────────────────────────────────
 	const QUEUE_PREVIEW = 5;
 
+	/** This month so far, as local dates (toISOString() is UTC and starts the month a day early in UTC+8). */
 	function getMonthRange() {
 		const now = new Date();
-		const from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
-		const to = now.toISOString().slice(0, 10);
-		return { from, to };
+		const pad = (n: number) => String(n).padStart(2, '0');
+		const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+		return { from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to: ymd(now) };
 	}
 
-	const initialOverview = browser ? peekCachedOperationsOverview() : null;
-	const initialReport = browser ? peekCachedAnalytics({ period: 'month', ...getMonthRange() }) : null;
+	// No `browser` guard: on a full page load these peeks return the server-rendered
+	// data, so the server and the hydrating client render the same first screen.
+	// The month range matches on both sides because the server runs in the app's
+	// timezone (hooks.server.ts sets TZ).
+	const initialOverview = peekCachedOperationsOverview();
+	const initialReport = peekCachedAnalytics({ period: 'month', ...getMonthRange() });
 
 	let overview = $state<OperationsOverview | null>(initialOverview);
 	let report = $state<AnalyticsReport | null>(initialReport);
@@ -328,6 +339,7 @@
 
 <div class="space-y-6">
 	<!-- ── Header ─────────────────────────────────────────────────────────── -->
+	{#if !embedded}
 	<div class="flex items-start justify-between gap-3" data-tour="{tourPrefix}-dash-header">
 		<div class="min-w-0">
 			<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">{greeting}, {$user?.firstName}</h1>
@@ -355,6 +367,7 @@
 			</button>
 		</div>
 	</div>
+	{/if}
 
 	{#if overviewError}
 		<div class="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
@@ -365,67 +378,52 @@
 	{/if}
 
 	<!-- ── KPI strip (live) ───────────────────────────────────────────────── -->
-	{#if overviewLoading}
-		<div class="grid animate-pulse grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-			{#each Array(5) as _}
-				<div class="space-y-3 rounded-xl bg-white p-4 shadow-sm ring-1 ring-gray-100">
-					<Skeleton class="h-3 w-24" /><Skeleton class="h-8 w-14" /><Skeleton class="h-3 w-20" />
-				</div>
-			{/each}
-		</div>
-	{:else}
-		{@const kpiBase = 'rounded-xl border p-4 text-left shadow-sm transition-all duration-200 focus:outline-none focus:ring-2'}
-		{@const kpiLink = 'cursor-pointer hover:shadow-md active:scale-98'}
-		<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-tour="{tourPrefix}-dash-kpis">
-			<svelte:element
-				this={reviewHref ? 'a' : 'div'}
-				href={reviewHref ?? undefined}
-				class="{kpiBase} {reviewHref ? kpiLink : ''} border-yellow-200 bg-yellow-50 focus:ring-yellow-500/20"
-			>
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-yellow-800">
-					<Hourglass size={12} /> Under Review
-				</div>
-				<p class="mt-2 text-3xl font-bold text-yellow-800">{pipeline?.underReview ?? 0}</p>
-				<p class="mt-0.5 text-xs text-yellow-700">
-					{pipeline?.appeals ? `Incl. ${pipeline.appeals} appeal${pipeline.appeals === 1 ? '' : 's'}` : 'Awaiting instructor'}
-				</p>
-			</svelte:element>
-
-			<a href="{requestsHref}?tab=pending" class="{kpiBase} {kpiLink} border-amber-200 bg-amber-50 focus:ring-amber-500/20">
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-800">
-					<Clock size={12} /> Awaiting Preparation
-				</div>
-				<p class="mt-2 text-3xl font-bold text-amber-700">{pipeline?.approved ?? 0}</p>
-				<p class="mt-0.5 text-xs text-amber-600">Approved, to prepare</p>
-			</a>
-
-			<a href="{requestsHref}?tab=active" class="{kpiBase} {kpiLink} border-violet-200 bg-violet-50 focus:ring-violet-500/20">
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-violet-700">
-					<PackageOpen size={12} /> Currently Borrowed
-				</div>
-				<p class="mt-2 text-3xl font-bold text-violet-700">{currentlyOutCount}</p>
-				<p class="mt-0.5 text-xs text-violet-500">{overview?.itemsOut ?? 0} items currently out</p>
-			</a>
-
-			<a href="{requestsHref}?tab=active&filter=overdue" class="{kpiBase} {kpiLink} border-red-200 bg-red-50 focus:ring-red-500/20">
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-red-800">
-					<TriangleAlert size={12} /> Overdue Returns
-				</div>
-				<p class="mt-2 text-3xl font-bold text-red-700">{pipeline?.overdue ?? 0}</p>
-				<p class="mt-0.5 text-xs text-red-600">Past return date</p>
-			</a>
-
-			<a
+	{#if !embedded}
+		<StatBar class="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5" data-tour="{tourPrefix}-dash-kpis">
+			<StatCard
+				label="Under Review"
+				value={pipeline?.underReview ?? 0}
+				hint={pipeline?.appeals ? `Incl. ${pipeline.appeals} appeal${pipeline.appeals === 1 ? '' : 's'}` : 'Waiting for the instructor'}
+				tone="attention"
+				loading={overviewLoading}
+				href={reviewHref}
+			/>
+			<StatCard label="Being Prepared" value={pipeline?.approved ?? 0} hint="Approved, to prepare" loading={overviewLoading} href="{requestsHref}?tab=pending" />
+			<StatCard label="Currently Borrowed" value={currentlyOutCount} hint="{overview?.itemsOut ?? 0} items out" loading={overviewLoading} href="{requestsHref}?tab=active" />
+			<StatCard label="Overdue Returns" value={pipeline?.overdue ?? 0} hint="Past the return date" tone="critical" loading={overviewLoading} href="{requestsHref}?tab=active&filter=overdue" />
+			<StatCard
+				label="Replacement Cases"
+				value={overview?.replacementsPending ?? 0}
+				hint="Waiting to be replaced"
+				tone="attention"
+				loading={overviewLoading}
 				href={replacementHref}
-				class="{kpiBase} {kpiLink} col-span-2 sm:col-span-1 {overview?.replacementsPending ? 'border-rose-200 bg-rose-50 focus:ring-rose-500/20' : 'border-gray-200 bg-gray-50 focus:ring-gray-500/20'}"
-			>
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide {overview?.replacementsPending ? 'text-rose-700' : 'text-gray-600'}">
-					<AlertCircle size={12} /> Replacement Cases
-				</div>
-				<p class="mt-2 text-3xl font-bold {overview?.replacementsPending ? 'text-rose-700' : 'text-gray-700'}">{overview?.replacementsPending ?? 0}</p>
-				<p class="mt-0.5 text-xs {overview?.replacementsPending ? 'text-rose-500' : 'text-gray-500'}">Pending cases</p>
-			</a>
-		</div>
+				class="col-span-2 sm:col-span-1"
+			/>
+		</StatBar>
+	{/if}
+	{#if !(overviewLoading && !embedded)}
+
+		<!-- Stock needing attention: one line, each part opens the filtered inventory -->
+		{@const stock = overview?.stock}
+		{#if stock}
+			{@const stockLinks = [
+				{ n: stock.out, label: stock.out === 1 ? 'item with none available' : 'items with none available', href: `${basePath}/inventory?level=out`, cls: 'text-red-700' },
+				{ n: stock.low, label: stock.low === 1 ? 'item running low' : 'items running low', href: `${basePath}/inventory?level=low`, cls: 'text-amber-800' },
+				{ n: stock.underRepair, label: stock.underRepair === 1 ? 'unit under repair' : 'units under repair', href: `${basePath}/inventory`, cls: 'text-gray-700' },
+				{ n: stock.countsAwaitingApproval, label: stock.countsAwaitingApproval === 1 ? 'count waiting for approval' : 'counts waiting for approval', href: `${basePath}/inventory?tab=counts`, cls: 'text-pink-700' }
+			].filter((l) => l.n > 0)}
+			<div class="flex flex-col gap-2 rounded-xl border px-4 py-3 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5 {stockLinks.length ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50'}">
+				<span class="font-semibold {stockLinks.length ? 'text-amber-900' : 'text-emerald-800'}">
+					{stockLinks.length ? 'Equipment needs attention:' : 'Equipment is fine: nothing used up or running low.'}
+				</span>
+				{#each stockLinks as l (l.label)}
+					<a href={l.href} class="inline-flex min-h-8 items-center font-medium underline-offset-2 hover:underline {l.cls}">
+						<span class="mr-1 font-bold">{l.n}</span>{l.label}
+					</a>
+				{/each}
+			</div>
+		{/if}
 	{/if}
 
 	<!-- ── Requests needing action (live queues) ──────────────────────────── -->
@@ -492,7 +490,7 @@
 				<div class="border-gray-100 p-4 sm:border-b xl:border-b-0">
 					<div class="mb-3 flex items-center justify-between">
 						<span class="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
-							<Clock size={11} /> Awaiting Preparation
+							<Clock size={11} /> Being Prepared
 						</span>
 						<span class="text-xs font-bold text-amber-700">{overview.pipeline.approved}</span>
 					</div>
@@ -782,7 +780,7 @@
 								<p class="text-xs text-gray-400">{item.category}</p>
 							</div>
 							<div class="flex shrink-0 items-center gap-3">
-								<div class="flex items-center gap-1.5" title="Share of total stock currently out">
+								<div class="flex items-center gap-1.5" title="Share of all equipment currently out">
 									<div class="h-1.5 w-16 rounded-full bg-gray-100">
 										<div class="h-1.5 rounded-full bg-violet-400" style="width:{utilPct}%"></div>
 									</div>

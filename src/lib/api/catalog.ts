@@ -1,6 +1,7 @@
 import type { InventoryItem, InventoryCategory } from './inventory';
 import { getApiErrorMessage } from './session';
 import { QueryCache } from './queryCache';
+import { seeded } from '$lib/ssr/pageSeed';
 
 /**
  * Catalog API - Professional catalog data management
@@ -86,6 +87,25 @@ function buildCatalogQuery(filters: CatalogFilters = {}): string {
 	return params.toString();
 }
 
+/** URL of the catalog read (no `_t` cache-buster). */
+export function catalogUrl(filters: CatalogFilters = {}): string {
+	const query = buildCatalogQuery(filters);
+	return `/api/inventory/catalog${query ? `?${query}` : ''}`;
+}
+
+/** Most items the server returns per catalog read (InventoryController::getCatalog). */
+export const CATALOG_MAX_PAGE_SIZE = 200;
+
+/** One response holding every item of several consecutive pages. */
+function mergeCatalogPages(pages: CatalogResponse[]): CatalogResponse {
+	const [first] = pages;
+	const seen = new Set<string>();
+	const items = pages
+		.flatMap((p) => p.items)
+		.filter((item) => (seen.has(item.id) ? false : (seen.add(item.id), true)));
+	return { ...first, items, page: 1, pages: 1, limit: items.length };
+}
+
 function buildCatalogCacheKey(filters: CatalogFilters = {}): string {
 	const query = buildCatalogQuery(filters);
 	return query || 'default';
@@ -124,7 +144,10 @@ async function handleResponse<T>(response: Response): Promise<T> {
 	if (!response.ok) {
 		const error: CatalogError = data;
 		throw new Error(
-			await getApiErrorMessage(response, error.message || error.error || `Request failed with status ${response.status}`)
+			await getApiErrorMessage(
+				response,
+				error.message || error.error || `Request failed with status ${response.status}`
+			)
 		);
 	}
 
@@ -155,11 +178,14 @@ export const catalogAPI = {
 	 * });
 	 * ```
 	 */
-	async getCatalog(filters: CatalogFilters = {}, options: CatalogRequestOptions = {}): Promise<CatalogResponse> {
+	async getCatalog(
+		filters: CatalogFilters = {},
+		options: CatalogRequestOptions = {}
+	): Promise<CatalogResponse> {
 		try {
 			const query = buildCatalogQuery(filters);
 			// Support forceRefresh by adding a cache-busting `_t` param when requested
-			const url = `/api/inventory/catalog${query ? `?${query}` : ''}${options.forceRefresh ? `${query ? '&' : '?'}_t=${Date.now()}` : ''}`;
+			const url = `${catalogUrl(filters)}${options.forceRefresh ? `${query ? '&' : '?'}_t=${Date.now()}` : ''}`;
 			const cacheKey = buildCatalogCacheKey(filters);
 
 			return await catalogCache.fetch(
@@ -181,9 +207,58 @@ export const catalogAPI = {
 	 * Useful for instant render when revisiting the page.
 	 */
 	peekCachedCatalog(filters: CatalogFilters = {}): CatalogResponse | null {
-		if (isSearch(filters)) return null;
-		return catalogCache.peek(buildCatalogCacheKey(filters));
+		// Searches are never served from the cache, but the server-rendered seed
+		// is the live read of exactly this URL.
+		if (isSearch(filters)) return seeded<CatalogResponse>(catalogUrl(filters));
+		return (
+			catalogCache.peek(buildCatalogCacheKey(filters)) ??
+			seeded<CatalogResponse>(catalogUrl(filters))
+		);
 	},
+
+	/**
+	 * The whole catalog for `filters`, all pages combined. The server returns at
+	 * most CATALOG_MAX_PAGE_SIZE items per read, so a single large `limit` gets
+	 * only the first page; callers that must know every item (e.g. to decide
+	 * what a request can contain) use this instead. Each page is cached as usual.
+	 */
+	async getFullCatalog(
+		filters: Omit<CatalogFilters, 'page' | 'limit'> = {},
+		options: CatalogRequestOptions = {}
+	): Promise<CatalogResponse> {
+		const pageFilters = (page: number): CatalogFilters => ({
+			...filters,
+			page,
+			limit: CATALOG_MAX_PAGE_SIZE
+		});
+		const first = await this.getCatalog(pageFilters(1), options);
+		const rest = await Promise.all(
+			Array.from({ length: Math.max(0, first.pages - 1) }, (_, i) =>
+				this.getCatalog(pageFilters(i + 2), options)
+			)
+		);
+		return mergeCatalogPages([first, ...rest]);
+	},
+
+	/** Instant counterpart of `getFullCatalog`: only when every page is known. */
+	peekFullCatalog(filters: Omit<CatalogFilters, 'page' | 'limit'> = {}): CatalogResponse | null {
+		const pageFilters = (page: number): CatalogFilters => ({
+			...filters,
+			page,
+			limit: CATALOG_MAX_PAGE_SIZE
+		});
+		const first = this.peekCachedCatalog(pageFilters(1));
+		if (!first) return null;
+		const pages = [first];
+		for (let page = 2; page <= first.pages; page++) {
+			const next = this.peekCachedCatalog(pageFilters(page));
+			if (!next) return null;
+			pages.push(next);
+		}
+		return mergeCatalogPages(pages);
+	},
+
+	catalogUrl,
 
 	invalidateCache(): void {
 		catalogCache.markStale();
@@ -202,10 +277,7 @@ export const catalogAPI = {
 	 */
 	async getCategories(): Promise<CatalogCategory[]> {
 		try {
-			const response = await fetch(
-				'/api/inventory/categories',
-				getFetchOptions('GET')
-			);
+			const response = await fetch('/api/inventory/categories', getFetchOptions('GET'));
 			const data = await handleResponse<{ categories: CatalogCategory[] }>(response);
 			return data.categories;
 		} catch (error) {
@@ -288,10 +360,10 @@ export const catalogAPI = {
 				getFetchOptions('PATCH', updates)
 			);
 			const data = await handleResponse<{ item: CatalogItem }>(response);
-			
+
 			// Invalidate cache after successful update
 			this.invalidateCache();
-			
+
 			return data.item;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : 'Failed to update item';

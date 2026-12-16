@@ -4,6 +4,7 @@
 	import { borrowRequestsAPI, type BorrowRequestRecord } from '$lib/api/borrowRequests';
 	import { toastStore } from '$lib/stores/toast';
 	import { loadingStore } from '$lib/stores/loading';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import {
 		Clock,
 		Package,
@@ -32,34 +33,49 @@
 	import RequestTimeline from '$lib/components/ui/RequestTimeline.svelte';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 
-	// Hydrate synchronously from the client cache so revisiting the page shows the
-	// last-loaded history instantly instead of a skeleton + refetch every time.
-	// Must mirror the default query used by loadHistory() (no status filter, no
-	// search, page 1, limit 10) so the cache key matches.
-	const initialHistory = browser
-		? borrowRequestsAPI.peekCachedList({
-				statuses: ['returned', 'resolved', 'cancelled', 'rejected', 'expired'],
-				sortBy: 'createdAt',
-				page: 1,
-				limit: 10
-			})
-		: null;
+	// Where the user was on this page last time (status, search, layout, page);
+	// empty on a fresh load and on the server, so those use the defaults.
+	const saved = recallView<{
+		page: number;
+		search: string;
+		statusFilter: string;
+		viewMode: 'by-request' | 'by-item';
+	}>();
+
+	// First screen from the client cache (instant revisits) or from the data the
+	// server rendered this page with (first load), instead of a skeleton.
+	// Must mirror the query loadHistory() sends for the same view (defaults: no
+	// status filter, no search, page 1, limit 10) so the cache key and URL match.
+	const initialStatusFilter = saved.statusFilter ?? '';
+	const initialHistory = borrowRequestsAPI.peekCachedList({
+		statuses: (!initialStatusFilter
+			? ['returned', 'resolved', 'cancelled', 'rejected', 'expired']
+			: initialStatusFilter === 'cancelled'
+				? ['cancelled', 'rejected']
+				: [initialStatusFilter]) as any,
+		search: saved.search || undefined,
+		sortBy: 'createdAt',
+		page: saved.page ?? 1,
+		limit: 10
+	});
 
 	let history = $state<BorrowRequestRecord[]>(initialHistory?.requests ?? []);
 	let total = $state(initialHistory?.total ?? 0);
-	let page = $state(1);
+	let page = $state(saved.page ?? 1);
 	let limit = $state(10);
-	let search = $state('');
-	let statusFilter = $state('');
+	let search = $state(saved.search ?? '');
+	let statusFilter = $state(initialStatusFilter);
 	let loading = $state(!initialHistory);
 	let byRequestLoading = $state(!initialHistory);
 	let byItemLoading = $state(!initialHistory);
 	let inFlightLoadId = 0;
 
 	let unsubscribeSSE: (() => void) | null = null;
-	let viewMode = $state<'by-request' | 'by-item'>('by-request');
+	let viewMode = $state<'by-request' | 'by-item'>(saved.viewMode ?? 'by-request');
 	let showDetailModal = $state(false);
 	let selectedRequest = $state<any>(null);
+
+	rememberView(() => ({ page, search, statusFilter, viewMode }));
 
 	const activeLoading = $derived(viewMode === 'by-request' ? byRequestLoading : byItemLoading);
 
@@ -244,9 +260,9 @@
 			pending: 'Under Review',
 			approved: 'Approved',
 			ready: 'Ready for Pickup',
-			'picked-up': 'Currently Borrowed',
+			'picked-up': 'Borrowed',
 			'pending-return': 'Return Initiated',
-			missing: 'Item Missing',
+			missing: 'Missing',
 			resolved: 'Resolved',
 			returned: 'Returned',
 			cancelled: 'Cancelled',
@@ -308,9 +324,9 @@
 			pending: 'Under Review',
 			approved: 'Approved',
 			ready: 'Ready for Pickup',
-			'picked-up': 'Currently Borrowed',
+			'picked-up': 'Borrowed',
 			'pending-return': 'Return Initiated',
-			missing: 'Item Missing',
+			missing: 'Missing',
 			returned: 'Returned',
 			resolved: 'Resolved',
 			cancelled: 'Cancelled',
@@ -433,7 +449,7 @@
 			if (hasMissing && hasDamaged) {
 				return 'Unresolved Incidents';
 			} else if (hasMissing) {
-				return 'Item Missing';
+				return 'Missing';
 			} else if (hasDamaged) {
 				return 'Item Damaged';
 			}

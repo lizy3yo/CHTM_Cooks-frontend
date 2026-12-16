@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { statusLabel as sharedStatusLabel, statusBadge } from '$lib/utils/statusDisplay';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { toastStore } from '$lib/stores/toast';
@@ -10,7 +11,7 @@
 
 	const items = [
 		{
-			name: 'Home',
+			name: 'Dashboard',
 			href: '/custodian/dashboard',
 			icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6'
 		},
@@ -25,7 +26,7 @@
 			icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2'
 		},
 		{
-			name: 'Alt Trans',
+			name: 'Walk-ins',
 			href: '/custodian/transactions',
 			icon: 'M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4'
 		}
@@ -44,6 +45,13 @@
 	}
 
 	async function handleScanResult(rawId: string) {
+		// Item labels (printed from Inventory) open the item's stock card.
+		const itemMatch = /^CHTM-ITEM:(\d+)$/i.exec(rawId.trim());
+		if (itemMatch) {
+			closeScanner();
+			goto(`/custodian/inventory?item=${itemMatch[1]}`);
+			return;
+		}
 		lookingUp = true;
 		try {
 			const res = await borrowRequestsAPI.getById(rawId);
@@ -70,28 +78,11 @@
 	}
 
 	function statusLabel(s: string): string {
-		const map: Record<string, string> = {
-			pending_instructor:  'Under Review',
-			approved_instructor: 'Pending Release',
-			ready_for_pickup: 'Ready for Pickup',
-			borrowed: 'Currently Borrowed',
-			pending_return: 'Pending Return',
-			missing: 'Missing',
-			returned: 'Returned'
-		};
-		return map[s] ?? s.replace(/_/g, ' ');
+		return sharedStatusLabel(s);
 	}
 
 	function statusColor(s: string): string {
-		const map: Record<string, string> = {
-			approved_instructor: 'bg-amber-100 text-amber-800',
-			ready_for_pickup: 'bg-indigo-100 text-indigo-800',
-			borrowed: 'bg-violet-100 text-violet-800',
-			pending_return: 'bg-orange-100 text-orange-800',
-			missing: 'bg-red-100 text-red-800',
-			returned: 'bg-emerald-100 text-emerald-800'
-		};
-		return map[s] ?? 'bg-gray-100 text-gray-700';
+		return statusBadge(s);
 	}
 
 	function isActive(href: string): boolean {

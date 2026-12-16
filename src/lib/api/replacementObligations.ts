@@ -8,6 +8,7 @@
 import { subscribeToTopic, type RealtimeTopic } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 export type ObligationType = 'missing' | 'damaged';
 export type ObligationStatus = 'pending' | 'replaced';
@@ -126,6 +127,24 @@ function buildListCacheKey(
 	].join(':');
 }
 
+/** URL of the replacement obligations list read (no `_t` cache-buster). */
+export function replacementObligationsListUrl(
+	params: { status?: ObligationStatus; studentId?: string; page?: number; limit?: number } = {}
+): string {
+	const searchParams = new URLSearchParams();
+	if (params.status) searchParams.set('status', params.status);
+	if (params.studentId) searchParams.set('studentId', params.studentId);
+	if (params.page) searchParams.set('page', String(params.page));
+	if (params.limit) searchParams.set('limit', String(params.limit));
+	const query = searchParams.toString();
+	return `/api/replacement-obligations${query ? `?${query}` : ''}`;
+}
+
+/** URL of the single replacement obligation read (no `_t` cache-buster). */
+export function replacementObligationDetailUrl(id: string): string {
+	return `/api/replacement-obligations/${id}`;
+}
+
 function invalidateAllCaches(): void {
 	listCache.markStale();
 	detailCache.markStale();
@@ -146,15 +165,8 @@ export const replacementObligationsAPI = {
 		} = {},
 		options: RequestOptions = {}
 	): Promise<ReplacementObligationsListResponse> {
-		const searchParams = new URLSearchParams();
-		if (params.status) searchParams.set('status', params.status);
-		if (params.studentId) searchParams.set('studentId', params.studentId);
-		if (params.page) searchParams.set('page', String(params.page));
-		if (params.limit) searchParams.set('limit', String(params.limit));
-		if (options.forceRefresh) searchParams.set('_t', String(Date.now()));
-
-		const query = searchParams.toString();
-		const url = `/api/replacement-obligations${query ? `?${query}` : ''}`;
+		let url = replacementObligationsListUrl(params);
+		if (options.forceRefresh) url += `${url.includes('?') ? '&' : '?'}_t=${Date.now()}`;
 		const cacheKey = buildListCacheKey(params);
 		const inFlightKey = `list:${cacheKey}`;
 
@@ -203,8 +215,8 @@ export const replacementObligationsAPI = {
 		}
 
 		const url = options.forceRefresh
-			? `/api/replacement-obligations/${id}?_t=${Date.now()}`
-			: `/api/replacement-obligations/${id}`;
+			? `${replacementObligationDetailUrl(id)}?_t=${Date.now()}`
+			: replacementObligationDetailUrl(id);
 
 		const req = (async () => {
 			const res = await fetch(url, getFetchOptions('GET'));
@@ -274,12 +286,21 @@ export const replacementObligationsAPI = {
 			limit?: number;
 		} = {}
 	): ReplacementObligationsListResponse | null {
-		return listCache.peek(buildListCacheKey(params));
+		return (
+			listCache.peek(buildListCacheKey(params)) ??
+			seeded<ReplacementObligationsListResponse>(replacementObligationsListUrl(params))
+		);
 	},
 
 	peekCachedObligation(id: string): { obligation: ReplacementObligation } | null {
-		return detailCache.peek(id);
+		return (
+			detailCache.peek(id) ??
+			seeded<{ obligation: ReplacementObligation }>(replacementObligationDetailUrl(id))
+		);
 	},
+
+	listUrl: replacementObligationsListUrl,
+	detailUrl: replacementObligationDetailUrl,
 
 	invalidateCache(): void {
 		invalidateAllCaches();

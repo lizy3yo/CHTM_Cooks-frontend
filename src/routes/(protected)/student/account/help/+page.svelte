@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import { peekSupportTickets, rememberSupportTickets } from '$lib/api/supportTickets';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { user } from '$lib/stores/auth';
 	import { requestTour, resetOnboarding } from '$lib/stores/onboarding';
 	import { MessageCircle, HelpCircle, ChevronDown, ChevronUp, Send, LoaderCircle, X, SquarePen, Trash2, Bot, UserRound } from 'lucide-svelte';
@@ -34,11 +36,21 @@
 	// ─── State ────────────────────────────────────────────────────────────────
 
 	type PageTab = 'faq' | 'chat';
-	let activeTab = $state<PageTab>('faq');
+	const saved = recallView<{ activeTab: PageTab }>();
+	let activeTab = $state<PageTab>(saved.activeTab ?? 'faq');
+	rememberView(() => ({ activeTab }));
 	let openFaqIndex = $state<number | null>(null);
 
-	let tickets = $state<Ticket[]>([]);
+	// First render (server and hydration): start from the server seed of the
+	// same read loadTickets() makes (non-closed tickets only), e.g. for the unread badge.
+	const initialTickets = peekSupportTickets<{ tickets?: Ticket[] }>();
+	let tickets = $state<Ticket[]>(
+		(initialTickets?.tickets ?? []).filter((t) => t.status !== 'closed')
+	);
 	let loadingTickets = $state(false);
+	// A list (even an empty one) is on screen: refreshes happen quietly, and the
+	// "Loading" placeholder is only for the very first read.
+	let ticketsKnown = $state(initialTickets !== null);
 	let selectedTicket = $state<Ticket | null>(null);
 
 	let messageInput = $state('');
@@ -56,7 +68,7 @@
 		{ question: 'How long can I borrow equipment?', answer: 'Borrow duration is set when you submit your request. You must specify a borrow date and a return date. Extensions are not guaranteed — contact your instructor if you need more time.' },
 		{ question: 'What happens if I lose or damage an item?', answer: 'You will be issued a replacement obligation. You are responsible for replacing or paying for the item. Contact the custodian or superadmin immediately if an item is lost or damaged.' },
 		{ question: 'How do I return borrowed items?', answer: 'Bring the borrowed items to the custodian desk. The custodian will inspect the items and confirm the return on their end.' },
-		{ question: 'Why was my request declined?', answer: 'Requests can be declined by your instructor or the custodian. Common reasons include insufficient stock, invalid dates, or missing class enrollment. Check the decline reason in "My Requests" for details.' },
+		{ question: 'Why was my request declined?', answer: 'Requests can be declined by your instructor or the custodian. Common reasons include not enough pieces available, invalid dates, or missing class enrollment. Check the decline reason in "My Requests" for details.' },
 		{ question: 'Can I cancel a pending request?', answer: 'Yes. While your request is still in "Under Review" status, you can cancel it from the "My Requests" page. Once approved, cancellation is no longer available.' },
 		{ question: 'What is a class code and why do I need one?', answer: 'A class code links your borrow request to a specific course and instructor. You must be enrolled in a class code to submit equipment requests. Contact your instructor if you are not enrolled.' },
 		{ question: 'How do I contact support?', answer: 'Switch to the "Chat Support" tab on this page to send a message directly to the system administrator. You will receive a reply in the same conversation thread.' }
@@ -151,6 +163,8 @@
 			const res = await fetch('/api/support');
 			if (!res.ok) throw new Error();
 			const data = await res.json();
+			rememberSupportTickets(data);
+			ticketsKnown = true;
 			// Only show non-closed tickets in the user's list
 			tickets = (data.tickets ?? []).filter((t: Ticket) => t.status !== 'closed');
 			if (selectedTicket) {
@@ -376,7 +390,7 @@
 					</button>
 				</div>
 				<div class="flex-1 overflow-y-auto">
-					{#if loadingTickets && tickets.length === 0}
+					{#if loadingTickets && !ticketsKnown}
 						<div class="flex flex-col items-center justify-center gap-2 py-12 text-gray-400"><LoaderCircle size={22} class="animate-spin" /><p class="text-xs">Loading…</p></div>
 					{:else if tickets.length === 0}
 						<div class="flex flex-col items-center justify-center gap-3 px-4 py-12 text-center"><MessageCircle size={28} class="text-gray-300" /><p class="text-sm text-gray-400">No conversations yet.</p></div>

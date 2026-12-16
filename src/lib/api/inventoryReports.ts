@@ -1,8 +1,9 @@
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 /**
  * Inventory reports for Reports & Analytics: the Over / Under variance and
- * the record of what came back from each loan.
+ * the record of what came back from each borrowing.
  */
 
 /** Where stock gained during the month came from. */
@@ -149,6 +150,23 @@ export interface ReturnedItemsQuery {
 	studentIds?: string[];
 }
 
+/** URL of the Over / Under variance read. @param month yyyy-mm; omit for the current month. */
+export function inventoryVarianceUrl(month?: string): string {
+	return `/api/reports/inventory-variance${month ? `?month=${encodeURIComponent(month)}` : ''}`;
+}
+
+/** URL of the returned items read. */
+export function returnedItemsUrl(query: ReturnedItemsQuery = {}): string {
+	const p = new URLSearchParams();
+	if (query.from) p.set('from', query.from);
+	if (query.to) p.set('to', query.to);
+	// Bracket keys: plain repeated keys collapse to the last value in PHP.
+	for (const id of query.classCodeIds ?? []) p.append('class_code_id[]', id);
+	for (const id of query.studentIds ?? []) p.append('student_id[]', id);
+	const s = p.toString();
+	return `/api/reports/returned-items${s ? `?${s}` : ''}`;
+}
+
 async function getJson<T>(url: string): Promise<T> {
 	const res = await fetch(url, { credentials: 'include', cache: 'no-store' });
 	const body = (await res.json().catch(() => ({}))) as T & { error?: string };
@@ -161,17 +179,23 @@ async function getJson<T>(url: string): Promise<T> {
 export const inventoryReportsAPI = {
 	/** @param month yyyy-mm; defaults to the current month. */
 	variance(month?: string): Promise<InventoryVarianceReport> {
-		return getJson(`/api/reports/inventory-variance${month ? `?month=${encodeURIComponent(month)}` : ''}`);
+		return getJson(inventoryVarianceUrl(month));
 	},
 
 	returnedItems(query: ReturnedItemsQuery = {}): Promise<ReturnedItemsReport> {
-		const p = new URLSearchParams();
-		if (query.from) p.set('from', query.from);
-		if (query.to) p.set('to', query.to);
-		// Bracket keys: plain repeated keys collapse to the last value in PHP.
-		for (const id of query.classCodeIds ?? []) p.append('class_code_id[]', id);
-		for (const id of query.studentIds ?? []) p.append('student_id[]', id);
-		const s = p.toString();
-		return getJson(`/api/reports/returned-items${s ? `?${s}` : ''}`);
-	}
+		return getJson(returnedItemsUrl(query));
+	},
+
+	/** Server-rendered seed of `variance(month)` (these reads are not cached). */
+	peekVariance(month?: string): InventoryVarianceReport | null {
+		return seeded<InventoryVarianceReport>(inventoryVarianceUrl(month));
+	},
+
+	/** Server-rendered seed of `returnedItems(query)`. */
+	peekReturnedItems(query: ReturnedItemsQuery = {}): ReturnedItemsReport | null {
+		return seeded<ReturnedItemsReport>(returnedItemsUrl(query));
+	},
+
+	varianceUrl: inventoryVarianceUrl,
+	returnedItemsUrl
 };

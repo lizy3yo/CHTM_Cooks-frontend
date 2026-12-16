@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { sizedItemImage, EAGER_IMAGE_COUNT } from '$lib/utils/itemImage';
 	import { onMount } from 'svelte';
 	import SearchWithHistory from '$lib/components/ui/SearchWithHistory.svelte';
 	import { user } from '$lib/stores/auth';
@@ -12,16 +13,30 @@
 	import { subscribeToInventoryChanges } from '$lib/api/inventory';
 	import { borrowRequestsAPI } from '$lib/api/borrowRequests';
 	import { replacementObligationsAPI } from '$lib/api/replacementObligations';
-	import { requestCartCount, requestCartStore, requestCartItems } from '$lib/stores/requestCart';
+	import { requestCartCount, requestCartStore, requestCartItems, requestCartInitialized } from '$lib/stores/requestCart';
+	import { get } from 'svelte/store';
 	import { toastStore } from '$lib/stores/toast';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 	import CatalogItemModal from '$lib/components/ui/CatalogItemModal.svelte';
 	import { formatSpecification } from '$lib/utils/specification';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import { ClipboardList, Package, PackageOpen, ShoppingCart } from 'lucide-svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
+
+	// Where the student was on this page last time (search, filters, sort,
+	// layout, page number); empty on a fresh load and on the server.
+	const saved = recallView<{
+		viewMode: 'grid' | 'list';
+		searchQuery: string;
+		selectedCategory: string;
+		selectedAvailability: string;
+		selectedRequired: string;
+		sortBy: string;
+		currentPage: number;
+	}>();
 
 	// UI State Management
-	let viewMode = $state<'grid' | 'list'>('grid');
+	let viewMode = $state<'grid' | 'list'>(saved.viewMode ?? 'grid');
 	let isLoading = $state(true);
 	// True from the moment the student types until results for that text arrive.
 	let isSearching = $state(false);
@@ -106,15 +121,30 @@
 	}
 
 	// Filter State
-	let searchQuery = $state('');
-	let selectedCategory = $state('all');
-	let selectedAvailability = $state('all');
-	let selectedRequired = $state('all');
-	let sortBy = $state('name');
-	let currentPage = $state(1);
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let selectedCategory = $state(saved.selectedCategory ?? 'all');
+	let selectedAvailability = $state(saved.selectedAvailability ?? 'all');
+	let selectedRequired = $state(saved.selectedRequired ?? 'all');
+	let sortBy = $state(saved.sortBy ?? 'name');
+	let currentPage = $state(saved.currentPage ?? 1);
 
 	// Data State & Progressive Loading Controls
-	let catalogData = $state<CatalogResponse | null>(null);
+	// First screen: the current view's first page from the cache or the data the
+	// server rendered this page with (the default view), so it is in the HTML. A
+	// remembered search/filter only exists in the browser after a client-side
+	// visit, so server render and hydration still both use the defaults.
+	const initialCatalog = catalogAPI.peekCachedCatalog({
+		search: saved.searchQuery || undefined,
+		category:
+			saved.selectedCategory && saved.selectedCategory !== 'all' ? saved.selectedCategory : undefined,
+		availability: (saved.selectedAvailability as CatalogFilters['availability']) || 'all',
+		required: (saved.selectedRequired as CatalogFilters['required']) || 'all',
+		sortBy: (saved.sortBy as CatalogFilters['sortBy']) || 'name',
+		page: 1,
+		limit: 20
+	});
+	let catalogData = $state<CatalogResponse | null>(initialCatalog);
+	if (initialCatalog) isLoading = false;
 	let allItems = $derived.by(() => {
 		if (!catalogData) return [];
 		const items = [...catalogData.items];
@@ -152,7 +182,7 @@
 		{ value: 'available', label: 'Available' },
 		{ value: 'borrowed', label: 'Borrowed' },
 		{ value: 'maintenance', label: 'In Maintenance' },
-		{ value: 'outofstock', label: 'Out of Stock' }
+		{ value: 'outofstock', label: 'None available' }
 	];
 
 	const requiredOptions = [
@@ -369,7 +399,7 @@
 		}
 
 		if (availableQuantityForItem(item) === 0) {
-			toastStore.error('This item is currently out of stock', 'Cannot Request Item');
+			toastStore.error('None of this item is available right now', 'Cannot Request Item');
 			return;
 		}
 
@@ -610,7 +640,34 @@
 	 * Load required items into the request cart
 	 * This ensures required items are always available in the cart dropdown
 	 */
-	async function loadrequiredItemsToCart(): Promise<void> {
+	// The check runs after every catalog page and realtime refresh, often several
+	// at once. Overlapping runs all saw the list before any add landed and each
+	// added the same item — and the server raises the quantity of an item that is
+	// already there. So runs never overlap (a call during a run schedules one
+	// more run), and an item is added at most once per visit.
+	let requiredSyncRunning: Promise<void> | null = null;
+	let requiredSyncAgain = false;
+	const requiredAddedThisVisit = new Set<string>();
+
+	function loadrequiredItemsToCart(): Promise<void> {
+		if (requiredSyncRunning) {
+			requiredSyncAgain = true;
+			return requiredSyncRunning;
+		}
+		requiredSyncRunning = (async () => {
+			try {
+				do {
+					requiredSyncAgain = false;
+					await syncRequiredItemsToCart();
+				} while (requiredSyncAgain);
+			} finally {
+				requiredSyncRunning = null;
+			}
+		})();
+		return requiredSyncRunning;
+	}
+
+	async function syncRequiredItemsToCart(): Promise<void> {
 		if (!catalogData) return;
 
 		// Filter required items from catalog
@@ -618,14 +675,19 @@
 
 		if (requiredItems.length === 0) return;
 
-		// Get current cart items
-		const currentCartItems = $requestCartItems;
+		// Wait for the saved list. Checking before it arrived made every item
+		// look missing, and adding an item already in the list raises its
+		// quantity on the server — so each visit inflated every required item.
+		await requestCartStore.init();
+		if (!get(requestCartInitialized)) return;
 
-		// Add required items that aren't already in the cart
+		// Add required items that aren't already in the cart. Read the list again
+		// for each item: an add replaces it with the server's copy.
 		for (const item of requiredItems) {
-			const alreadyInCart = currentCartItems.some((cartItem) => cartItem.itemId === item.id);
+			const alreadyInCart = get(requestCartItems).some((cartItem) => cartItem.itemId === item.id);
 
-			if (!alreadyInCart) {
+			if (!alreadyInCart && !requiredAddedThisVisit.has(item.id)) {
+				requiredAddedThisVisit.add(item.id);
 				try {
 					await requestCartStore.addItem({
 						itemId: item.id,
@@ -647,8 +709,11 @@
 		const unsub = subscribeToInventoryChanges(
 			(event) => {
 				console.log('[STUDENT-CATALOG-SSE] ✓ Inventory change received:', event);
-				console.log('[STUDENT-CATALOG-SSE] Fetching catalog with forceRefresh=true...');
-				fetchCatalog({ background: true, forceRefresh: true })
+				// A (re)connect reports 'refresh', not a change: re-read through the
+				// cache (which the hub already marked stale if anything moved) instead
+				// of force-reloading every catalog page a few seconds after each visit.
+				const isRealChange = (event as { action?: string }).action !== 'refresh';
+				fetchCatalog({ background: true, forceRefresh: isRealChange })
 					.then(() => {
 						console.log('[STUDENT-CATALOG-SSE] Catalog refreshed successfully');
 						// Reload required items after inventory update
@@ -670,16 +735,22 @@
 		};
 	});
 
-	// Reset to page 1 when filters or view mode changes
-	$effect(() => {
-		searchQuery;
-		selectedCategory;
-		selectedAvailability;
-		selectedRequired;
-		sortBy;
-		viewMode;
-		currentPage = 1;
-	});
+	// Reset to page 1 when filters or view mode changes (not on open: that would
+	// undo a remembered page number).
+	onViewChange(
+		() => [searchQuery, selectedCategory, selectedAvailability, selectedRequired, sortBy, viewMode],
+		() => (currentPage = 1)
+	);
+
+	rememberView(() => ({
+		viewMode,
+		searchQuery,
+		selectedCategory,
+		selectedAvailability,
+		selectedRequired,
+		sortBy,
+		currentPage
+	}));
 </script>
 
 <svelte:window
@@ -801,7 +872,7 @@
 					disabled={availableQuantityForItem(selectedItem!) === 0 || hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
 					class="min-w-0 flex-1 rounded-lg bg-pink-600 px-4 py-2.5 text-center text-sm font-semibold text-white transition-colors hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
 				>
-					{availableQuantityForItem(selectedItem!) === 0 ? 'Out of Stock' : hasUnresolvedObligations ? 'Obligations Pending' : hasPendingRequest ? 'Awaiting Processing' : hasNoEnrollment ? 'Enrollment Required' : 'Add to Request List'}
+					{availableQuantityForItem(selectedItem!) === 0 ? 'None available' : hasUnresolvedObligations ? 'Obligations Pending' : hasPendingRequest ? 'Awaiting Processing' : hasNoEnrollment ? 'Enrollment Required' : 'Add to Request List'}
 				</button>
 			{/if}
 		{/snippet}
@@ -1117,7 +1188,7 @@
 	<!-- Equipment Grid View -->
 	{#if !showSkeleton && viewMode === 'grid' && filteredItems.length > 0}
 		<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 lg:gap-3">
-			{#each filteredItems as item (item.id)}
+			{#each filteredItems as item, i (item.id)}
 				{#if item.isPlaceholder}
 					<div class="animate-pulse overflow-hidden rounded-lg bg-white shadow-sm">
 						<div class="aspect-4/3 bg-gray-200"></div>
@@ -1150,10 +1221,13 @@
 						<div class="relative aspect-4/3 overflow-hidden bg-gray-100">
 							{#if item.picture}
 								<img
-									src={item.picture}
+									src={sizedItemImage(item.picture, 220)}
 									alt={item.name}
+									width="220"
+									height="165"
 									class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-									loading="lazy"
+									loading={i < EAGER_IMAGE_COUNT ? 'eager' : 'lazy'}
+									fetchpriority={i < EAGER_IMAGE_COUNT ? 'high' : 'auto'}
 								/>
 							{:else}
 								<ItemImagePlaceholder size="lg" />
@@ -1339,10 +1413,12 @@
 						<div class="h-12 w-12 shrink-0 overflow-hidden rounded-md bg-gray-100 sm:h-14 sm:w-14">
 							{#if item.picture}
 								<img
-									src={item.picture}
+									src={sizedItemImage(item.picture, 56)}
 									alt={item.name}
+									width="56"
+									height="56"
 									class="h-full w-full object-cover"
-									loading="lazy"
+									loading={i < EAGER_IMAGE_COUNT ? 'eager' : 'lazy'}
 								/>
 							{:else}
 								<ItemImagePlaceholder size="md" />

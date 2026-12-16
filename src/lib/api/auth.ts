@@ -7,6 +7,7 @@
  * - Proper error handling
  */
 
+import { goto } from '$app/navigation';
 import type { 
 	LoginRequest, 
 	RegisterRequest, 
@@ -35,6 +36,41 @@ class ApiErrorHandler extends Error {
 	}
 }
 
+/** Password accepted and a code was emailed: sign-in finishes with verifyTwoFactor. */
+export interface TwoFactorChallenge {
+	twoFactorRequired: true;
+	challengeId: string;
+	sentTo: string;
+	expiresInSeconds: number;
+	resendInSeconds: number;
+}
+export type LoginResult = { success: boolean; user: UserResponse } | TwoFactorChallenge;
+
+const TWO_FACTOR_KEY = 'chtm:2fa-challenge';
+
+/**
+ * Other sign-in screens (staff shortcuts) send a pending two-step sign-in to
+ * the sign-in page, which asks for the code.
+ */
+export function handOffTwoFactor(challenge: TwoFactorChallenge): void {
+	try {
+		sessionStorage.setItem(TWO_FACTOR_KEY, JSON.stringify(challenge));
+	} catch {
+		// the person signs in again on the sign-in page
+	}
+	void goto('/auth/login');
+}
+
+export function takeTwoFactorHandOff(): TwoFactorChallenge | null {
+	try {
+		const raw = sessionStorage.getItem(TWO_FACTOR_KEY);
+		sessionStorage.removeItem(TWO_FACTOR_KEY);
+		return raw ? (JSON.parse(raw) as TwoFactorChallenge) : null;
+	} catch {
+		return null;
+	}
+}
+
 // Generic fetch wrapper with automatic auth and error handling
 async function apiRequest<T>(
 	endpoint: string,
@@ -42,7 +78,8 @@ async function apiRequest<T>(
 	retry = true
 ): Promise<T> {
 	try {
-		const isCredentialAuthEndpoint = endpoint === '/login' || endpoint === '/shortcut-login';
+		const isCredentialAuthEndpoint =
+			endpoint === '/login' || endpoint === '/shortcut-login' || endpoint.startsWith('/2fa/');
 
 		const response = await fetch(`${API_BASE_URL}${endpoint}`, {
 			...options,
@@ -108,7 +145,7 @@ export const authApi = {
 	 * Login with email and password
 	 * Tokens automatically set in httpOnly cookies
 	 */
-	login: async (credentials: LoginRequest): Promise<{ success: boolean; user: UserResponse }> => {
+	login: async (credentials: LoginRequest): Promise<LoginResult> => {
 		// Accept either `email` or legacy `username` (used by staff shortcut login)
 		const payload: any = { ...credentials } as any;
 		if (!payload.email && payload.username) {
@@ -116,9 +153,25 @@ export const authApi = {
 			delete payload.username;
 		}
 
-		return apiRequest<{ success: boolean; user: UserResponse }>('/login', {
+		return apiRequest<LoginResult>('/login', {
 			method: 'POST',
 			body: JSON.stringify(payload)
+		});
+	},
+
+	/** Second sign-in step: the code emailed when two-step sign-in is required. */
+	verifyTwoFactor: async (challengeId: string, code: string): Promise<{ success: boolean; user: UserResponse }> => {
+		return apiRequest<{ success: boolean; user: UserResponse }>('/2fa/verify', {
+			method: 'POST',
+			body: JSON.stringify({ challengeId, code })
+		});
+	},
+
+	/** Emails a new code for a pending two-step sign-in. */
+	resendTwoFactor: async (challengeId: string): Promise<{ sentTo: string; resendInSeconds: number }> => {
+		return apiRequest<{ sentTo: string; resendInSeconds: number }>('/2fa/resend', {
+			method: 'POST',
+			body: JSON.stringify({ challengeId })
 		});
 	},
 
