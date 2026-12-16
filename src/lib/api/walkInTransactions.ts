@@ -9,6 +9,7 @@
 import { getApiErrorMessage } from './session';
 import { subscribeToTopic, type RealtimeReason } from './realtime';
 import { QueryCache } from './queryCache';
+import { seeded } from '$lib/ssr/pageSeed';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -123,6 +124,16 @@ function listKey(params: ListParams): string {
 	return JSON.stringify({ status: params.status ?? '', search: params.search ?? '', limit: params.limit ?? 0 });
 }
 
+/** URL of the walk-in transactions list read. */
+export function walkInsListUrl(params: { status?: string; search?: string; limit?: number } = {}): string {
+	const searchParams = new URLSearchParams();
+	if (params.status) searchParams.set('status', params.status);
+	if (params.search) searchParams.set('search', params.search);
+	if (params.limit) searchParams.set('limit', String(params.limit));
+	const query = searchParams.toString();
+	return `/api/walk-in-transactions${query ? `?${query}` : ''}`;
+}
+
 function isUnfiltered(key: string): boolean {
 	const params = JSON.parse(key) as { status: string; search: string };
 	return !params.status && !params.search;
@@ -152,19 +163,12 @@ export const walkInTransactionsAPI = {
 		params: ListParams = {},
 		options: { forceRefresh?: boolean } = {}
 	): Promise<WalkInsListResponse> {
-		const searchParams = new URLSearchParams();
-		if (params.status) searchParams.set('status', params.status);
-		if (params.search) searchParams.set('search', params.search);
-		if (params.limit) searchParams.set('limit', String(params.limit));
-		const query = searchParams.toString();
+		const url = walkInsListUrl(params);
 
 		return listCache.fetch(
 			listKey(params),
 			async () => {
-				const res = await fetch(
-					`/api/walk-in-transactions${query ? `?${query}` : ''}`,
-					getFetchOptions('GET')
-				);
+				const res = await fetch(url, getFetchOptions('GET'));
 				return handleResponse<WalkInsListResponse>(res);
 			},
 			// A typed search is always read live.
@@ -174,8 +178,10 @@ export const walkInTransactionsAPI = {
 
 	/** Last list fetched with these exact params, or null. Never hits the network. */
 	peekCachedList(params: ListParams = {}): WalkInsListResponse | null {
-		return listCache.peek(listKey(params));
+		return listCache.peek(listKey(params)) ?? seeded<WalkInsListResponse>(walkInsListUrl(params));
 	},
+
+	listUrl: walkInsListUrl,
 
 	/** Record a new walk-in checkout. */
 	async create(payload: CreateWalkInInput): Promise<WalkInTransactionRecord> {

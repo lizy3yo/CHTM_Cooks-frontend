@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { downloadCsv } from '$lib/utils/csv';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import {
 		User,
 		Shield,
@@ -26,9 +28,19 @@
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 
 	// ─── Tab & filter state ───────────────────────────────────────────────────
-	let activeTab = $state<'all' | 'user-actions' | 'security' | 'system' | 'requests'>('all');
-	let searchQuery = $state('');
-	let selectedAction = $state('all');
+	type AuditTab = 'all' | 'user-actions' | 'security' | 'system' | 'requests';
+	const saved = recallView<{
+		activeTab: AuditTab;
+		searchQuery: string;
+		selectedAction: string;
+		currentPage: number;
+		requestsSearchQuery: string;
+		requestsStatusFilter: string;
+		requestsCurrentPage: number;
+	}>();
+	let activeTab = $state<AuditTab>(saved.activeTab ?? 'all');
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let selectedAction = $state(saved.selectedAction ?? 'all');
 	let loading = $state(true);
 	let allActivityLoading = $state(true);
 	let userActionsLoading = $state(true);
@@ -50,15 +62,15 @@
 		requestsTabLoading
 	);
 
-	let requestsSearchQuery = $state('');
-	let requestsStatusFilter = $state('all');
-	let requestsCurrentPage = $state(1);
+	let requestsSearchQuery = $state(saved.requestsSearchQuery ?? '');
+	let requestsStatusFilter = $state(saved.requestsStatusFilter ?? 'all');
+	let requestsCurrentPage = $state(saved.requestsCurrentPage ?? 1);
 	const REQUESTS_PER_PAGE = 20;
 
 	// ─── Pagination ───────────────────────────────────────────────────────────
 	const ITEMS_PER_PAGE = 10;
 	const SESSIONS_PER_PAGE = 10;
-	let currentPage = $state(1);
+	let currentPage = $state(saved.currentPage ?? 1);
 
 	let _pollInterval: ReturnType<typeof setInterval> | null = null;
 	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -103,6 +115,20 @@
 		securityEventsLoading = false;
 		systemChangesLoading = false;
 		return true;
+	}
+
+	// First render: fill every source of the default "All Activity" view from the
+	// cache or the server-rendered seed (the peeks return it on the server and
+	// while hydrating), with the same params as loadAllAuditProgressive, so the
+	// first HTML already shows the grouped sessions.
+	{
+		const cachedRequests = borrowRequestsAPI.peekCachedList({ limit: 500, sortBy: 'createdAt' });
+		if (cachedRequests) requests = cachedRequests.requests;
+		const cachedAuthEvents = authAuditEventsAPI.peekCache({ limit: 500 });
+		if (cachedAuthEvents) authEvents = cachedAuthEvents.events;
+		const cachedRequestAudit = requestAuditEventsAPI.peekCache({ limit: 1000 });
+		if (cachedRequestAudit) requestAuditEvents = cachedRequestAudit.events;
+		hydrateFromCache();
 	}
 
 	onMount(() => {
@@ -207,7 +233,7 @@
 
 	function formatStatus(status: string): string {
 		if (status === 'pending_instructor') return 'Under Review';
-		if (status === 'approved_instructor') return 'Approved';
+		if (status === 'approved_instructor') return 'Being Prepared';
 		return status.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 	}
 
@@ -295,9 +321,43 @@
 		return map[role.toLowerCase()] ?? 'bg-gray-100 text-gray-600 border-gray-200';
 	}
 
+	/** Downloads what the current tab shows (with its search and filters) as CSV. */
 	function exportAuditLogs() {
-		toastStore.info('Generating immutable audit log CSV...', 'Export');
-		setTimeout(() => toastStore.success('Audit logs downloaded successfully.'), 1000);
+		const stamp = new Date().toISOString().slice(0, 10);
+		const when = (d: Date | string) => new Date(d).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+		const header = ['Date and time', 'Person', 'Role', 'Activity', 'Details', 'IP address'];
+		let rows: (string | number | null | undefined)[][] = [];
+
+		const entryRow = (e: ActivityEntry, fallbackName = '', fallbackRole = '') => {
+			switch (e.kind) {
+				case 'auth':
+					return [when(e.timestamp), e.data.userName, e.data.userRole, e.data.action === 'login' ? 'Signed in' : 'Signed out', e.data.email, e.data.ipAddress];
+				case 'log':
+					return [when(e.timestamp), e.data.userName, e.data.userRole, e.data.action.replace(/_/g, ' '), `${e.data.entityType}: ${e.data.entityName}`, e.data.ipAddress];
+				case 'request':
+					return [when(e.timestamp), e.data.student?.fullName ?? fallbackName, 'student', `Borrow request ${e.data.status.replace(/_/g, ' ')}`, e.data.purpose ?? '', ''];
+				case 'request-audit':
+					return [when(e.timestamp), e.data.userName ?? fallbackName, e.data.userRole ?? fallbackRole, `${e.data.method} ${e.data.path}`, `Result ${e.data.statusCode}, ${e.data.responseTimeMs} ms`, e.data.ipAddress];
+			}
+		};
+
+		if (activeTab === 'all') {
+			for (const session of displaySessions) {
+				for (const e of session.events) rows.push(entryRow(e, session.userName, session.userRole));
+			}
+		} else if (activeTab === 'requests') {
+			header.splice(0, header.length, 'Created', 'Request', 'Student', 'Email', 'Status', 'Purpose');
+			rows = filteredRequests.map((r) => [when(r.createdAt), 'REQ-' + r.id.slice(-6).toUpperCase(), r.student?.fullName, r.student?.email, r.status.replace(/_/g, ' '), r.purpose]);
+		} else {
+			rows = filteredLogs.map((log) => entryRow({ kind: 'log', timestamp: new Date(log.timestamp), data: log }));
+		}
+
+		if (rows.length === 0) {
+			toastStore.info('Nothing to export with the current filters.', 'Export');
+			return;
+		}
+		downloadCsv(`chtm-audit-${activeTab}-${stamp}.csv`, header, rows);
+		toastStore.success(`Downloaded ${rows.length} ${rows.length === 1 ? 'row' : 'rows'}.`, 'Export');
 	}
 
 	// ─── Actor resolution for Borrow Requests audit tab ──────────────────────
@@ -739,9 +799,19 @@
 	const requestsTotalPages = $derived(Math.ceil(filteredRequests.length / REQUESTS_PER_PAGE));
 	const paginatedRequests  = $derived(filteredRequests.slice((requestsCurrentPage - 1) * REQUESTS_PER_PAGE, requestsCurrentPage * REQUESTS_PER_PAGE));
 
-	// Reset pages on filter/tab change
-	$effect(() => { activeTab; searchQuery; selectedAction; currentPage = 1; });
-	$effect(() => { requestsSearchQuery; requestsStatusFilter; requestsCurrentPage = 1; });
+	// Reset pages on filter/tab change (not on open, so a remembered page survives)
+	onViewChange(() => [activeTab, searchQuery, selectedAction], () => (currentPage = 1));
+	onViewChange(() => [requestsSearchQuery, requestsStatusFilter], () => (requestsCurrentPage = 1));
+
+	rememberView(() => ({
+		activeTab,
+		searchQuery,
+		selectedAction,
+		currentPage,
+		requestsSearchQuery,
+		requestsStatusFilter,
+		requestsCurrentPage
+	}));
 </script>
 
 <svelte:head>

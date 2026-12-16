@@ -1,10 +1,12 @@
 <script lang="ts">
+	import { takeSignOutNotice } from '$lib/session/sessionGuard';
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { tick } from 'svelte';
 	import { authStore } from '$lib/stores/auth';
 	import { toastStore } from '$lib/stores/toast';
-	import { authApi, ApiErrorHandler } from '$lib/api/auth';
+	import { authApi, ApiErrorHandler, takeTwoFactorHandOff, type TwoFactorChallenge } from '$lib/api/auth';
+	import type { UserResponse } from '$lib/types/auth';
 	import AuthLayout from '$lib/components/auth/AuthLayout.svelte';
 	import Input from '$lib/components/ui/Input.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
@@ -27,6 +29,86 @@
 	let showVerificationHelp = $state(false);
 	let resendCooldown = $state(0);
 	let errors = $state<{ email?: string; password?: string }>({});
+
+	// ── Two-step sign-in (when the Security page requires it) ─────────────────
+	let challenge = $state<TwoFactorChallenge | null>(null);
+	let code = $state('');
+	let codeError = $state('');
+	let isVerifying = $state(false);
+	let isResendingCode = $state(false);
+	let codeResendIn = $state(0);
+	let codeTimer: ReturnType<typeof setInterval> | null = null;
+
+	function startCodeResendTimer(seconds: number) {
+		codeResendIn = seconds;
+		if (codeTimer) clearInterval(codeTimer);
+		codeTimer = setInterval(() => {
+			codeResendIn = Math.max(0, codeResendIn - 1);
+			if (codeResendIn === 0 && codeTimer) {
+				clearInterval(codeTimer);
+				codeTimer = null;
+			}
+		}, 1000);
+	}
+
+	function cancelTwoFactor() {
+		challenge = null;
+		code = '';
+		codeError = '';
+		password = '';
+		if (codeTimer) clearInterval(codeTimer);
+		codeTimer = null;
+	}
+
+	async function handleVerifyCode(e: Event) {
+		e.preventDefault();
+		if (!challenge || isVerifying) return;
+		const digits = code.replace(/\D/g, '');
+		if (digits.length !== 6) {
+			codeError = 'Enter the 6-digit code from the email.';
+			return;
+		}
+		isVerifying = true;
+		codeError = '';
+		try {
+			const response = await authApi.verifyTwoFactor(challenge.challengeId, digits);
+			if (codeTimer) clearInterval(codeTimer);
+			await finishSignIn(response.user);
+		} catch (error) {
+			const message = error instanceof ApiErrorHandler ? error.message : 'Could not check the code. Please try again.';
+			if (error instanceof ApiErrorHandler && error.code === 'TWO_FACTOR_EXPIRED') {
+				cancelTwoFactor();
+				toastStore.error(message, 'Sign-in expired');
+			} else {
+				codeError = message;
+			}
+		} finally {
+			isVerifying = false;
+		}
+	}
+
+	async function handleResendCode() {
+		if (!challenge || isResendingCode || codeResendIn > 0) return;
+		isResendingCode = true;
+		try {
+			const res = await authApi.resendTwoFactor(challenge.challengeId);
+			challenge = { ...challenge, sentTo: res.sentTo };
+			code = '';
+			codeError = '';
+			startCodeResendTimer(res.resendInSeconds);
+			toastStore.success(`A new code was sent to ${res.sentTo}.`);
+		} catch (error) {
+			const message = error instanceof ApiErrorHandler ? error.message : 'Could not send a new code.';
+			if (error instanceof ApiErrorHandler && error.code === 'TWO_FACTOR_EXPIRED') {
+				cancelTwoFactor();
+				toastStore.error(message, 'Sign-in expired');
+			} else {
+				toastStore.error(message);
+			}
+		} finally {
+			isResendingCode = false;
+		}
+	}
 	let resendCooldownTimer: ReturnType<typeof setInterval> | null = null;
 
 	/** First name of the last authenticated user, restored from localStorage on mount. */
@@ -134,6 +216,17 @@
 	// ── Lifecycle ─────────────────────────────────────────────────────────────
 
 	onMount(async () => {
+		// Signed out by an administrator or after inactivity: say so.
+		const notice = takeSignOutNotice();
+		if (notice) toastStore.warning(notice, 'Signed out', 10_000);
+
+		// Sent here from a staff shortcut that needs the emailed code.
+		const handedOff = takeTwoFactorHandOff();
+		if (handedOff) {
+			challenge = handedOff;
+			startCodeResendTimer(handedOff.resendInSeconds);
+		}
+
 		const savedEmail = localStorage.getItem(KEY_EMAIL);
 		const savedCred = localStorage.getItem(KEY_CRED);
 		if (savedEmail && savedCred) {
@@ -148,6 +241,7 @@
 	});
 
 	onDestroy(() => {
+		if (codeTimer) clearInterval(codeTimer);
 		if (resendCooldownTimer) {
 			clearInterval(resendCooldownTimer);
 		}
@@ -195,6 +289,29 @@
 
 	// ── Submit ────────────────────────────────────────────────────────────────
 
+	async function finishSignIn(user: UserResponse) {
+		authStore.login(user);
+
+		// Persist the user's first name so the greeting is personalised on the next visit.
+		if (user.firstName) {
+			localStorage.setItem(KEY_NAME, user.firstName);
+		}
+
+		await tick();
+
+		if (user.role === 'student') {
+			goto('/student/dashboard');
+		} else if (user.role === 'instructor') {
+			goto('/instructor/dashboard');
+		} else if (user.role === 'custodian') {
+			goto('/custodian/dashboard');
+		} else if (user.role === 'superadmin') {
+			goto('/superadmin/dashboard');
+		} else {
+			goto('/admin/dashboard');
+		}
+	}
+
 	async function handleSubmit(e: Event) {
 		e.preventDefault();
 
@@ -221,28 +338,18 @@
 			const response = await authApi.login(formData);
 			showVerificationHelp = false;
 
-			authStore.login(response.user);
-
-			// Persist the user's first name so the greeting is personalised on the next visit.
-			if (response.user.firstName) {
-				localStorage.setItem(KEY_NAME, response.user.firstName);
+			// Two-step sign-in: ask for the emailed code.
+			if ('twoFactorRequired' in response) {
+				challenge = response;
+				code = '';
+				codeError = '';
+				startCodeResendTimer(response.resendInSeconds);
+				await tick();
+				document.getElementById('signin-code')?.focus();
+				return;
 			}
 
-			await tick();
-
-			if (response.user.role === 'student') {
-				goto('/student/dashboard');
-			} else if (response.user.role === 'instructor') {
-				goto('/instructor/dashboard');
-			} else if (response.user.role === 'custodian') {
-				goto('/custodian/dashboard');
-			} else if (response.user.role === 'superadmin') {
-				goto('/superadmin/dashboard');
-			} else if (response.user.role === 'admin') {
-				goto('/admin/dashboard');
-			} else {
-				goto('/admin/dashboard');
-			}
+			await finishSignIn(response.user);
 		} catch (error) {
 			if (error instanceof ApiErrorHandler) {
 				const isEmailNotVerified =
@@ -280,6 +387,51 @@
 
 <AuthLayout title="CHTM Cooks" subtitle={greetingSubtitle}>
 	{#snippet children()}
+		{#if challenge}
+			<form onsubmit={handleVerifyCode} class="space-y-5" novalidate>
+				<div class="text-center">
+					<h2 class="text-lg font-bold text-gray-900">Check your email</h2>
+					<p class="mt-1 text-sm text-gray-600">
+						We sent a 6-digit sign-in code to <span class="font-semibold text-gray-800">{challenge.sentTo}</span>.
+						It expires in {Math.round(challenge.expiresInSeconds / 60)} minutes.
+					</p>
+				</div>
+				<div>
+					<label for="signin-code" class="mb-1.5 block text-sm font-medium text-gray-700">Sign-in code</label>
+					<input
+						id="signin-code"
+						type="text"
+						inputmode="numeric"
+						autocomplete="one-time-code"
+						maxlength="6"
+						placeholder="000000"
+						bind:value={code}
+						oninput={() => { code = code.replace(/\D/g, '').slice(0, 6); codeError = ''; }}
+						disabled={isVerifying}
+						class="w-full rounded-xl border px-4 py-3 text-center font-mono text-2xl tracking-[0.5em] focus:outline-none focus:ring-2 {codeError ? 'border-red-400 focus:ring-red-200' : 'border-gray-300 focus:border-pink-500 focus:ring-pink-200'}"
+						aria-invalid={codeError ? 'true' : 'false'}
+						aria-describedby={codeError ? 'signin-code-error' : undefined}
+					/>
+					{#if codeError}
+						<p id="signin-code-error" class="mt-1.5 text-sm text-red-600">{codeError}</p>
+					{/if}
+				</div>
+				<Button type="submit" variant="primary" size="lg" fullWidth loading={isVerifying}>Verify and sign in</Button>
+				<div class="flex items-center justify-between text-sm">
+					<button type="button" onclick={cancelTwoFactor} class="font-medium text-gray-500 hover:text-gray-700">
+						← Use a different account
+					</button>
+					<button
+						type="button"
+						onclick={handleResendCode}
+						disabled={codeResendIn > 0 || isResendingCode}
+						class="font-semibold text-pink-600 hover:text-pink-700 disabled:cursor-not-allowed disabled:text-gray-400"
+					>
+						{isResendingCode ? 'Sending...' : codeResendIn > 0 ? `Resend code in ${codeResendIn}s` : 'Resend code'}
+					</button>
+				</div>
+			</form>
+		{:else}
 		<form onsubmit={handleSubmit} class="space-y-6" novalidate>
 			<!-- Email Input -->
 			<Input
@@ -379,18 +531,7 @@
 				Sign In
 			</Button>
 		</form>
-	{/snippet}
-
-	{#snippet footer()}
-		<p class="text-sm text-gray-600">
-			Don't have an account?
-			<a
-				href="/auth/register"
-				class="font-semibold text-pink-600 transition-colors duration-200 hover:text-pink-700"
-			>
-				Create one now
-			</a>
-		</p>
+		{/if}
 	{/snippet}
 </AuthLayout>
 

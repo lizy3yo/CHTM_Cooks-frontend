@@ -5,8 +5,10 @@
 	import { themeStore } from '$lib/stores/theme';
 	import { toastStore } from '$lib/stores/toast';
 	import { sidebarCollapsed } from '$lib/stores/student';
-	import logo from '$lib/assets/CHTM_LOGO.png';
+	import logo from '$lib/assets/CHTM_LOGO-96.webp';
 	import SignOutModal from '$lib/components/ui/SignOutModal.svelte';
+	import { onMount } from 'svelte';
+	import { notificationsAPI, watchNotifications } from '$lib/api/notifications';
 	
 	interface NavItem {
 		name: string;
@@ -16,7 +18,6 @@
 	}
 	
 	import { derived } from 'svelte/store';
-	import { onMount } from 'svelte';
 
 	let isMobileMenuOpen = $state(false);
 	let isProfileDropdownOpen = $state(false);
@@ -25,22 +26,30 @@
 	// Show the mobile top nav only on student routes
 	const showTopNav = derived(page, $page => $page.url.pathname.startsWith('/student'));
 
-	// Apply body padding only when the mobile top nav is visible
-	onMount(() => {
-		const unsub = showTopNav.subscribe(val => {
-			if (val) document.body.style.paddingTop = '3.5rem';
-			else document.body.style.paddingTop = '';
-		});
-		return () => {
-			unsub();
-			document.body.style.paddingTop = '';
-		};
-	});
-	
+	// Body padding for the top nav is applied in <svelte:head> below (server-rendered).
+
 	function toggleCollapse() {
 		sidebarCollapsed.update(val => !val);
 	}
 	
+	const NOTIFICATIONS_HREF = '/student/account/notifications';
+
+	// Unread count for the Notifications entry, kept current by the realtime hub.
+	let unreadCount = $state(notificationsAPI.peekCachedList(5, 0)?.unreadCount ?? 0);
+
+	async function loadUnreadCount() {
+		try {
+			unreadCount = (await notificationsAPI.list(5, 0)).unreadCount;
+		} catch {
+			// Keep the last known count.
+		}
+	}
+
+	onMount(() => {
+		void loadUnreadCount();
+		return watchNotifications(() => void loadUnreadCount());
+	});
+
 	const navItems: NavItem[] = [
 		{
 			name: 'Dashboard',
@@ -67,6 +76,11 @@
 			name: 'History',
 			href: '/student/account/history',
 			icon: 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z'
+		},
+		{
+			name: 'Notifications',
+			href: NOTIFICATIONS_HREF,
+			icon: 'M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9'
 		},
 		{
 			name: 'Rules & Guidelines',
@@ -97,6 +111,16 @@
 		return `${firstName?.charAt(0) ?? ''}${lastName?.charAt(0) ?? ''}`.toUpperCase();
 	}
 </script>
+
+<!-- Offset for the mobile top nav on student routes. Server-rendered CSS (removed with
+     this component), so the page does not jump when scripts load. -->
+<svelte:head>
+	{#if $showTopNav}
+		<style>
+			body { padding-top: 3.5rem; }
+		</style>
+	{/if}
+</svelte:head>
 
 <!-- Mobile Top Navigation -->
 {#if showTopNav}
@@ -185,6 +209,7 @@
 			<div class="space-y-1 {$sidebarCollapsed ? 'lg:space-y-2' : ''}">
 				{#each navItems as item}
 					{@const isItemActive = isActive(item.href)}
+					{@const badge = item.href === NOTIFICATIONS_HREF ? unreadCount : item.badge}
 					
 					<a
 						href={item.href}
@@ -210,9 +235,9 @@
 								<span class="ml-3">{item.name}</span>
 							{/if}
 						</div>
-						{#if item.badge !== undefined && item.badge > 0}
+						{#if badge !== undefined && badge > 0}
 							<span class="flex items-center justify-center min-w-5 h-5 px-1.5 text-xs font-semibold text-white bg-red-500 rounded-full {$sidebarCollapsed ? 'lg:absolute lg:top-1 lg:right-1' : ''}">
-								{item.badge > 99 ? '99+' : item.badge}
+								{badge > 99 ? '99+' : badge}
 							</span>
 						{/if}
 					</a>

@@ -31,7 +31,7 @@ const OVER_SOURCE: Record<VarianceOverEntry['source'], string> = {
 	donation: 'Donation',
 	replacement_surplus: 'Extra units from a replacement',
 	over_return: 'Extra units returned',
-	adjustment: 'Stock adjustment'
+	adjustment: 'Count adjustment'
 };
 
 export function overEntryDetail(e: VarianceOverEntry, monthLabel: string): ReportDetail {
@@ -62,9 +62,9 @@ export function underEntryDetail(e: VarianceUnderEntry): ReportDetail {
 		e.kind === 'unreturned'
 			? e.daysOverdue
 				? 'Unreturned, overdue'
-				: 'Out on loan'
+				: 'Still borrowed'
 			: e.kind === 'adjustment'
-				? 'Removed by stock adjustment'
+				? 'Removed by count adjustment'
 				: e.kind === 'damaged'
 					? 'Damaged, awaiting replacement'
 					: 'Missing, awaiting replacement';
@@ -100,14 +100,14 @@ const GENERIC_REASONS = ['Manual Stock Restock', 'Manual Stock Damage/Loss', 'Re
 
 export function stockAdjustmentDetail(a: StockAdjustmentEntry): ReportDetail {
 	const added = a.quantity > 0;
-	const reason = a.purpose && !GENERIC_REASONS.includes(a.purpose) ? a.purpose : added ? 'Manual restock' : 'Damage / loss';
+	const reason = a.purpose && !GENERIC_REASONS.includes(a.purpose) ? a.purpose : added ? 'Added manually' : 'Damage / loss';
 
 	return {
 		title: a.itemName,
-		subtitle: 'Stock adjustment',
+		subtitle: 'Count adjustment',
 		picture: a.picture ?? null,
-		badge: { label: added ? 'Restock' : 'Loss / Damage', tone: added ? 'good' : 'bad' },
-		stat: { label: 'Change in stock', value: `${added ? '+' : ''}${a.quantity}`, tone: added ? 'good' : 'bad' },
+		badge: { label: added ? 'Added' : 'Loss / Damage', tone: added ? 'good' : 'bad' },
+		stat: { label: 'Change in count', value: `${added ? '+' : ''}${a.quantity}`, tone: added ? 'good' : 'bad' },
 		fields: [
 			{ label: 'Count before', value: a.countBefore },
 			{ label: 'Count after', value: a.countAfter },
@@ -149,7 +149,7 @@ export function donationDetail(d: DonationRecord, all: DonationRecord[]): Report
 					title: line.itemName,
 					subtitle: line.inventoryItemId
 						? `${line.quantity} ${line.unit || (line.quantity === 1 ? 'unit' : 'units')} · ${detailPeso(line.unitCost)} each`
-						: 'Nothing added to stock',
+						: 'Nothing added to the inventory',
 					meta: line.receiptNumber,
 					right: detailPeso(line.totalValue)
 				}))
@@ -437,7 +437,7 @@ export function varianceGroupDetail(over: boolean, monthLabel: string, entries: 
 
 	return {
 		title: over ? `Over in ${monthLabel}` : 'Under, still open',
-		subtitle: over ? 'Stock gained since the month began' : 'Units that should be on the shelf and are not',
+		subtitle: over ? 'Pieces gained since the month began' : 'Units that should be on the shelf and are not',
 		stat: { label: over ? 'Units gained' : 'Units not on the shelf', value: `${over ? '+' : '−'}${units}`, tone: over ? 'good' : 'bad' },
 		fields: [
 			{ label: 'Entries', value: entries.length },

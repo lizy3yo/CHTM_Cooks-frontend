@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import { browser } from '$app/environment';
 	import { borrowRequestsAPI, type BorrowRequestRecord, type BorrowRequestStatus } from '$lib/api/borrowRequests';
 	import { usersAPI, type UserResponse } from '$lib/api/users';
 	import { toastStore } from '$lib/stores/toast';
-	import { donationsAPI } from '$lib/api/donations';
-	import { inventoryActivityLogsAPI } from '$lib/api/inventoryActivityLogs';
+	import { donationsAPI, type DonationResponse } from '$lib/api/donations';
+	import { inventoryActivityLogsAPI, type InventoryActivityLogEntry } from '$lib/api/inventoryActivityLogs';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import { displayStatusKey } from '$lib/utils/statusDisplay';
@@ -37,18 +38,27 @@
 	// Hydrate synchronously from the client cache so revisiting the page shows the
 	// last-loaded history instantly instead of a skeleton + refetch every time.
 	// Mirrors the query used by fetchRequests() so the cache key matches.
-	const initialHistory = browser ? borrowRequestsAPI.peekCachedList({ limit: 1000 }) : null;
+	// No `browser` guard: on a full page load the peek returns the server-rendered
+	// list, so the server and the hydrating client render the same history.
+	const initialHistory = borrowRequestsAPI.peekCachedList({ limit: 1000 });
 
 	// State variables
 	let requests = $state<BorrowRequestRecord[]>(initialHistory?.requests ?? []);
 	let totalRequestsCount = $state(initialHistory?.total ?? 0);
 	let loading = $state(!initialHistory);
-	let searchQuery = $state('');
-	let statusFilter = $state('');
-	let locationFilter = $state('');
+	const saved = recallView<{
+		activeMainTab: 'requests' | 'items' | 'students' | 'adjustments';
+		searchQuery: string;
+		statusFilter: string;
+		locationFilter: string;
+		currentPage: number;
+	}>();
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let statusFilter = $state(saved.statusFilter ?? '');
+	let locationFilter = $state(saved.locationFilter ?? '');
 	
 	// Pagination state
-	let currentPage = $state(1);
+	let currentPage = $state(saved.currentPage ?? 1);
 	const itemsPerPage = 10;
 
 	// Detailed student profile modal/drilldown state
@@ -71,7 +81,72 @@
 		timestamp: string;
 	}
 
-	let adjustments = $state<ItemAdjustmentRecord[]>([]);
+	/** Stock adjustments, from custodian stock donations and inventory activity logs. */
+	function buildAdjustments(
+		donationList: DonationResponse[] | undefined,
+		activityLogs: InventoryActivityLogEntry[] | undefined
+	): ItemAdjustmentRecord[] {
+		const records: ItemAdjustmentRecord[] = [];
+
+		if (donationList) {
+			const stockDonations = donationList.filter(
+				(d) => d.donorName === 'Custodian Stock Adjustment'
+			);
+			for (const d of stockDonations) {
+				records.push({
+					id: d.id || `ADJ-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+					itemName: d.itemName || 'Equipment Item',
+					action: d.quantity >= 0 ? 'add' : 'subtract',
+					quantity: Math.abs(d.quantity),
+					reason: d.notes || d.purpose || 'Count adjustment',
+					adjustedBy: 'Lab Custodian',
+					role: 'custodian',
+					timestamp: d.date || d.createdAt
+				});
+			}
+		}
+
+		if (activityLogs) {
+			const stockLogs = activityLogs.filter(
+				(l) =>
+					l.action.includes('adjust') ||
+					l.action.includes('stock') ||
+					l.action.includes('quantity') ||
+					(l.changes && l.changes.some((c) => c.field === 'quantity'))
+			);
+			for (const l of stockLogs) {
+				const qtyChange = l.changes?.find((c) => c.field === 'quantity');
+				const oldQty = qtyChange?.oldValue ?? 0;
+				const newQty = qtyChange?.newValue ?? 0;
+				const diff = newQty - oldQty;
+
+				records.push({
+					id: l.id || `LOG-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+					itemName: l.entityName || 'Equipment Item',
+					action: diff >= 0 ? 'add' : 'subtract',
+					quantity: Math.abs(diff !== 0 ? diff : 1),
+					reason: l.metadata?.reason || l.action || 'Inventory update',
+					adjustedBy: l.userName || 'System User',
+					role: l.userRole || 'custodian',
+					timestamp: l.timestamp ? new Date(l.timestamp).toISOString() : new Date().toISOString()
+				});
+			}
+		}
+
+		records.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+		return records;
+	}
+
+	// First render: build from the remembered/server-rendered reads (same params
+	// as fetchAdjustments) when both are known; fetchAdjustments still refreshes.
+	const initialAdjustmentDonations = donationsAPI.peekCachedDonations({ limit: 500 });
+	const initialActivityLogs = inventoryActivityLogsAPI.peekCachedLogs({ limit: 500 });
+
+	let adjustments = $state<ItemAdjustmentRecord[]>(
+		initialAdjustmentDonations && initialActivityLogs
+			? buildAdjustments(initialAdjustmentDonations.donations, initialActivityLogs.activityLogs)
+			: []
+	);
 	let adjustmentsLoading = $state(false);
 	let adjustmentsLoaded = $state(false);
 
@@ -84,55 +159,10 @@
 				inventoryActivityLogsAPI.getActivityLogs({ limit: 500 })
 			]);
 
-			const records: ItemAdjustmentRecord[] = [];
-
-			if (donationsRes.status === 'fulfilled' && donationsRes.value.donations) {
-				const stockDonations = donationsRes.value.donations.filter(
-					(d) => d.donorName === 'Custodian Stock Adjustment'
-				);
-				for (const d of stockDonations) {
-					records.push({
-						id: d.id || `ADJ-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-						itemName: d.itemName || 'Equipment Item',
-						action: d.quantity >= 0 ? 'add' : 'subtract',
-						quantity: Math.abs(d.quantity),
-						reason: d.notes || d.purpose || 'Stock level adjustment',
-						adjustedBy: 'Lab Custodian',
-						role: 'custodian',
-						timestamp: d.date || d.createdAt
-					});
-				}
-			}
-
-			if (logsRes.status === 'fulfilled' && logsRes.value.activityLogs) {
-				const stockLogs = logsRes.value.activityLogs.filter(
-					(l) =>
-						l.action.includes('adjust') ||
-						l.action.includes('stock') ||
-						l.action.includes('quantity') ||
-						(l.changes && l.changes.some((c) => c.field === 'quantity'))
-				);
-				for (const l of stockLogs) {
-					const qtyChange = l.changes?.find((c) => c.field === 'quantity');
-					const oldQty = qtyChange?.oldValue ?? 0;
-					const newQty = qtyChange?.newValue ?? 0;
-					const diff = newQty - oldQty;
-
-					records.push({
-						id: l.id || `LOG-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-						itemName: l.entityName || 'Equipment Item',
-						action: diff >= 0 ? 'add' : 'subtract',
-						quantity: Math.abs(diff !== 0 ? diff : 1),
-						reason: l.metadata?.reason || l.action || 'Inventory update',
-						adjustedBy: l.userName || 'System User',
-						role: l.userRole || 'custodian',
-						timestamp: l.timestamp ? new Date(l.timestamp).toISOString() : new Date().toISOString()
-					});
-				}
-			}
-
-			records.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-			adjustments = records;
+			adjustments = buildAdjustments(
+				donationsRes.status === 'fulfilled' ? donationsRes.value.donations : undefined,
+				logsRes.status === 'fulfilled' ? logsRes.value.activityLogs : undefined
+			);
 			adjustmentsLoaded = true;
 		} catch (err) {
 			console.error('Failed to load item adjustment logs:', err);
@@ -141,7 +171,10 @@
 		}
 	}
 
-	let registeredStudents = $state<UserResponse[]>([]);
+	// Initialised from the remembered/server-rendered read (same params as fetchStudents).
+	let registeredStudents = $state<UserResponse[]>(
+		usersAPI.peekCachedUsers({ role: 'student', limit: 1000 })?.users ?? []
+	);
 
 	async function fetchStudents() {
 		try {
@@ -153,6 +186,7 @@
 	}
 
 	// Fetch all requests, adjustments, and students on mount
+	let mountLoadDone = $state(false);
 	onMount(async () => {
 		try {
 			await Promise.all([fetchRequests(), fetchAdjustments(), fetchStudents()]);
@@ -160,6 +194,7 @@
 			console.error('[REQUEST-HISTORY] Failed to load request history:', err);
 		} finally {
 			loading = false;
+			mountLoadDone = true;
 		}
 	});
 
@@ -493,22 +528,22 @@
 		filteredAdjustments.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
 	);
 
-	// Back to page 1 whenever the search or filters change.
-	$effect(() => {
-		searchQuery;
-		statusFilter;
-		locationFilter;
-		currentPage = 1;
-	});
+	// Back to page 1 whenever the search or filters change (not on open, so a
+	// remembered page survives).
+	onViewChange(() => [searchQuery, statusFilter, locationFilter], () => (currentPage = 1));
 
-	// Keep the page in range if the data shrinks after a refresh.
+	// Keep the page in range if the data shrinks after a refresh; not before every
+	// tab's data has loaded (a partial list would undo a remembered page).
 	$effect(() => {
+		if (!mountLoadDone) return;
 		if (currentPage > totalPages) currentPage = totalPages;
 	});
 
 	// Tabs for main view
 	type MainTab = 'requests' | 'items' | 'students' | 'adjustments';
-	let activeMainTab = $state<MainTab>('requests');
+	let activeMainTab = $state<MainTab>(saved.activeMainTab ?? 'requests');
+
+	rememberView(() => ({ activeMainTab, searchQuery, statusFilter, locationFilter, currentPage }));
 
 	// Tab inside student detailed view
 	type DetailTab = 'items' | 'requests';
@@ -521,7 +556,7 @@
 			approved_instructor: { text: 'Approved by Instructor', class: 'bg-blue-50 text-blue-800 border-blue-200' },
 			ready_for_pickup: { text: 'Ready for Pickup', class: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
 			borrowed: { text: 'Borrowed', class: 'bg-purple-50 text-purple-800 border-purple-200' },
-			pending_return: { text: 'Pending Return', class: 'bg-orange-50 text-orange-800 border-orange-200' },
+			pending_return: { text: 'Return Pending Check', class: 'bg-orange-50 text-orange-800 border-orange-200' },
 			missing: { text: 'Missing', class: 'bg-red-50 text-red-800 border-red-200' },
 			resolved: { text: 'Resolved', class: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
 			returned: { text: 'Returned & Completed', class: 'bg-green-50 text-green-800 border-green-200' },
@@ -586,7 +621,7 @@
 <!-- Row number badge (continues across pages) -->
 {#snippet rowNum(n: number)}
 	<span
-		class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-gray-100 px-1.5 text-[10px] font-semibold text-gray-500 tabular-nums"
+		class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-gray-100 px-1.5 text-xs font-semibold text-gray-500 tabular-nums"
 		>{n}</span
 	>
 {/snippet}
@@ -955,7 +990,7 @@
 													</span>
 													<button
 														onclick={() => viewStudentProfile(borrower.studentId)}
-														class="inline-flex items-center gap-1 text-xs font-bold text-pink-600 hover:text-pink-700 transition-colors"
+														class="inline-flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm font-semibold text-pink-600 hover:bg-pink-50 hover:text-pink-700 transition-colors"
 													>
 														View Profile <ChevronRight size={14} />
 													</button>
@@ -979,7 +1014,7 @@
 														</div>
 														{#if req.purpose}
 															<p class="text-xs text-gray-600 bg-gray-50 rounded px-2.5 py-1.5 font-medium border border-gray-100">
-																<span class="text-gray-400 font-semibold block text-[10px] uppercase tracking-wider mb-0.5">Purpose</span>
+																<span class="text-gray-400 font-semibold block text-xs uppercase tracking-wider mb-0.5">Purpose</span>
 																{req.purpose}
 															</p>
 														{/if}
@@ -1124,7 +1159,27 @@
 								<p class="mt-1 text-sm text-gray-500">Try adjusting your filters or search query.</p>
 							</div>
 						{:else}
-							<div class="overflow-x-auto">
+							<!-- Phones: one card per request instead of a squeezed table -->
+							<ul class="divide-y divide-gray-100 md:hidden">
+								{#each paginatedRequests as req}
+									<li class="space-y-2 p-4">
+										<div class="flex items-start justify-between gap-3">
+											<div class="min-w-0">
+												<p class="font-semibold text-gray-900">{req.student?.fullName ?? 'Unknown student'}</p>
+												<p class="text-xs text-gray-500">REQ-{req.id.slice(-6).toUpperCase()} · {formatShortDate(req.borrowDate)} to {formatShortDate(req.returnDate)}</p>
+											</div>
+											<div class="shrink-0">{@html getStatusBadge(req.status)}</div>
+										</div>
+										<p class="text-sm text-gray-700">{req.items.map((it) => `${it.name} ×${it.quantity}`).join(', ')}</p>
+										{#if req.student}
+											<button onclick={() => viewStudentProfile(req.studentId)} class="inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-pink-600">
+												View student <ChevronRight size={16} />
+											</button>
+										{/if}
+									</li>
+								{/each}
+							</ul>
+							<div class="hidden overflow-x-auto md:block">
 								<table class="w-full text-sm">
 									<thead>
 										<tr class="border-b border-gray-200 bg-gray-50 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
@@ -1144,7 +1199,7 @@
 												<!-- ID -->
 												<td class="px-6 py-4 whitespace-nowrap">
 													<span class="font-mono text-xs font-bold text-pink-600">REQ-{req.id.slice(-6).toUpperCase()}</span>
-													<div class="text-[10px] text-gray-400 mt-0.5">{formatTimestamp(req.createdAt)}</div>
+													<div class="text-xs text-gray-400 mt-0.5">{formatTimestamp(req.createdAt)}</div>
 												</td>
 												
 												<!-- Student Profile Quick view link -->
@@ -1188,7 +1243,7 @@
 												<!-- Date range -->
 												<td class="px-6 py-4 whitespace-nowrap text-xs text-gray-600">
 													<div class="font-medium">{formatShortDate(req.borrowDate)}</div>
-													<div class="text-[10px] text-gray-400">to {formatShortDate(req.returnDate)}</div>
+													<div class="text-xs text-gray-400">to {formatShortDate(req.returnDate)}</div>
 												</td>
 
 												<!-- Status -->
@@ -1200,7 +1255,7 @@
 												<td class="px-6 py-4 whitespace-nowrap text-right pr-6">
 													<button
 														onclick={() => viewStudentProfile(req.studentId)}
-														class="inline-flex items-center gap-1 text-xs font-semibold text-pink-600 hover:text-pink-700 transition-colors"
+														class="inline-flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm font-semibold text-pink-600 hover:bg-pink-50 hover:text-pink-700 transition-colors"
 													>
 														View Profile <ChevronRight size={14} />
 													</button>
@@ -1220,7 +1275,24 @@
 								<p class="mt-1 text-sm text-gray-500">Try adjusting your search query.</p>
 							</div>
 						{:else}
-							<div class="overflow-x-auto">
+							<ul class="divide-y divide-gray-100 md:hidden">
+								{#each paginatedItems as item}
+									<li>
+										<button onclick={() => viewItemDetail(item.itemId)} class="flex w-full items-center gap-3 p-4 text-left">
+											<div class="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-gray-50">
+												{#if item.picture}<img src={item.picture} alt={item.name} class="h-full w-full object-cover" />{:else}<ItemImagePlaceholder size="sm" />{/if}
+											</div>
+											<div class="min-w-0 flex-1">
+												<p class="font-semibold text-gray-900">{item.name}</p>
+												<p class="text-xs text-gray-500">{item.category || 'No category'}</p>
+												<p class="mt-1 text-sm text-gray-700">{item.totalQuantityRequested} units · {item.totalRequestsCount} requests · {Object.keys(item.students).length} students</p>
+											</div>
+											<ChevronRight size={18} class="shrink-0 text-gray-400" />
+										</button>
+									</li>
+								{/each}
+							</ul>
+							<div class="hidden overflow-x-auto md:block">
 								<table class="w-full text-sm">
 									<thead>
 										<tr class="border-b border-gray-200 bg-gray-50 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
@@ -1262,7 +1334,7 @@
 												<td class="px-6 py-4 whitespace-nowrap text-right pr-6">
 													<button
 														onclick={() => viewItemDetail(item.itemId)}
-														class="inline-flex items-center gap-1 text-xs font-semibold text-pink-600 hover:text-pink-700 transition-colors"
+														class="inline-flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm font-semibold text-pink-600 hover:bg-pink-50 hover:text-pink-700 transition-colors"
 													>
 														View Details <ChevronRight size={14} />
 													</button>
@@ -1282,7 +1354,24 @@
 								<p class="mt-1 text-sm text-gray-500">Try matching on student name or email.</p>
 							</div>
 						{:else}
-							<div class="overflow-x-auto">
+							<ul class="divide-y divide-gray-100 md:hidden">
+								{#each paginatedStudents as s}
+									<li>
+										<button onclick={() => viewStudentProfile(s.studentId)} class="flex w-full items-center gap-3 p-4 text-left">
+											<div class="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-pink-100 text-sm font-bold text-pink-700">
+												{#if s.profilePhotoUrl}<img src={s.profilePhotoUrl} alt={s.fullName} class="h-full w-full object-cover" />{:else}{s.fullName.split(' ').filter(Boolean).slice(0, 2).map((n) => n[0].toUpperCase()).join('')}{/if}
+											</div>
+											<div class="min-w-0 flex-1">
+												<p class="font-semibold text-gray-900">{s.fullName}</p>
+												<p class="text-xs text-gray-500">{s.yearLevel} · Block {s.block}</p>
+												<p class="mt-1 text-sm text-gray-700">{s.totalRequests} requests · {s.totalItemsRequested} items</p>
+											</div>
+											<ChevronRight size={18} class="shrink-0 text-gray-400" />
+										</button>
+									</li>
+								{/each}
+							</ul>
+							<div class="hidden overflow-x-auto md:block">
 								<table class="w-full text-sm">
 									<thead>
 										<tr class="border-b border-gray-200 bg-gray-50 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
@@ -1336,7 +1425,7 @@
 												<td class="px-6 py-4 whitespace-nowrap text-right pr-6">
 													<button
 														onclick={() => viewStudentProfile(s.studentId)}
-														class="inline-flex items-center gap-1 text-xs font-bold text-pink-600 hover:text-pink-700 transition-colors"
+														class="inline-flex min-h-10 items-center gap-1 rounded-lg px-2 text-sm font-semibold text-pink-600 hover:bg-pink-50 hover:text-pink-700 transition-colors"
 													>
 														View Profile <ChevronRight size={14} />
 													</button>
@@ -1355,10 +1444,22 @@
 							<div class="rounded-xl border border-gray-200 bg-white p-12 text-center shadow-xs">
 								<Sliders size={36} class="mx-auto mb-3 text-gray-300" />
 								<h3 class="text-sm font-semibold text-gray-900">No Item Adjustment Logs</h3>
-								<p class="mt-1 text-xs text-gray-500">No stock adjustment activity has been recorded yet.</p>
+								<p class="mt-1 text-xs text-gray-500">No count adjustment activity has been recorded yet.</p>
 							</div>
 						{:else}
-							<div class="overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-xs">
+							<ul class="divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white md:hidden">
+								{#each paginatedAdjustments as adj}
+									<li class="space-y-1 p-4">
+										<div class="flex items-start justify-between gap-3">
+											<p class="font-semibold text-gray-900">{adj.itemName}</p>
+											<span class="shrink-0 font-bold {adj.action === 'add' ? 'text-emerald-600' : 'text-red-600'}">{adj.action === 'add' ? '+' : '−'}{adj.quantity}</span>
+										</div>
+										<p class="text-sm text-gray-700">{adj.reason || 'Manual count adjustment'}</p>
+										<p class="text-xs text-gray-500">{adj.adjustedBy} · {formatTimestamp(adj.timestamp)}</p>
+									</li>
+								{/each}
+							</ul>
+							<div class="hidden overflow-x-auto md:block rounded-xl border border-gray-200 bg-white shadow-xs">
 								<table class="w-full text-left text-sm text-gray-700">
 									<thead class="bg-gray-50 text-xs font-semibold tracking-wider text-gray-500 uppercase border-b border-gray-200">
 										<tr>
@@ -1388,7 +1489,7 @@
 												<td class="px-6 py-4">
 													{#if adj.action === 'add'}
 														<span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-															<ArrowUpRight size={13} /> Restock / Add Stock
+															<ArrowUpRight size={13} /> Add pieces
 														</span>
 													{:else}
 														<span class="inline-flex items-center gap-1 rounded-full bg-red-50 border border-red-200 px-2.5 py-0.5 text-xs font-semibold text-red-700">
@@ -1400,7 +1501,7 @@
 													{adj.action === 'add' ? '+' : '-'}{adj.quantity} {adj.quantity === 1 ? 'unit' : 'units'}
 												</td>
 												<td class="px-6 py-4 text-xs text-gray-600 max-w-xs truncate">
-													{adj.reason || 'Manual stock adjustment'}
+													{adj.reason || 'Manual count adjustment'}
 												</td>
 												<td class="px-6 py-4 text-xs font-medium text-gray-900">
 													<span class="inline-flex items-center gap-1">

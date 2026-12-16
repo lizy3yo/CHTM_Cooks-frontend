@@ -411,8 +411,8 @@
 						<FileText size={18} class="text-pink-600" />
 					</div>
 					<div>
-						<h2 class="text-base font-semibold text-gray-900">Terms and Conditions</h2>
-						<p class="mt-0.5 text-sm text-gray-500">Rules and responsibilities governing your use of this system</p>
+						<h2 class="text-base font-semibold text-gray-900">Student Terms and Conditions</h2>
+						<p class="mt-0.5 text-sm text-gray-500">The borrowing rules students agree to, kept here so staff can refer to them</p>
 					</div>
 				</div>
 				{#if termsOpen}

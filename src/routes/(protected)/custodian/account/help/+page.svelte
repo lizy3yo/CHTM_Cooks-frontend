@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import { peekSupportTickets, rememberSupportTickets } from '$lib/api/supportTickets';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { user } from '$lib/stores/auth';
 	import { requestTour, resetOnboarding } from '$lib/stores/onboarding';
 	import {
@@ -46,11 +48,21 @@
 	// ─── State ────────────────────────────────────────────────────────────────
 
 	type PageTab = 'faq' | 'chat';
-	let activeTab = $state<PageTab>('faq');
+	const saved = recallView<{ activeTab: PageTab }>();
+	let activeTab = $state<PageTab>(saved.activeTab ?? 'faq');
+	rememberView(() => ({ activeTab }));
 	let openFaqIndex = $state<number | null>(null);
 
-	let tickets = $state<Ticket[]>([]);
+	// First render (server and hydration): start from the server seed of the
+	// same read loadTickets() makes (non-closed tickets only), e.g. for the unread badge.
+	const initialTickets = peekSupportTickets<{ tickets?: Ticket[] }>();
+	let tickets = $state<Ticket[]>(
+		(initialTickets?.tickets ?? []).filter((t) => t.status !== 'closed')
+	);
 	let loadingTickets = $state(false);
+	// A list (even an empty one) is on screen: refreshes happen quietly, and the
+	// "Loading" placeholder is only for the very first read.
+	let ticketsKnown = $state(initialTickets !== null);
 	let selectedTicket = $state<Ticket | null>(null);
 
 	let messageInput = $state('');
@@ -82,7 +94,7 @@
 		{
 			question: 'How do I manage inventory?',
 			answer:
-				'Navigate to "Inventory" to view all equipment records. You can update item quantities, mark items as under maintenance, or report discrepancies. Any changes to stock levels are reflected immediately in the catalog available to students and instructors.'
+				'Navigate to "Inventory" to view all equipment records. You can update item quantities, mark items as under maintenance, or report discrepancies. Any changes to equipment counts are reflected immediately in the catalog available to students and instructors.'
 		},
 		{
 			question: 'What do I do if a student does not return items on time?',
@@ -224,6 +236,8 @@
 			const res = await fetch('/api/support');
 			if (!res.ok) throw new Error();
 			const data = await res.json();
+			rememberSupportTickets(data);
+			ticketsKnown = true;
 			// Only show non-closed tickets in the user's list
 			tickets = (data.tickets ?? []).filter((t: Ticket) => t.status !== 'closed');
 			if (selectedTicket) {
@@ -519,7 +533,7 @@
 					</button>
 				</div>
 				<div class="flex-1 overflow-y-auto">
-					{#if loadingTickets && tickets.length === 0}
+					{#if loadingTickets && !ticketsKnown}
 						<div class="flex flex-col items-center justify-center gap-2 py-12 text-gray-400">
 							<LoaderCircle size={22} class="animate-spin" />
 							<p class="text-xs">Loading…</p>

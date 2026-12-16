@@ -21,17 +21,115 @@
 		Clock
 	} from 'lucide-svelte';
 	import { usersAPI, type UserResponse } from '$lib/api/users';
+	import { seeded } from '$lib/ssr/pageSeed';
 	import { toastStore } from '$lib/stores/toast';
+	import { confirmStore } from '$lib/stores/confirm';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
+	import { describeUserAgent } from '$lib/utils/userAgent';
+
+	type Tab = 'sessions' | 'failed-logins' | 'access-control';
+	const saved = recallView<{ activeTab: Tab; searchQuery: string }>();
 
 	// ─── Tab state ────────────────────────────────────────────────────────────────
-	let activeTab = $state<'sessions' | 'failed-logins' | 'access-control'>('sessions');
+	let activeTab = $state<Tab>(saved.activeTab ?? 'sessions');
+
+	// First render (server and hydration): start from the cache or the server
+	// seed for the three reads onMount makes, so the page renders with data.
+	const initialUsers = usersAPI.peekCachedUsers({ limit: 500 });
+	const initialFailedLogins = seeded<any>('/api/security/failed-logins');
+	const initialSettings = seeded<any>('/api/security/settings');
+	const initialSessions = seeded<{ sessions: SessionInfo[] }>('/api/security/sessions');
+	const initialAudit = seeded<{ report: AuditReport | null }>('/api/security/audit');
 
 	// ─── UI state ─────────────────────────────────────────────────────────────────
-	let searchQuery = $state('');
-	let loading = $state(true);
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let loading = $state(!initialUsers);
+
+	rememberView(() => ({ activeTab, searchQuery }));
 
 	// ─── Users / sessions ─────────────────────────────────────────────────────────
-	let allUsers = $state<UserResponse[]>([]);
+	let allUsers = $state<UserResponse[]>(initialUsers?.users ?? []);
+
+	// ─── Last sign-in per user (address and browser) ─────────────────────────────
+	interface SessionInfo {
+		userId: string;
+		ipAddress: string | null;
+		userAgent: string | null;
+		signedInAt: string;
+		lastActivityAt: string;
+		keepSignedIn: boolean;
+	}
+	let sessionsByUser = $state<Map<string, SessionInfo>>(
+		new Map((initialSessions?.sessions ?? []).map((s) => [s.userId, s]))
+	);
+
+	// ─── Security audit ("Run Security Audit") ───────────────────────────────────
+	interface AuditCheck {
+		id: string;
+		title: string;
+		status: 'pass' | 'fail';
+		severity: 'high' | 'medium' | 'low' | null;
+		detail: string;
+		items: string[];
+		more: number;
+	}
+	interface AuditReport {
+		ranAt: string;
+		ranBy: string | null;
+		riskLevel: 'high' | 'medium' | 'low';
+		summary: { passed: number; high: number; medium: number; low: number };
+		checks: AuditCheck[];
+	}
+	let auditReport = $state<AuditReport | null>(initialAudit?.report ?? null);
+	let runningAudit = $state(false);
+	let showAudit = $state(false);
+	let showPassed = $state(false);
+
+	const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 } as const;
+	const auditFindings = $derived(
+		(auditReport?.checks ?? [])
+			.filter((c) => c.status === 'fail')
+			.sort((a, b) => SEVERITY_ORDER[a.severity ?? 'low'] - SEVERITY_ORDER[b.severity ?? 'low'])
+	);
+	const auditPassed = $derived((auditReport?.checks ?? []).filter((c) => c.status === 'pass'));
+
+	const RISK_STYLE = {
+		high: { label: 'High', text: 'text-red-600', bg: 'bg-red-50', icon: 'text-red-600' },
+		medium: { label: 'Medium', text: 'text-amber-600', bg: 'bg-amber-50', icon: 'text-amber-600' },
+		low: { label: 'Low', text: 'text-emerald-600', bg: 'bg-emerald-50', icon: 'text-emerald-600' }
+	} as const;
+	const SEVERITY_BADGE = {
+		high: 'bg-red-50 text-red-700 border-red-200',
+		medium: 'bg-amber-50 text-amber-700 border-amber-200',
+		low: 'bg-sky-50 text-sky-700 border-sky-200'
+	} as const;
+
+	async function runAudit() {
+		if (runningAudit) return;
+		runningAudit = true;
+		try {
+			const res = await fetch('/api/security/audit', {
+				method: 'POST',
+				credentials: 'include',
+				headers: { 'Content-Type': 'application/json' },
+				body: '{}'
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok || !data.report) {
+				toastStore.error(data.error || 'The security audit could not run.');
+				return;
+			}
+			auditReport = data.report;
+			showPassed = false;
+			showAudit = true;
+			const issues = auditFindings.length;
+			toastStore.success(issues ? `Audit complete: ${issues} issue${issues === 1 ? '' : 's'} found.` : 'Audit complete: no issues found.');
+		} catch (err: any) {
+			toastStore.error(err.message || 'The security audit could not run.');
+		} finally {
+			runningAudit = false;
+		}
+	}
 
 	// ─── Failed logins ────────────────────────────────────────────────────────────
 	interface FailedLogin {
@@ -41,26 +139,23 @@
 		attemptedUser: string;
 		reason: string;
 	}
-	let failedLogins = $state<FailedLogin[]>([]);
+	let failedLogins = $state<FailedLogin[]>(
+		initialFailedLogins ? (initialFailedLogins.failedLogins ?? initialFailedLogins ?? []) : []
+	);
 	let loadingFailedLogins = $state(false);
 
 	// ─── Access control / settings ────────────────────────────────────────────────
-	let blockedIPs = $state<string[]>([]);
-	let require2FA = $state(false);
-	let sessionTimeout = $state('30');
+	let blockedIPs = $state<string[]>(initialSettings?.blockedIPs ?? []);
+	let require2FA = $state<boolean>(initialSettings?.require2FA ?? false);
+	let sessionTimeout = $state(String(initialSettings?.sessionTimeoutMinutes ?? 30));
 	let newIPInput = $state('');
 	let addIPError = $state('');
 	let savingSettings = $state(false);
 	let loadingSettings = $state(false);
 
 	// ─── Derived ──────────────────────────────────────────────────────────────────
-	let activeUsers = $derived(
-		allUsers.filter((u) => {
-			if (!u.lastLogin) return false;
-			const diff = Date.now() - new Date(u.lastLogin).getTime();
-			return diff < 24 * 60 * 60 * 1000;
-		})
-	);
+	// Users with a live session (signed in, not ended, not timed out).
+	let activeUsers = $derived(allUsers.filter((u) => sessionsByUser.has(u.id)));
 
 	let stats = $derived({
 		activeSessions: activeUsers.length,
@@ -85,12 +180,15 @@
 	let _pollInterval: ReturnType<typeof setInterval> | null = null;
 
 	onMount(() => {
-		void loadUsers();
+		// Already showing server/cached users: refresh without the skeleton.
+		void loadUsers(!!initialUsers);
 		void loadFailedLogins();
 		void loadSettings();
+		void loadSessions();
 
 		_pollInterval = setInterval(() => {
 			void loadFailedLogins();
+			void loadSessions();
 		}, 30_000);
 
 		// Live: accounts created, edited or deactivated elsewhere show at once.
@@ -115,6 +213,18 @@
 			toastStore.error(err.message || 'Failed to load users');
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function loadSessions() {
+		try {
+			const res = await fetch('/api/security/sessions', { credentials: 'include' });
+			if (res.ok) {
+				const data = (await res.json()) as { sessions?: SessionInfo[] };
+				sessionsByUser = new Map((data.sessions ?? []).map((s) => [s.userId, s]));
+			}
+		} catch {
+			// keep what is shown
 		}
 	}
 
@@ -207,43 +317,39 @@
 		}
 	}
 
-	function forceLogout(userId: string, name: string) {
-		toastStore.success(`${name} has been logged out.`);
-		allUsers = allUsers.filter((u) => u.id !== userId);
-	}
-
-	// ─── Mock helpers ─────────────────────────────────────────────────────────────
-	function simpleHash(str: string): number {
-		let h = 0;
-		for (let i = 0; i < str.length; i++) {
-			h = (Math.imul(31, h) + str.charCodeAt(i)) | 0;
+	/** Ends every session of the user on every device (they must sign in again). */
+	async function forceLogout(userId: string, name: string) {
+		const confirmed = await confirmStore.danger(
+			`${name} will be signed out on every device and must sign in again.`,
+			'Force logout?',
+			'Force Logout'
+		);
+		if (!confirmed) return;
+		try {
+			const res = await fetch(`/api/security/sessions/${encodeURIComponent(userId)}/revoke`, {
+				method: 'POST',
+				credentials: 'include',
+				headers: { 'Content-Type': 'application/json' },
+				body: '{}'
+			});
+			if (!res.ok) {
+				const data = await res.json().catch(() => ({}));
+				toastStore.error(data.error || 'Could not sign this user out.');
+				return;
+			}
+			const next = new Map(sessionsByUser);
+			next.delete(userId);
+			sessionsByUser = next;
+			toastStore.success(`${name} has been signed out on every device.`);
+		} catch (err: any) {
+			toastStore.error(err.message || 'Could not sign this user out.');
 		}
-		return Math.abs(h);
 	}
 
-	function getDevice(userId: string): { icon: typeof Laptop; label: string } {
-		const h = simpleHash(userId);
-		const devices = [
-			{ icon: Laptop, label: 'Windows PC' },
-			{ icon: Laptop, label: 'MacBook' },
-			{ icon: Smartphone, label: 'iPhone' },
-			{ icon: Smartphone, label: 'Android' },
-			{ icon: Globe, label: 'Web Browser' }
-		];
-		return devices[h % devices.length];
-	}
-
-	function getLocation(userId: string): string {
-		const h = simpleHash(userId);
-		const locations = [
-			'Manila, PH',
-			'Cebu, PH',
-			'Davao, PH',
-			'Quezon City, PH',
-			'Makati, PH',
-			'Taguig, PH'
-		];
-		return locations[h % locations.length];
+	/** Device of the user's last recorded sign-in, or null when none is recorded. */
+	function getDevice(userId: string): { icon: typeof Laptop; label: string } | null {
+		const info = describeUserAgent(sessionsByUser.get(userId)?.userAgent);
+		return info ? { icon: info.mobile ? Smartphone : Laptop, label: info.label } : null;
 	}
 
 	function formatTimeAgo(dateString: string | undefined): string {
@@ -278,6 +384,12 @@
 	}
 
 	async function clearFailedLogins() {
+		const ok = await confirmStore.danger(
+			`Delete all ${failedLogins.length} failed sign-in records? This can't be undone, and the security audit loses this history.`,
+			'Clear failed sign-ins',
+			'Delete records'
+		);
+		if (!ok) return;
 		try {
 			const res = await fetch('/api/security/failed-logins', {
 				method: 'DELETE',
@@ -309,10 +421,17 @@
 			</p>
 		</div>
 		<button
-			class="inline-flex shrink-0 items-center gap-2 rounded-lg bg-pink-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-pink-700 focus:outline-none focus:ring-2 focus:ring-pink-500/40"
+			onclick={runAudit}
+			disabled={runningAudit}
+			class="inline-flex shrink-0 items-center gap-2 rounded-lg bg-pink-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-pink-700 focus:outline-none focus:ring-2 focus:ring-pink-500/40 disabled:cursor-not-allowed disabled:opacity-60"
 		>
-			<ShieldCheck size={16} />
-			Run Security Audit
+			{#if runningAudit}
+				<span class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
+				Running audit...
+			{:else}
+				<ShieldCheck size={16} />
+				Run Security Audit
+			{/if}
 		</button>
 	</div>
 
@@ -327,7 +446,7 @@
 				</span>
 			</div>
 			<p class="mt-2 text-3xl font-bold text-gray-900">{stats.activeSessions}</p>
-			<p class="mt-1 text-xs text-gray-400">Users active in last 24h</p>
+			<p class="mt-1 text-xs text-gray-400">Signed in right now</p>
 		</div>
 
 		<!-- Failed Logins -->
@@ -354,17 +473,38 @@
 			<p class="mt-1 text-xs text-gray-400">IPs currently blocked</p>
 		</div>
 
-		<!-- System Risk Level -->
-		<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-			<div class="flex items-center justify-between">
-				<p class="text-sm font-medium text-gray-500">System Risk Level</p>
-				<span class="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50">
-					<Shield size={18} class="text-emerald-600" />
-				</span>
+		<!-- System Risk Level (latest security audit) -->
+		{#if auditReport}
+			{@const risk = RISK_STYLE[auditReport.riskLevel]}
+			<button
+				type="button"
+				onclick={() => { showPassed = false; showAudit = true; }}
+				class="rounded-xl border border-gray-200 bg-white p-5 text-left shadow-sm transition hover:border-pink-200 hover:shadow-md"
+			>
+				<div class="flex items-center justify-between">
+					<p class="text-sm font-medium text-gray-500">System Risk Level</p>
+					<span class="flex h-9 w-9 items-center justify-center rounded-lg {risk.bg}">
+						<Shield size={18} class={risk.icon} />
+					</span>
+				</div>
+				<p class="mt-2 text-3xl font-bold {risk.text}">{risk.label}</p>
+				<p class="mt-1 text-xs text-gray-400">
+					{auditFindings.length === 0 ? 'No issues found' : `${auditFindings.length} issue${auditFindings.length === 1 ? '' : 's'} found`}
+					· audited {formatTimeAgo(auditReport.ranAt)}
+				</p>
+			</button>
+		{:else}
+			<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+				<div class="flex items-center justify-between">
+					<p class="text-sm font-medium text-gray-500">System Risk Level</p>
+					<span class="flex h-9 w-9 items-center justify-center rounded-lg bg-gray-100">
+						<Shield size={18} class="text-gray-400" />
+					</span>
+				</div>
+				<p class="mt-2 text-3xl font-bold text-gray-400">Not checked</p>
+				<p class="mt-1 text-xs text-gray-400">Run a security audit to check</p>
 			</div>
-			<p class="mt-2 text-3xl font-bold text-emerald-600">Low</p>
-			<p class="mt-1 text-xs text-gray-400">No critical threats detected</p>
-		</div>
+		{/if}
 	</div>
 
 	<!-- Tab Navigation -->
@@ -458,7 +598,7 @@
 								<th
 									scope="col"
 									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>Location</th
+									>IP Address</th
 								>
 								<th
 									scope="col"
@@ -475,7 +615,6 @@
 						<tbody class="divide-y divide-gray-100 bg-white">
 							{#each filteredSessions as user}
 								{@const device = getDevice(user.id)}
-								{@const DeviceIcon = device.icon}
 								<tr class="transition-colors hover:bg-gray-50">
 									<td class="whitespace-nowrap px-6 py-4">
 										<div class="flex items-center gap-3">
@@ -503,21 +642,30 @@
 										</div>
 									</td>
 									<td class="whitespace-nowrap px-6 py-4">
-										<div class="flex items-center gap-2 text-sm text-gray-700">
-											<DeviceIcon size={15} class="text-gray-400" />
-											{device.label}
-										</div>
+										{#if device}
+											{@const DeviceIcon = device.icon}
+											<div class="flex items-center gap-2 text-sm text-gray-700">
+												<DeviceIcon size={15} class="text-gray-400" />
+												{device.label}
+											</div>
+										{:else}
+											<span class="text-sm text-gray-400">Unknown device</span>
+										{/if}
 									</td>
 									<td class="whitespace-nowrap px-6 py-4">
 										<div class="flex items-center gap-2 text-sm text-gray-700">
 											<Globe size={14} class="text-gray-400" />
-											{getLocation(user.id)}
+											{#if sessionsByUser.get(user.id)?.ipAddress}
+												<span class="font-mono text-xs">{sessionsByUser.get(user.id)?.ipAddress}</span>
+											{:else}
+												<span class="text-gray-400">Unknown</span>
+											{/if}
 										</div>
 									</td>
 									<td class="whitespace-nowrap px-6 py-4">
 										<div class="flex items-center gap-1.5 text-sm text-gray-600">
 											<Clock size={13} class="text-gray-400" />
-											{formatTimeAgo(user.lastLogin)}
+											{formatTimeAgo(sessionsByUser.get(user.id)?.lastActivityAt)}
 										</div>
 									</td>
 									<td class="whitespace-nowrap px-6 py-4">
@@ -819,3 +967,94 @@
 		</div>
 	{/if}
 </div>
+
+{#if showAudit && auditReport}
+	{@const risk = RISK_STYLE[auditReport.riskLevel]}
+	<div class="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) showAudit = false; }}>
+		<div class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-xl sm:rounded-2xl" role="dialog" aria-modal="true" aria-labelledby="audit-title">
+			<div class="flex items-start justify-between gap-3 border-b border-gray-100 px-5 py-4">
+				<div class="min-w-0">
+					<h2 id="audit-title" class="text-lg font-bold text-gray-900">Security Audit</h2>
+					<p class="mt-0.5 text-xs text-gray-500">
+						{new Date(auditReport.ranAt).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })}{auditReport.ranBy ? ` · by ${auditReport.ranBy}` : ''}
+					</p>
+				</div>
+				<button type="button" onclick={() => (showAudit = false)} class="rounded-lg p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600" aria-label="Close">
+					<CircleX size={20} />
+				</button>
+			</div>
+
+			<div class="overflow-y-auto px-5 py-4">
+				<div class="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+					<div class="rounded-lg {risk.bg} px-3 py-2">
+						<p class="text-[11px] font-medium text-gray-500">Risk level</p>
+						<p class="text-lg font-bold {risk.text}">{risk.label}</p>
+					</div>
+					<div class="rounded-lg bg-red-50 px-3 py-2">
+						<p class="text-[11px] font-medium text-gray-500">High</p>
+						<p class="text-lg font-bold text-red-600">{auditReport.summary.high}</p>
+					</div>
+					<div class="rounded-lg bg-amber-50 px-3 py-2">
+						<p class="text-[11px] font-medium text-gray-500">Medium / Low</p>
+						<p class="text-lg font-bold text-amber-600">{auditReport.summary.medium} / {auditReport.summary.low}</p>
+					</div>
+					<div class="rounded-lg bg-emerald-50 px-3 py-2">
+						<p class="text-[11px] font-medium text-gray-500">Checks passed</p>
+						<p class="text-lg font-bold text-emerald-600">{auditReport.summary.passed} of {auditReport.checks.length}</p>
+					</div>
+				</div>
+
+				{#if auditFindings.length === 0}
+					<div class="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+						<CircleCheck size={18} />
+						Every check passed.
+					</div>
+				{:else}
+					<ul class="space-y-3">
+						{#each auditFindings as check (check.id)}
+							<li class="rounded-lg border border-gray-200 px-4 py-3">
+								<div class="flex items-start justify-between gap-3">
+									<p class="text-sm font-semibold text-gray-900">{check.title}</p>
+									<span class="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold capitalize {SEVERITY_BADGE[check.severity ?? 'low']}">{check.severity}</span>
+								</div>
+								<p class="mt-1 text-sm text-gray-600">{check.detail}</p>
+								{#if check.items.length}
+									<ul class="mt-2 space-y-0.5 rounded-md bg-gray-50 px-3 py-2 font-mono text-xs text-gray-700">
+										{#each check.items as item}
+											<li class="break-all">{item}</li>
+										{/each}
+										{#if check.more}
+											<li class="text-gray-400">…and {check.more} more</li>
+										{/if}
+									</ul>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
+
+				{#if auditPassed.length}
+					<button type="button" onclick={() => (showPassed = !showPassed)} class="mt-4 text-sm font-semibold text-pink-600 hover:text-pink-700">
+						{showPassed ? 'Hide' : 'Show'} {auditPassed.length} passed check{auditPassed.length === 1 ? '' : 's'}
+					</button>
+					{#if showPassed}
+						<ul class="mt-2 space-y-2">
+							{#each auditPassed as check (check.id)}
+								<li class="flex items-start gap-2 text-sm">
+									<CircleCheck size={16} class="mt-0.5 shrink-0 text-emerald-600" />
+									<span><span class="font-medium text-gray-800">{check.title}:</span> <span class="text-gray-600">{check.detail}</span></span>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				{/if}
+			</div>
+
+			<div class="flex justify-end gap-2 border-t border-gray-100 px-5 py-3">
+				<button type="button" onclick={() => (showAudit = false)} class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50">Close</button>
+				<button type="button" onclick={runAudit} disabled={runningAudit} class="rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-pink-700 disabled:opacity-60">{runningAudit ? 'Running...' : 'Run again'}</button>
+			</div>
+		</div>
+	</div>
+{/if}
+

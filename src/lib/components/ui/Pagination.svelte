@@ -63,13 +63,36 @@
 			of <span class="font-medium text-gray-700">{totalItems}</span> items
 		</p>
 
-		<nav class="flex items-center gap-0.5 sm:gap-1" aria-label="Pagination">
+		<!-- Phones: two large buttons are easier to hit than a row of small numbers. -->
+		<nav class="flex w-full items-center justify-between gap-2 min-[480px]:hidden" aria-label="Pagination">
+			<button
+				type="button"
+				onclick={prev}
+				disabled={currentPage === 1}
+				class="inline-flex min-h-11 items-center gap-1 rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-700 disabled:cursor-not-allowed disabled:opacity-40"
+			>
+				<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+				Previous
+			</button>
+			<span class="text-sm text-gray-600">Page <span class="font-semibold text-gray-900">{currentPage}</span> of {totalPages}</span>
+			<button
+				type="button"
+				onclick={next}
+				disabled={currentPage === totalPages}
+				class="inline-flex min-h-11 items-center gap-1 rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-700 disabled:cursor-not-allowed disabled:opacity-40"
+			>
+				Next
+				<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+			</button>
+		</nav>
+
+		<nav class="hidden items-center gap-1 min-[480px]:flex" aria-label="Pagination">
 			<!-- Prev -->
 			<button
 				type="button"
 				onclick={prev}
 				disabled={currentPage === 1}
-				class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-gray-300 bg-white text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:w-8"
+				class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-gray-300 bg-white text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
 				aria-label="Previous page"
 			>
 				<svg class="h-3 w-3 sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -79,12 +102,12 @@
 
 			{#each pages as entry}
 				{#if entry === '…'}
-					<span class="inline-flex h-7 w-5 shrink-0 items-center justify-center text-[10px] text-gray-400 sm:h-8 sm:w-6 sm:text-xs" aria-hidden="true">…</span>
+					<span class="inline-flex h-9 w-6 shrink-0 items-center justify-center text-xs text-gray-400" aria-hidden="true">…</span>
 				{:else}
 					<button
 						type="button"
 						onclick={() => onPageChange(entry as number)}
-						class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-xs font-medium transition-colors sm:h-8 sm:w-8 sm:text-sm {pageClass(entry as number)}"
+						class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-sm font-medium transition-colors {pageClass(entry as number)}"
 						aria-label="Page {entry}"
 						aria-current={currentPage === entry ? 'page' : undefined}
 					>{entry}</button>
@@ -96,7 +119,7 @@
 				type="button"
 				onclick={next}
 				disabled={currentPage === totalPages}
-				class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-gray-300 bg-white text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:w-8"
+				class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-gray-300 bg-white text-gray-500 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
 				aria-label="Next page"
 			>
 				<svg class="h-3 w-3 sm:h-4 sm:w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

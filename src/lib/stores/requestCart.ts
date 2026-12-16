@@ -47,6 +47,7 @@ function toStoreItem(apiItem: CartItemResponse): RequestCartItem {
 function createRequestCartStore() {
 	const { subscribe, update, set } = writable<RequestCartState>(initialState);
 	let sseUnsubscribe: (() => void) | null = null;
+	let initInFlight: Promise<void> | null = null;
 
 	return {
 		subscribe,
@@ -66,6 +67,16 @@ function createRequestCartStore() {
 			});
 			if (alreadyInitialized) return;
 
+			// Callers that arrive while the list is loading wait for that same
+			// load, so anything that depends on the saved list (e.g. adding the
+			// required items) sees it instead of an empty list.
+			initInFlight ??= this.loadFromServer().finally(() => {
+				initInFlight = null;
+			});
+			return initInFlight;
+		},
+
+		async loadFromServer(): Promise<void> {
 			update((state) => ({ ...state, loading: true }));
 
 			try {
@@ -83,10 +94,12 @@ function createRequestCartStore() {
 				this.connectSSE();
 			} catch (error) {
 				console.error('Failed to load cart from database:', error);
+				// Not initialized: the saved list is unknown, so nothing may be
+				// added on the assumption that it is empty; the next init retries.
 				update((state) => ({
 					...state,
 					loading: false,
-					initialized: true
+					initialized: false
 				}));
 			}
 		},

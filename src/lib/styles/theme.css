@@ -2013,3 +2013,92 @@ html.dark [role="menu"].absolute.right-0.top-full button.text-red-600:hover {
 	background-color: rgba(239,68,68,0.08) !important;
 	color: #fca5a5 !important;
 }
+
+/* ── Shared status badges and tables (Part 4: one look in dark mode) ── */
+html.dark .bg-cyan-50 { background-color: rgba(6,182,212,0.08) !important; }
+html.dark .text-cyan-700, html.dark .text-cyan-800 { color: #67e8f9 !important; }
+html.dark .bg-indigo-50, html.dark .bg-indigo-100 { background-color: rgba(99,102,241,0.1) !important; }
+html.dark .text-indigo-700, html.dark .text-indigo-800 { color: #a5b4fc !important; }
+html.dark .bg-rose-50 { background-color: rgba(244,63,94,0.08) !important; }
+html.dark .bg-orange-50 { background-color: rgba(249,115,22,0.08) !important; }
+html.dark .bg-sky-50, html.dark .bg-sky-100 { background-color: rgba(14,165,233,0.08) !important; }
+html.dark .text-sky-700, html.dark .text-sky-800 { color: #7dd3fc !important; }
+html.dark .bg-teal-50 { background-color: rgba(20,184,166,0.08) !important; }
+html.dark .text-teal-700, html.dark .text-teal-800 { color: #5eead4 !important; }
+html.dark .bg-green-100 { background-color: rgba(34,197,94,0.1) !important; }
+html.dark .bg-pink-100 { background-color: rgba(236,72,153,0.1) !important; }
+html.dark .bg-stone-100, html.dark .bg-slate-50 { background-color: rgba(255,255,255,0.05) !important; }
+html.dark .text-stone-700, html.dark .text-slate-700, html.dark .text-slate-800 { color: #cbd5e1 !important; }
+/* Status badge rings: keep the outline visible on dark surfaces. */
+html.dark .ring-1[class*="ring-"][class*="-600/"] { --tw-ring-color: rgba(255,255,255,0.12) !important; }
+/* Table headers and striped rows. */
+html.dark thead, html.dark thead tr, html.dark th { background-color: rgba(255,255,255,0.03) !important; color: #d1d5db !important; }
+html.dark tbody tr:hover { background-color: rgba(255,255,255,0.03) !important; }
+
+/* ── Metrics bar (StatBar + StatCard cells) ── */
+/* Each cell draws half a hairline on every side; neighbours add up to one line,
+   and the outer edge is clipped by the strip's own border. */
+.stat-cell { box-shadow: 0 0 0 0.5px #e5e7eb; }
+.stat-cell-active { box-shadow: inset 0 -2px 0 #db2777, 0 0 0 0.5px #e5e7eb; }
+html.dark .stat-cell { box-shadow: 0 0 0 0.5px rgba(255,255,255,0.08); }
+html.dark .stat-cell-active { box-shadow: inset 0 -2px 0 #f472b6, 0 0 0 0.5px rgba(255,255,255,0.08); background-color: rgba(236,72,153,0.08) !important; }
+
+/* ── Report tables (Reports page) ──────────────────────────────────────────
+   A plain table on wide screens; on phones each row becomes a card with the
+   column name above each value, so nothing scrolls sideways. */
+.rtable { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.875rem; }
+.rtable th { position: sticky; top: 0; z-index: 1; background: #f9fafb; text-align: left; font-size: 0.75rem; font-weight: 600; color: #4b5563; padding: 0.7rem 0.85rem; border-bottom: 1px solid #e5e7eb; }
+.rtable { color: #111827; }
+.rtable td { padding: 0.8rem 0.85rem; border-bottom: 1px solid #e5e7eb; vertical-align: top; overflow-wrap: anywhere; }
+.rtable tbody tr:last-child td { border-bottom: 0; }
+.rtable tr.rrow { cursor: pointer; transition: background-color 0.12s; }
+.rtable tr.rrow:hover td { background: #f9fafb; }
+.rtable tr.rrow.ropen td { background: #fdf2f8; }
+.rtable .rsub { display: block; margin-top: 0.15rem; font-size: 0.75rem; color: #6b7280; }
+html.dark .rtable th { background: #1f2937; color: #9ca3af; border-color: rgba(255,255,255,0.08); }
+html.dark .rtable { color: #e5e7eb; }
+html.dark .rtable td { border-color: rgba(255,255,255,0.08); }
+html.dark .rtable tr.rrow:hover td { background: rgba(255,255,255,0.04); }
+html.dark .rtable tr.rrow.ropen td { background: rgba(236,72,153,0.08); }
+html.dark .rtable .rsub { color: #9ca3af; }
+@media (max-width: 767px) {
+	.rtable, .rtable tbody, .rtable tr, .rtable td { display: block; width: 100%; }
+	.rtable thead, .rtable colgroup { display: none; }
+	.rtable tbody tr { border-bottom: 1px solid #e5e7eb; padding: 0.5rem 0; }
+	.rtable tbody tr:last-child { border-bottom: 0; }
+	.rtable td { border: 0; padding: 0.3rem 1rem; }
+	/* Two fields per row inside each card; the first field (who / what) spans the card. */
+	.rtable tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.rtable tbody td:first-child, .rtable tbody td[colspan] { grid-column: 1 / -1; }
+	.rtable td[data-label]::before { content: attr(data-label); display: block; font-size: 0.6875rem; font-weight: 600; color: #6b7280; }
+	html.dark .rtable tbody tr { border-color: rgba(255,255,255,0.08); }
+	html.dark .rtable td[data-label]::before { color: #9ca3af; }
+}
+
+/* Report table footer: a note on the left, pages on the right (as in the preview). */
+.rfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.75rem 1rem; font-size: 0.75rem; color: #4b5563; }
+.rfoot > :last-child:not(:first-child) { margin-left: auto; }
+html.dark .rfoot { color: #9ca3af; }
+
+/* Page buttons inside a report footer: no card around them, no second "Showing" line. */
+.rfoot .rpager { border: 0; box-shadow: none; background: transparent; }
+.rfoot .rpager > div { padding: 0; }
+.rfoot .rpager p { display: none; }
+
+/* Compact report rows: a › at the end says the row opens its details panel. */
+.rtable td.rchev { width: 2.25rem; padding-left: 0; padding-right: 0.85rem; text-align: right; vertical-align: middle; color: #9ca3af; }
+.rtable tr.rrow:hover td.rchev { color: #db2777; }
+.rtable tr.rrow:focus-visible { outline: 2px solid #f472b6; outline-offset: -2px; }
+.rtable th.rchev { width: 2.25rem; }
+html.dark .rtable td.rchev { color: #6b7280; }
+html.dark .rtable tr.rrow:hover td.rchev { color: #f472b6; }
+@media (max-width: 767px) {
+	.rtable tbody tr.rrow { position: relative; padding-right: 2rem; }
+	.rtable td.rchev { position: absolute; top: 50%; right: 0.25rem; width: auto; transform: translateY(-50%); padding: 0.5rem; }
+}
+/* List switch (one list at a time): the chosen list is underlined in pink. */
+.list-switch-on { box-shadow: inset 0 -2px 0 #db2777; }
+html.dark .list-switch { border-color: rgba(255,255,255,0.08); }
+html.dark .list-switch-on { box-shadow: inset 0 -2px 0 #f472b6; color: #f9fafb; }
+html.dark .list-switch-count.bg-pink-50 { background: rgba(236,72,153,0.15); color: #f9a8d4; }
+html.dark .list-switch-count.bg-gray-100 { background: rgba(255,255,255,0.08); color: #d1d5db; }

@@ -1,11 +1,24 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	// @ts-ignore - Package has incorrect type definitions but works at runtime
-	import { DotLottieSvelte } from '@lottiefiles/dotlottie-svelte';
 	import type { DotLottie } from '@lottiefiles/dotlottie-svelte';
-	import { School, LogIn, UserPlus } from 'lucide-svelte';
-	import equipmentImg from '$lib/assets/Equipment/v1/equipment.png';
+	import { School, LogIn } from 'lucide-svelte';
+	// Background pattern pre-flattened onto the page's white (#fff) so it can be
+	// served as a small lossy WebP; the fallback keeps transparency.
+	import heroBg640 from '$lib/assets/Equipment/v1/equipment-on-white-640.webp';
+	import heroBg1280 from '$lib/assets/Equipment/v1/equipment-on-white-1280.webp';
+	import heroBg1920 from '$lib/assets/Equipment/v1/equipment-on-white-1920.webp';
+	import equipmentImg from '$lib/assets/Equipment/v1/equipment-1280.webp';
+
+	const heroBgSrcset = `${heroBg640} 640w, ${heroBg1280} 1280w, ${heroBg1920} 1920w`;
+	// The image covers the full-viewport hero (object-fit: cover, 16:9 source), so
+	// on viewports taller than 16:9 its rendered width is driven by the height.
+	const heroBgSizes = '(max-aspect-ratio: 16/9) 177.78vh, 100vw';
+
+	// The Lottie player (and its WASM runtime) is only needed once the animation
+	// mounts, so keep it out of the initial page bundle.
+	// @ts-ignore - Package has incorrect type definitions but works at runtime
+	const loadDotLottie = () => import('@lottiefiles/dotlottie-svelte');
 
 	let visible = $state(false);
 	let animationLoaded = $state(false);
@@ -99,10 +112,14 @@
 	<!-- Background -->
 	<div class="hero-bg" aria-hidden="true">
 		<div class="gradient-layer"></div>
-		<img 
-			src={equipmentImg} 
-			alt="" 
-			class="bg-image" 
+		<img
+			src={heroBg1920}
+			srcset={heroBgSrcset}
+			sizes={heroBgSizes}
+			width="1920"
+			height="1080"
+			alt=""
+			class="bg-image"
 			draggable="false"
 			loading="eager"
 			decoding="async"
@@ -113,7 +130,7 @@
 	<!-- Two-column layout -->
 	<div class="hero-container">
 		<!-- Left: Content -->
-		<div class="hero-content" class:visible>
+		<div class="hero-content">
 			<h1 class="hero-h1">
 				CHTM <span class="h1-gradient">Cooks</span>
 			</h1>
@@ -132,10 +149,6 @@
 					<LogIn size={18} />
 					Sign In
 				</button>
-				<button class="btn-ghost" onclick={() => goto('/auth/register')}>
-					<UserPlus size={18} />
-					Create Account
-				</button>
 			</div>
 		</div>
 
@@ -151,13 +164,15 @@
 			<!-- Lottie Animation with lazy loading -->
 			{#if shouldLoadAnimation}
 				<div class="lottie-secondary" class:loaded={animationLoaded}>
-					<DotLottieSvelte
-						src={ANIMATION_URL}
-						autoplay
-						loop={false}
-						speed={1}
-						dotLottieRefCallback={handleDotLottieRef}
-					/>
+					{#await loadDotLottie() then { DotLottieSvelte }}
+						<DotLottieSvelte
+							src={ANIMATION_URL}
+							autoplay
+							loop={false}
+							speed={1}
+							dotLottieRefCallback={handleDotLottieRef}
+						/>
+					{/await}
 				</div>
 			{/if}
 
@@ -165,10 +180,12 @@
 			{#if animationError}
 				<div class="animation-fallback">
 					<img 
-						src={equipmentImg} 
-						alt="Cooking equipment" 
+						src={equipmentImg}
+						width="1280"
+						height="720"
+						alt="Cooking equipment"
 						class="fallback-img"
-						loading="lazy"
+						loading="eager"
 						decoding="async"
 					/>
 				</div>
@@ -265,25 +282,34 @@
 		}
 	}
 
+	/* Entrance runs in CSS from the first paint (no wait for hydration), so the
+	   headline and CTAs, the page's LCP content, appear immediately. */
 	.hero-content {
-		opacity: 0;
-		transform: translateX(-30px);
-		transition:
-			opacity 0.9s ease,
-			transform 0.9s ease;
+		animation: hero-content-in 0.9s ease both;
 	}
-	.hero-content.visible {
-		opacity: 1;
-		transform: translateX(0);
+	@keyframes hero-content-in {
+		from {
+			opacity: 0;
+			transform: translateX(-30px);
+		}
 	}
 
 	@media (max-width: 1024px) {
 		.hero-content {
 			text-align: center;
+			animation-name: hero-content-in-up;
+		}
+	}
+	@keyframes hero-content-in-up {
+		from {
+			opacity: 0;
 			transform: translateY(30px);
 		}
-		.hero-content.visible {
-			transform: translateY(0);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.hero-content {
+			animation: none;
 		}
 	}
 
@@ -611,39 +637,6 @@
 
 	@media (max-width: 640px) {
 		.btn-primary {
-			padding: 0.75rem 1.5rem;
-			font-size: 0.875rem;
-			flex: 1;
-			min-width: 0;
-		}
-	}
-
-	.btn-ghost {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: 0.5rem;
-		padding: 0.875rem 2rem;
-		background: rgba(255, 255, 255, 0.75);
-		color: #c2185b;
-		font-weight: 700;
-		font-size: 0.9375rem;
-		font-family: inherit;
-		border: 1.5px solid rgba(194, 24, 91, 0.22);
-		border-radius: 0.875rem;
-		cursor: pointer;
-		backdrop-filter: blur(8px);
-		transition:
-			background 0.25s ease,
-			border-color 0.25s ease;
-	}
-	.btn-ghost:hover {
-		background: rgba(255, 255, 255, 0.95);
-		border-color: #e91e63;
-	}
-
-	@media (max-width: 640px) {
-		.btn-ghost {
 			padding: 0.75rem 1.5rem;
 			font-size: 0.875rem;
 			flex: 1;

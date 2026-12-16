@@ -1,5 +1,5 @@
 <script lang="ts">
-	import logo from '$lib/assets/CHTM_LOGO.png';
+	import logo from '$lib/assets/CHTM_LOGO-96.webp';
 
 	const currentYear = new Date().getFullYear();
 

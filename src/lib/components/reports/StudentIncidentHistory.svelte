@@ -7,6 +7,7 @@
 	 * Below it, unpaid replacements by age and the ones past their due date.
 	 */
 	import { untrack } from 'svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import { Search, Download, ChevronRight, History, Receipt, AlertCircle, Package } from 'lucide-svelte';
 	import {
 		studentIncidentsAPI,
@@ -36,12 +37,14 @@
 
 	const PAGE_SIZE = 10;
 
-	let scope = $state<'all' | 'range'>('all');
+	// Own scope: the host ReportsAnalytics remembers its view under 'page'.
+	const saved = recallView<{ scope: 'all' | 'range'; search: string; page: number }>('incidents');
+	let scope = $state<'all' | 'range'>(saved.scope ?? 'all');
 	let report = $state.raw<StudentIncidentReport | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
-	let search = $state('');
-	let page = $state(1);
+	let search = $state(saved.search ?? '');
+	let page = $state(saved.page ?? 1);
 	let exporting = $state(false);
 
 	// Detail modal
@@ -77,11 +80,11 @@
 	$effect(() => {
 		void query;
 		void refreshKey;
-		untrack(() => {
-			page = 1;
-			void load();
-		});
+		untrack(() => void load());
 	});
+	// New scope or filters start at page 1; a refresh (and the first load on a
+	// return visit) keeps the page, pulled back into range once loaded.
+	onViewChange(() => [JSON.stringify(query)], () => (page = 1));
 
 	const filtered = $derived.by(() => {
 		const rows = report?.students ?? [];
@@ -92,10 +95,13 @@
 	const totalPages = $derived(Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)));
 	const pageRows = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
+	onViewChange(() => [search], () => (page = 1));
 	$effect(() => {
-		void search;
-		untrack(() => (page = 1));
+		if (!report) return;
+		if (page > totalPages) page = totalPages;
 	});
+
+	rememberView(() => ({ scope, search, page }), 'incidents');
 
 	async function openStudent(studentId: string, fallback?: Partial<StudentIncidentSummary>): Promise<void> {
 		const known = report?.students.find((s) => s.studentId === studentId);

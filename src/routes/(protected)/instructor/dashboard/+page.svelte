@@ -15,13 +15,23 @@
 	} from 'lucide-svelte';
 
 	// ── state ─────────────────────────────────────────────────────────────────
-	let loading = $state(true);
-	let cardsLoading = $state(true);
-	let requestsNeedingActionLoading = $state(true);
-	let mostBorrowedAlertsLoading = $state(true);
-	let report = $state<AnalyticsReport | null>(null);
-	let liveRequests = $state<BorrowRequestRecord[]>([]);
-	let requestsLoading = $state(true);
+	const DASHBOARD_REQUEST_PARAMS = {
+		statuses: ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return'] as BorrowRequestRecord['status'][],
+		limit: 50
+	};
+
+	// First render (server and hydration): start from the cache or the server
+	// seed so the dashboard renders with data instead of skeletons.
+	const initialReport = peekCachedAnalytics({ period: 'semester' });
+	const initialRequests = borrowRequestsAPI.peekCachedList(DASHBOARD_REQUEST_PARAMS);
+
+	let loading = $state(!initialRequests);
+	let cardsLoading = $state(!initialReport);
+	let requestsNeedingActionLoading = $state(!initialRequests);
+	let mostBorrowedAlertsLoading = $state(!initialReport);
+	let report = $state<AnalyticsReport | null>(initialReport);
+	let liveRequests = $state<BorrowRequestRecord[]>(initialRequests?.requests ?? []);
+	let requestsLoading = $state(!initialRequests);
 	let currentTime = $state(new Date());
 
 	// ── greeting ──────────────────────────────────────────────────────────────
@@ -69,7 +79,8 @@
 			: 1
 	);
 	const stockAlerts = $derived(report?.inventory.stockAlerts ?? []);
-	const stockAlertCount = $derived(report?.inventory.summary.lowStockCount ?? stockAlerts.length);
+	// Low plus out of stock: every item on the reorder list.
+	const stockAlertCount = $derived(stockAlerts.length);
 
 	// ── helpers ───────────────────────────────────────────────────────────────
 	function getInitials(name: string): string {
@@ -117,7 +128,8 @@
 
 	// ── lifecycle ─────────────────────────────────────────────────────────────
 	async function loadDashboard(force = false, background = false) {
-		const hasCache = !!report && liveRequests.length > 0;
+		// An empty request list is still a loaded list: don't flash skeletons.
+		const hasCache = !!report && !requestsLoading;
 
 		try {
 			// 1. cards (loaded from fetchAnalytics)
@@ -137,10 +149,7 @@
 				requestsNeedingActionLoading = true;
 			}
 			const requestsResult = await Promise.allSettled([
-				borrowRequestsAPI.list(
-					{ statuses: ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return'], limit: 50 },
-					{ forceRefresh: force }
-				)
+				borrowRequestsAPI.list(DASHBOARD_REQUEST_PARAMS, { forceRefresh: force })
 			]);
 			if (requestsResult[0].status === 'fulfilled') {
 				liveRequests = requestsResult[0].value.requests;
@@ -175,25 +184,8 @@
 			authStore.clearJustLoggedIn();
 		}
 
-		// Cache-first: render instantly from cache if available, then revalidate in background.
-		const cachedAnalytics = peekCachedAnalytics({ period: 'semester' });
-		if (cachedAnalytics) {
-			report = cachedAnalytics;
-			cardsLoading = false;
-			mostBorrowedAlertsLoading = false;
-		}
-
-		const cachedRequests = borrowRequestsAPI.peekCachedList({
-			statuses: ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return'],
-			limit: 50
-		});
-		if (cachedRequests) {
-			liveRequests = cachedRequests.requests;
-			requestsNeedingActionLoading = false;
-			requestsLoading = false;
-			loading = false;
-		}
-
+		// Cache-first: the initial state above already holds cached/seeded data;
+		// revalidate in the background.
 		// Reads resolve from cache unless the realtime hub has flagged a change.
 		void loadDashboard();
 
@@ -400,7 +392,7 @@
 									</div>
 									<div class="min-w-0 flex-1">
 										<p class="truncate text-xs font-semibold text-gray-900">{studentName(req)}</p>
-										<p class="text-xs text-gray-400">{req.items.length} item{req.items.length !== 1 ? 's' : ''} · {req.status === 'ready_for_pickup' ? 'Ready for pickup' : 'Approved'}</p>
+										<p class="text-xs text-gray-400">{req.items.length} item{req.items.length !== 1 ? 's' : ''} · {req.status === 'ready_for_pickup' ? 'Ready for Pickup' : 'Being Prepared'}</p>
 									</div>
 										<div class="shrink-0 text-gray-300 transition-transform group-hover:translate-x-0.5 group-hover:text-pink-500">
 											<ChevronRight size={14} />

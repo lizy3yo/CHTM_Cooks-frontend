@@ -40,7 +40,7 @@
 						<div class="mt-0.5 rounded-full bg-pink-100 p-2.5 text-pink-600"><Package class="h-5 w-5" /></div>
 						<div class="min-w-0">
 							<h2 class="truncate text-lg font-bold text-gray-900">{adj.itemName || 'Item'}</h2>
-							<p class="text-xs text-gray-500">Stock adjustment</p>
+							<p class="text-xs text-gray-500">Count adjustment</p>
 						</div>
 					</div>
 					<button type="button" onclick={onClose} class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600" aria-label="Close"><X class="h-5 w-5" /></button>
@@ -59,7 +59,7 @@
 					<dl class="space-y-3">
 						<div>
 							<dt class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Reason</dt>
-							<dd class="mt-0.5 text-sm text-gray-900">{shownPurpose || (isRestock ? 'Manual restock' : 'Damage / loss')}</dd>
+							<dd class="mt-0.5 text-sm text-gray-900">{shownPurpose || (isRestock ? 'Added manually' : 'Damage / loss')}</dd>
 						</div>
 						<div>
 							<dt class="text-[11px] font-semibold uppercase tracking-wide text-gray-400">Notes</dt>

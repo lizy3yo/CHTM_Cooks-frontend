@@ -41,6 +41,34 @@ function createAuthStore() {
 		subscribe,
 
 		/**
+		 * Apply the session the server resolved for this request (root layout data).
+		 *
+		 * - Server: called at the start of every render, so the state always belongs
+		 *   to the current request (never a previous one) and signed-in pages can be
+		 *   rendered on the server.
+		 * - Browser: seeds the store once before hydration so the page hydrates the
+		 *   same signed-in markup and init() can skip its /api/auth/me round trip.
+		 *   Never overrides state the client already has (login, logout, refresh).
+		 */
+		syncFromServer: (sessionUser: UserResponse | null | undefined) => {
+			if (!browser) {
+				set(
+					sessionUser
+						? { ...initialState, user: sessionUser, isAuthenticated: true, isLoading: false }
+						: initialState
+				);
+				return;
+			}
+
+			if (!sessionUser) return;
+			update((state) =>
+				state.isAuthenticated
+					? state
+					: { ...state, user: sessionUser, isAuthenticated: true, isLoading: false, error: null }
+			);
+		},
+
+		/**
 		 * Initialize authentication state.
 		 *
 		 * Industry-standard guards applied:

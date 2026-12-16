@@ -1,7 +1,10 @@
 <script lang="ts">
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
 	import SpreadsheetImportModal, { type ImportColumn } from '$lib/components/ui/SpreadsheetImportModal.svelte';
 	import { importsAPI, type UserImportRow } from '$lib/api/imports';
 	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import {
 		Search,
 		Plus,
@@ -33,11 +36,25 @@
 	} from '$lib/api/users';
 	import { toastStore } from '$lib/stores/toast';
 	import { confirmStore } from '$lib/stores/confirm';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 
 	type Tab = 'all' | 'inactive';
+	type StatusFilter = 'all' | 'active' | 'inactive' | 'new-this-month';
+
+	// A link that asks for a role/status view gets exactly that view, not the
+	// remembered filters and search layered on top of it.
+	type View = {
+		activeTab: Tab;
+		searchQuery: string;
+		selectedRole: UserRole | 'all';
+		selectedStatus: StatusFilter;
+		page: number;
+	};
+	const saved: Partial<View> =
+		page.url.searchParams.has('role') || page.url.searchParams.has('status') ? {} : recallView<View>();
 
 	// ─── Tab & UI state ─────────────────────────────────────────────────────────
-	let activeTab = $state<Tab>('all');
+	let activeTab = $state<Tab>(saved.activeTab ?? 'all');
 	let sseConnected = $state(false);
 
 	// ─── Modal state ─────────────────────────────────────────────────────────────
@@ -45,12 +62,20 @@
 
 	// ─── Users list state ────────────────────────────────────────────────────────
 	let users = $state<UserResponse[]>([]);
-	let pagination = $state({ page: 1, limit: 20, total: 0, totalPages: 1 });
+	let pagination = $state({ page: saved.page ?? 1, limit: 20, total: 0, totalPages: 1 });
 	let loading = $state(false);
-	let searchQuery = $state('');
-	let selectedRole = $state<UserRole | 'all'>('all');
-	let selectedStatus = $state<'all' | 'active' | 'inactive' | 'new-this-month'>('all');
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let selectedRole = $state<UserRole | 'all'>(saved.selectedRole ?? 'all');
+	let selectedStatus = $state<StatusFilter>(saved.selectedStatus ?? 'all');
 	let debounceTimer: ReturnType<typeof setTimeout>;
+
+	rememberView(() => ({
+		activeTab,
+		searchQuery,
+		selectedRole,
+		selectedStatus,
+		page: pagination.page
+	}));
 
 	// ─── Stats derived from full counts ─────────────────────────────────────────
 	let stats = $state({
@@ -156,20 +181,48 @@
 		}, 250);
 	}
 
-	// ─── Lifecycle ───────────────────────────────────────────────────────────────
-	onMount(() => {
-		if (typeof window !== 'undefined') {
-			const urlParams = new URLSearchParams(window.location.search);
-			const roleParam = urlParams.get('role');
-			const statusParam = urlParams.get('status');
-			if (roleParam === 'student' || roleParam === 'instructor' || roleParam === 'custodian' || roleParam === 'superadmin' || roleParam === 'admin') {
-				selectedRole = roleParam;
-			}
-			if (statusParam === 'active' || statusParam === 'inactive' || statusParam === 'new-this-month') {
-				selectedStatus = statusParam as any;
-			}
+	/** Stat cards from the cached/seeded reads `loadStats` makes; false if any is missing. */
+	function hydrateStatsFromCache(): boolean {
+		const all = usersAPI.peekCachedUsers({ limit: 1 });
+		const students = usersAPI.peekCachedUsers({ role: 'student', limit: 1 });
+		const instructors = usersAPI.peekCachedUsers({ role: 'instructor', limit: 1 });
+		const custodians = usersAPI.peekCachedUsers({ role: 'custodian', limit: 1 });
+		const admins = usersAPI.peekCachedUsers({ role: 'admin', limit: 1 });
+		const allRes = usersAPI.peekCachedUsers({ limit: 1000 });
+		if (!all || !students || !instructors || !custodians || !admins || !allRes) return false;
+		const now = new Date();
+		const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+		stats = {
+			total: all.pagination.total,
+			active: allRes.users.filter((u) => u.isActive).length,
+			inactive: allRes.users.filter((u) => !u.isActive).length,
+			newThisMonth: allRes.users.filter((u) => new Date(u.createdAt) >= monthStart).length,
+			students: students.pagination.total,
+			instructors: instructors.pagination.total,
+			custodians: custodians.pagination.total,
+			admins: admins.pagination.total
+		};
+		return true;
+	}
+
+	// First render (server and hydration): take the role/status filters from the
+	// URL (same on both sides) and start from the cache or the server seed, so
+	// the list and stat cards render with data.
+	{
+		const roleParam = page.url.searchParams.get('role');
+		const statusParam = page.url.searchParams.get('status');
+		if (roleParam === 'student' || roleParam === 'instructor' || roleParam === 'custodian' || roleParam === 'superadmin' || roleParam === 'admin') {
+			selectedRole = roleParam;
+		}
+		if (statusParam === 'active' || statusParam === 'inactive' || statusParam === 'new-this-month') {
+			selectedStatus = statusParam as any;
 		}
 		hydrateFromCache();
+		hydrateStatsFromCache();
+	}
+
+	// ─── Lifecycle ───────────────────────────────────────────────────────────────
+	onMount(() => {
 		void loadUsers(users.length === 0, false);
 		void loadStats(false);
 
@@ -249,6 +302,12 @@
 			}
 			users = list;
 			pagination = res.pagination;
+			// A remembered page past the end (the list shrank meanwhile): show the last one.
+			if (pagination.totalPages > 0 && pagination.page > pagination.totalPages) {
+				pagination.page = pagination.totalPages;
+				void loadUsers();
+				return;
+			}
 			// Clear stale photo overrides for users no longer in view
 			const activeIds = new Set(list.map((u) => u.id));
 			for (const id of photoOverrides.keys()) {
@@ -902,108 +961,57 @@
 		<div class="flex flex-col gap-4" role="tabpanel" id="{activeTab}-panel" aria-labelledby="{activeTab}-tab">
 			<!-- Stats -->
 			{#if activeTab === 'all'}
-				<div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-					{#if loading && stats.total === 0}
-						{#each Array(4) as _}
-							<div class="rounded-lg bg-white p-3 shadow sm:p-5">
-								<div class="animate-pulse space-y-2">
-									<div class="h-3 w-20 rounded bg-gray-200"></div>
-									<div class="h-7 w-12 rounded bg-gray-200"></div>
-									<div class="h-3 w-28 rounded bg-gray-200"></div>
-								</div>
-							</div>
-						{/each}
-					{:else}
-						<button
-							type="button"
+				<StatBar class="grid-cols-2 lg:grid-cols-4">
+						<StatCard
+							loading={loading && stats.total === 0}
+							label="Total Users"
+							value={stats.total.toLocaleString()}
+							hint="All roles combined"
+							active={selectedStatus === 'all' && selectedRole === 'all'}
 							onclick={() => {
 								selectedStatus = 'all';
 								selectedRole = 'all';
 								onFilterChange();
 							}}
-							class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-gray-500/20 cursor-pointer sm:p-5
-							{selectedStatus === 'all' && selectedRole === 'all' ? 'border border-gray-300 bg-gray-50/50 ring-1 ring-gray-200 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-gray-200/50 hover:bg-gray-50/50'}"
-						>
-							<div class="flex items-center justify-between gap-2">
-								<div class="min-w-0">
-									<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Total Users</p>
-									<p class="mt-1 text-2xl font-semibold text-gray-900 sm:mt-2 sm:text-3xl">{stats.total.toLocaleString()}</p>
-									<p class="mt-0.5 text-xs text-gray-500">All roles combined</p>
-								</div>
-								<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gray-100 sm:h-12 sm:w-12">
-									<Users size={18} class="text-gray-500 sm:hidden" aria-hidden="true" />
-									<Users size={24} class="hidden text-gray-500 sm:block" aria-hidden="true" />
-								</div>
-							</div>
-						</button>
-						<button
-							type="button"
+						/>
+						<StatCard
+							loading={loading && stats.total === 0}
+							label="Active Users"
+							value={stats.active.toLocaleString()}
+							hint={`${stats.total ? ((stats.active / stats.total) * 100).toFixed(1) : 0}% of total`}
+							active={selectedStatus === 'active'}
 							onclick={() => {
 								selectedStatus = 'active';
 								selectedRole = 'all';
 								onFilterChange();
 							}}
-							class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 cursor-pointer sm:p-5
-							{selectedStatus === 'active' ? 'border border-emerald-200 bg-emerald-50/30 ring-1 ring-emerald-200/50 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-emerald-200/50 hover:bg-gray-50/50'}"
-						>
-							<div class="flex items-center justify-between gap-2">
-								<div class="min-w-0">
-									<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Active Users</p>
-									<p class="mt-1 text-2xl font-semibold text-emerald-600 sm:mt-2 sm:text-3xl">{stats.active.toLocaleString()}</p>
-									<p class="mt-0.5 text-xs text-gray-500">{stats.total ? ((stats.active / stats.total) * 100).toFixed(1) : 0}% of total</p>
-								</div>
-								<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 sm:h-12 sm:w-12">
-									<UserCheck size={18} class="text-emerald-600 sm:hidden" aria-hidden="true" />
-									<UserCheck size={24} class="hidden text-emerald-600 sm:block" aria-hidden="true" />
-								</div>
-							</div>
-						</button>
-						<button
-							type="button"
+						/>
+						<StatCard
+							loading={loading && stats.total === 0}
+							label="Inactive Users"
+							value={stats.inactive.toLocaleString()}
+							hint="Require attention"
+							tone="attention"
+							active={selectedStatus === 'inactive'}
 							onclick={() => {
 								selectedStatus = 'inactive';
 								selectedRole = 'all';
 								onFilterChange();
 							}}
-							class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-amber-500/20 cursor-pointer sm:p-5
-							{selectedStatus === 'inactive' ? 'border border-amber-200 bg-amber-50/30 ring-1 ring-amber-200/50 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-amber-200/50 hover:bg-gray-50/50'}"
-						>
-							<div class="flex items-center justify-between gap-2">
-								<div class="min-w-0">
-									<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Inactive Users</p>
-									<p class="mt-1 text-2xl font-semibold text-gray-600 sm:mt-2 sm:text-3xl">{stats.inactive.toLocaleString()}</p>
-									<p class="mt-0.5 text-xs text-amber-600">Require attention</p>
-								</div>
-								<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 sm:h-12 sm:w-12">
-									<UserX size={18} class="text-amber-500 sm:hidden" aria-hidden="true" />
-									<UserX size={24} class="hidden text-amber-500 sm:block" aria-hidden="true" />
-								</div>
-							</div>
-						</button>
-						<button
-							type="button"
+						/>
+						<StatCard
+							loading={loading && stats.total === 0}
+							label="New This Month"
+							value={stats.newThisMonth.toLocaleString()}
+							hint="Registered this month"
+							active={selectedStatus === 'new-this-month'}
 							onclick={() => {
 								selectedStatus = 'new-this-month';
 								selectedRole = 'all';
 								onFilterChange();
 							}}
-							class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-pink-500/20 cursor-pointer sm:p-5
-							{selectedStatus === 'new-this-month' ? 'border border-pink-200 bg-pink-50/30 ring-1 ring-pink-200/50 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-pink-200/50 hover:bg-gray-50/50'}"
-						>
-							<div class="flex items-center justify-between gap-2">
-								<div class="min-w-0">
-									<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">New This Month</p>
-									<p class="mt-1 text-2xl font-semibold text-pink-600 sm:mt-2 sm:text-3xl">{stats.newThisMonth.toLocaleString()}</p>
-									<p class="mt-0.5 text-xs text-gray-500">Registered this month</p>
-								</div>
-								<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 sm:h-12 sm:w-12">
-									<UserPlus size={18} class="text-pink-500 sm:hidden" aria-hidden="true" />
-									<UserPlus size={24} class="hidden text-pink-500 sm:block" aria-hidden="true" />
-								</div>
-							</div>
-						</button>
-					{/if}
-				</div>
+						/>
+									</StatBar>
 			{/if}
 
 			<!-- Role distribution pills -->

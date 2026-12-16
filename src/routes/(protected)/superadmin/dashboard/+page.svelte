@@ -1,7 +1,9 @@
 <script lang="ts">
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
+	import { statusLabel, statusBadge } from '$lib/utils/statusDisplay';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { browser } from '$app/environment';
 	import { user, authStore, justLoggedIn } from '$lib/stores/auth';
 	import { toastStore } from '$lib/stores/toast';
 	import {
@@ -19,6 +21,7 @@
 		type OperationsOverview
 	} from '$lib/api/operationsDashboard';
 	import Skeleton from '$lib/components/ui/Skeleton.svelte';
+	import OperationsDashboard from '$lib/components/dashboard/OperationsDashboard.svelte';
 	import DashboardSkeletonLoader from '$lib/components/ui/DashboardSkeletonLoader.svelte';
 	import {
 		Users,
@@ -42,14 +45,21 @@
 	} from 'lucide-svelte';
 
 	// ── State ─────────────────────────────────────────────────────────────────
-	const initialReport = browser ? peekCachedAnalytics({ period: 'month' }) : null;
-	const cachedUsers = browser ? usersAPI.peekCachedUsers({ limit: 5 }) : null;
-	const cachedClassStats = browser ? classCodesAPI.peekCachedStats() : null;
-	const cachedRequests = browser
-		? borrowRequestsAPI.peekCachedList({ limit: 10, sortBy: 'createdAt' })
-		: null;
-	const cachedInventory = browser ? inventoryItemsAPI.peekCachedList() : null;
-	const cachedOverview = browser ? peekCachedOperationsOverview() : null;
+	// First render (server and hydration): start from the cache or the server
+	// seed, so the dashboard renders with data instead of skeletons.
+	/** This month so far (local dates): the same range as the embedded operations panels, so the report is shared. */
+	function monthRange() {
+		const now = new Date();
+		const pad = (n: number) => String(n).padStart(2, '0');
+		const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+		return { from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to: ymd(now) };
+	}
+	const initialReport = peekCachedAnalytics({ period: 'month', ...monthRange() });
+	const cachedUsers = usersAPI.peekCachedUsers({ limit: 5 });
+	const cachedClassStats = classCodesAPI.peekCachedStats();
+	const cachedRequests = borrowRequestsAPI.peekCachedList({ limit: 10, sortBy: 'createdAt' });
+	const cachedInventory = inventoryItemsAPI.peekCachedList();
+	const cachedOverview = peekCachedOperationsOverview();
 
 	let loading = $state(
 		!initialReport || !cachedUsers || !cachedClassStats || !cachedRequests || !cachedInventory
@@ -102,7 +112,8 @@
 		const outOfStockCount = summary?.outOfStockCount ?? 0;
 		const lowStockCount = summary?.lowStockCount ?? 0;
 
-		lowStockItems = Math.max(0, lowStockCount - outOfStockCount);
+		// The server counts "low" without the out-of-stock items already.
+		lowStockItems = lowStockCount;
 		outOfStockItems = outOfStockCount;
 	}
 
@@ -110,11 +121,7 @@
 	if (cachedUsers) {
 		totalUsers = cachedUsers.pagination.total;
 		recentUsers = cachedUsers.users;
-		const roleCount: Record<string, number> = {};
-		cachedUsers.users.forEach((u: UserResponse) => {
-			roleCount[u.role] = (roleCount[u.role] || 0) + 1;
-		});
-		usersByRole = roleCount;
+		usersByRole = cachedUsers.roleCounts ?? {};
 	}
 
 	if (cachedClassStats) {
@@ -193,33 +200,11 @@
 	}
 
 	function getStatusBadgeColor(status: string): string {
-		switch (status) {
-			case 'pending_instructor':
-				return 'bg-yellow-100 text-yellow-700 border-yellow-200';
-			case 'approved_instructor':
-				return 'bg-blue-100 text-blue-700 border-blue-200';
-			case 'ready_for_pickup':
-				return 'bg-cyan-100 text-cyan-700 border-cyan-200';
-			case 'borrowed':
-				return 'bg-violet-100 text-violet-700 border-violet-200';
-			case 'pending_return':
-				return 'bg-indigo-100 text-indigo-700 border-indigo-200';
-			case 'returned':
-				return 'bg-emerald-100 text-emerald-700 border-emerald-200';
-			case 'rejected':
-				return 'bg-red-100 text-red-700 border-red-200';
-			default:
-				return 'bg-gray-100 text-gray-600 border-gray-200';
-		}
+		return statusBadge(status);
 	}
 
 	function formatStatus(status: string): string {
-		if (status === 'pending_instructor') return 'Under Review';
-		if (status === 'approved_instructor') return 'Approved';
-		return status
-			.split('_')
-			.map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-			.join(' ');
+		return statusLabel(status);
 	}
 
 	// ── Data Loading ──────────────────────────────────────────────────────────
@@ -248,7 +233,7 @@
 				{ forceRefresh }
 			);
 			const inventoryPromise = inventoryItemsAPI.getAll({ forceRefresh });
-			const analyticsPromise = fetchAnalytics({ period: 'month', forceRefresh });
+			const analyticsPromise = fetchAnalytics({ period: 'month', ...monthRange(), forceRefresh });
 			const overviewPromise = fetchOperationsOverview();
 
 			const results = await Promise.allSettled([
@@ -274,11 +259,7 @@
 				const usersResVal = usersRes.value;
 				totalUsers = usersResVal.pagination.total;
 				recentUsers = usersResVal.users;
-				const roleCount: Record<string, number> = {};
-				usersResVal.users.forEach((u: UserResponse) => {
-					roleCount[u.role] = (roleCount[u.role] || 0) + 1;
-				});
-				usersByRole = roleCount;
+				usersByRole = usersResVal.roleCounts ?? {};
 			}
 			if (classRes.status === 'fulfilled') {
 				classStats = classRes.value;
@@ -401,215 +382,28 @@
 		</div>
 	</div>
 
-	{#if cardsLoading}
-		<div class="animate-pulse space-y-6">
-			<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-				{#each Array(4) as _}
-					<div class="space-y-3 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100">
-						<Skeleton class="h-3 w-24" /><Skeleton class="h-8 w-14" /><Skeleton class="h-3 w-20" />
-					</div>
-				{/each}
-			</div>
-			<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-				{#each Array(4) as _}
-					<div class="space-y-3 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100">
-						<Skeleton class="h-3 w-24" /><Skeleton class="h-8 w-14" /><Skeleton class="h-3 w-20" />
-					</div>
-				{/each}
-			</div>
-		</div>
-	{:else}
 		<!-- ── KPI Strip ───────────────────────────────────────────────────── -->
-		<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-			<button
-				type="button"
-				onclick={() => goto('/superadmin/users')}
-				class="w-full text-left rounded-xl border border-purple-200 bg-purple-50 p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 focus:outline-none focus:ring-2 focus:ring-purple-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p
-							class="truncate text-xs font-semibold tracking-wide text-purple-800 uppercase sm:text-xs"
-						>
-							Total Users
-						</p>
-						<p class="mt-1 text-2xl font-bold text-purple-700 sm:mt-2 sm:text-3xl">
-							{totalUsers.toLocaleString()}
-						</p>
-						<span
-							class="mt-0.5 flex items-center gap-1 text-xs font-medium text-purple-600 hover:text-purple-700"
-						>
-							Manage users <ArrowRight size={10} />
-						</span>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-purple-100 sm:h-12 sm:w-12"
-					>
-						<Users size={18} class="text-purple-600 sm:hidden" aria-hidden="true" />
-						<Users size={24} class="hidden text-purple-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
+		<StatBar class="grid-cols-2 lg:grid-cols-4">
+			<StatCard label="Total Users" value={totalUsers.toLocaleString()} hint="Manage users" loading={cardsLoading} href="/superadmin/users" />
 
-			<button
-				type="button"
-				onclick={() => goto('/superadmin/class-codes')}
-				class="w-full text-left rounded-xl border border-pink-200 bg-pink-50 p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 focus:outline-none focus:ring-2 focus:ring-pink-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-semibold tracking-wide text-pink-800 uppercase">
-							Active Classes
-						</p>
-						<p class="mt-1 text-2xl font-bold text-pink-700 sm:mt-2 sm:text-3xl">{activeClasses}</p>
-						<span
-							class="mt-0.5 flex items-center gap-1 text-xs font-medium text-pink-600 hover:text-pink-700"
-						>
-							View classes <ArrowRight size={10} />
-						</span>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 sm:h-12 sm:w-12"
-					>
-						<GraduationCap size={18} class="text-pink-600 sm:hidden" aria-hidden="true" />
-						<GraduationCap size={24} class="hidden text-pink-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
+			<StatCard label="Active Classes" value={activeClasses} hint="View classes" loading={cardsLoading} href="/superadmin/class-codes" />
 
-			<button
-				type="button"
-				onclick={() => goto('/superadmin/requests')}
-				class="w-full text-left rounded-xl border border-blue-200 bg-blue-50 p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-semibold tracking-wide text-blue-800 uppercase">
-							Total Requests
-						</p>
-						<p class="mt-1 text-2xl font-bold text-blue-700 sm:mt-2 sm:text-3xl">
-							{totalRequests.toLocaleString()}
-						</p>
-						<span
-							class="mt-0.5 flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
-						>
-							View requests <ArrowRight size={10} />
-						</span>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 sm:h-12 sm:w-12"
-					>
-						<ClipboardList size={18} class="text-blue-600 sm:hidden" aria-hidden="true" />
-						<ClipboardList size={24} class="hidden text-blue-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
+			<StatCard label="Total Requests" value={totalRequests.toLocaleString()} hint="View requests" loading={cardsLoading} href="/superadmin/requests" />
 
-			<button
-				type="button"
-				onclick={() => goto('/superadmin/inventory')}
-				class="w-full text-left rounded-xl border border-emerald-200 bg-emerald-50 p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-semibold tracking-wide text-emerald-800 uppercase">
-							Inventory Items
-						</p>
-						<p class="mt-1 text-2xl font-bold text-emerald-700 sm:mt-2 sm:text-3xl">
-							{totalInventory.toLocaleString()}
-						</p>
-						<span
-							class="mt-0.5 flex items-center gap-1 text-xs font-medium text-emerald-600 hover:text-emerald-700"
-						>
-							View inventory <ArrowRight size={10} />
-						</span>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 sm:h-12 sm:w-12"
-					>
-						<Package size={18} class="text-emerald-600 sm:hidden" aria-hidden="true" />
-						<Package size={24} class="hidden text-emerald-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
-		</div>
+			<StatCard label="Inventory Items" value={totalInventory.toLocaleString()} hint="View inventory" loading={cardsLoading} href="/superadmin/inventory" />
+		</StatBar>
 
 		<!-- ── System Health & Alerts ────────────────────────────────────────── -->
-		<div class="grid grid-cols-2 gap-3 lg:grid-cols-3">
-			<button
-				type="button"
-				onclick={() => goto('/superadmin/requests?filter=pending_approval')}
-				class="w-full text-left rounded-xl border border-yellow-200 bg-yellow-50 p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 focus:outline-none focus:ring-2 focus:ring-yellow-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-semibold tracking-wide text-yellow-700 uppercase">
-							Under Review
-						</p>
-						<p class="mt-1 text-2xl font-bold text-yellow-700 sm:mt-2 sm:text-3xl">
-							{pendingRequests}
-						</p>
-						<p class="mt-0.5 text-xs text-yellow-600">Awaiting approval</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-yellow-100 sm:h-12 sm:w-12"
-					>
-						<Clock size={18} class="text-yellow-600 sm:hidden" aria-hidden="true" />
-						<Clock size={24} class="hidden text-yellow-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
+		<StatBar class="grid-cols-3">
+			<StatCard label="Under Review" value={pendingRequests} hint="Awaiting approval" tone="attention" loading={cardsLoading} href="/superadmin/requests?filter=pending_approval" />
 
-			<button
-				type="button"
-				onclick={() => goto('/superadmin/requests?filter=active_borrowings')}
-				class="w-full text-left rounded-xl border border-violet-200 bg-violet-50 p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 focus:outline-none focus:ring-2 focus:ring-violet-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-semibold tracking-wide text-violet-700 uppercase">
-							Currently Borrowed
-						</p>
-						<p class="mt-1 text-2xl font-bold text-violet-700 sm:mt-2 sm:text-3xl">{currentlyBorrowedCount}</p>
-						<p class="mt-0.5 text-xs text-violet-600">Currently borrowed</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-violet-100 sm:h-12 sm:w-12"
-					>
-						<PackageOpen size={18} class="text-violet-600 sm:hidden" aria-hidden="true" />
-						<PackageOpen size={24} class="hidden text-violet-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
+			<StatCard label="Currently Borrowed" value={currentlyBorrowedCount} hint="Requests out right now" loading={cardsLoading} href="/superadmin/requests?filter=active_borrowings" />
 
-			<button
-				type="button"
-				onclick={() => goto('/superadmin/requests?filter=overdue')}
-				class="w-full text-left rounded-xl border border-red-200 bg-red-50 p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer sm:p-5"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-semibold tracking-wide text-red-700 uppercase">
-							Overdue Returns
-						</p>
-						<p class="mt-1 text-2xl font-bold text-red-700 sm:mt-2 sm:text-3xl">
-							{overdueRequests}
-						</p>
-						<p class="mt-0.5 text-xs text-red-600">Past return date</p>
-					</div>
-					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-100 sm:h-12 sm:w-12"
-					>
-						<AlertTriangle size={18} class="text-red-600 sm:hidden" aria-hidden="true" />
-						<AlertTriangle size={24} class="hidden text-red-600 sm:block" aria-hidden="true" />
-					</div>
-				</div>
-			</button>
+			<StatCard label="Overdue Returns" value={overdueRequests} hint="Past return date" tone="critical" loading={cardsLoading} href="/superadmin/requests?filter=overdue" />
 
 
-		</div>
-	{/if}
-
+		</StatBar>
+	
 	<!-- ── Main Content Grid ──────────────────────────────────────────────── -->
 	{#if recentUsersRequestsLoading}
 		<div class="grid animate-pulse grid-cols-1 gap-6 lg:grid-cols-2">
@@ -650,6 +444,16 @@
 						View all <ArrowRight size={13} />
 					</a>
 				</div>
+				<!-- Everyone, by role -->
+				{#if Object.keys(usersByRole).length}
+					<div class="flex flex-wrap gap-2 border-b border-gray-100 px-5 py-3">
+						{#each [['student', 'Students'], ['instructor', 'Instructors'], ['custodian', 'Custodians'], ['admin', 'Admins'], ['superadmin', 'Superadmins']] as [key, label] (key)}
+							<a href="/superadmin/users?role={key}" class="inline-flex min-h-8 items-center gap-1.5 rounded-full bg-gray-100 px-3 text-xs font-medium text-gray-700 hover:bg-purple-50 hover:text-purple-700">
+								{label}<span class="font-bold text-gray-900">{(usersByRole[key] ?? 0).toLocaleString()}</span>
+							</a>
+						{/each}
+					</div>
+				{/if}
 				{#if recentUsers.length === 0}
 					<div class="flex h-64 items-center justify-center">
 						<div class="text-center">
@@ -743,7 +547,7 @@
 									</p>
 								</div>
 								<span
-									class="shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-semibold {getStatusBadgeColor(
+									class="shrink-0 rounded-full px-2.5 ring-1 py-0.5 text-xs font-semibold {getStatusBadgeColor(
 										request.status
 									)}"
 								>
@@ -846,23 +650,13 @@
 		</div>
 	{/if}
 
-	<!-- ── Analytics Summary (if available) ───────────────────────────────── -->
-	{#if systemPerformanceLoading}
-		<div
-			class="animate-pulse space-y-4 overflow-hidden rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100"
-		>
-			<div class="flex justify-between">
-				<Skeleton class="h-5 w-48" />
-				<Skeleton class="h-4 w-16" />
-			</div>
-			<div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
-				{#each Array(4) as _}
-					<div class="space-y-2 rounded-lg border border-gray-100 bg-gray-50 p-4 text-center">
-						<Skeleton class="mx-auto h-3 w-16" />
-						<Skeleton class="mx-auto h-7 w-12" />
-					</div>
-				{/each}
-			</div>
-		</div>
-	{/if}
+	<!-- ── Live operations (same panels as admin and custodian) ───────────── -->
+	<OperationsDashboard
+		embedded
+		basePath="/superadmin"
+		tourPrefix="superadmin"
+		analyticsHref="/superadmin/analytics"
+		reviewHref="/superadmin/requests?tab=pending"
+		replacementHref="/superadmin/requests?tab=obligations"
+	/>
 </div>

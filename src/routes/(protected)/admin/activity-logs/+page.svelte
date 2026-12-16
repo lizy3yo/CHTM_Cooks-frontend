@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { displayStatusKey } from '$lib/utils/statusDisplay';
 	import { onMount } from 'svelte';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { browser } from '$app/environment';
 	import { get } from 'svelte/store';
 	import { toastStore } from '$lib/stores/toast';
@@ -16,14 +17,48 @@
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 
 	type Tab = 'activity-logs' | 'request-history';
+
+	const saved = recallView<{
+		activeTab: Tab;
+		activityPage: number;
+		filterAction: string;
+		filterEntityType: string;
+		filterStartDate: string;
+		filterEndDate: string;
+		activitySearchQuery: string;
+		requestHistoryPage: number;
+		requestHistorySearch: string;
+		requestHistoryFilterStatus: string;
+		requestHistoryFilterStartDate: string;
+		requestHistoryFilterEndDate: string;
+	}>();
 	
-	let activeTab = $state<Tab>('activity-logs');
+	let activeTab = $state<Tab>(saved.activeTab ?? 'activity-logs');
 	
 	// Get cached data from store
 	const cachedStore = browser ? get(activityLogsStore) : null;
-	const hasCachedData = cachedStore && 
-		cachedStore.activityLogsLoaded && 
-		activityLogsStore.isActivityLogsCacheValid();
+	const hasStoreData = !!(
+		cachedStore &&
+		cachedStore.activityLogsLoaded &&
+		activityLogsStore.isActivityLogsCacheValid()
+	);
+	// Without the store (always the case on a full page load, on the server and
+	// while hydrating) fall back to the peek, which also returns the
+	// server-rendered seed — same params as the first load in onMount — so the
+	// first HTML already shows the logs. A remembered view (in-app return only;
+	// empty on the server) peeks its own page and filters, in the same key order
+	// as getActivityLogs.
+	const peekedLogs = hasStoreData
+		? null
+		: inventoryActivityLogsAPI.peekCachedLogs({
+				action: saved.filterAction || undefined,
+				entityType: (saved.filterEntityType as any) || undefined,
+				startDate: saved.filterStartDate || undefined,
+				endDate: saved.filterEndDate || undefined,
+				page: saved.activityPage ?? 1,
+				limit: 10
+			});
+	const hasCachedData = hasStoreData || peekedLogs !== null;
 	
 	let initialLoadComplete = $state(hasCachedData);
 	let activityLogsLoading = $state(!hasCachedData);
@@ -36,34 +71,51 @@
 	);
 	
 	// Activity Logs state - from store
-	let activityLogs = $state<InventoryActivityLogEntry[]>(hasCachedData ? cachedStore!.activityLogs : []);
-	let activityTotal = $state(hasCachedData ? cachedStore!.activityTotal : 0);
-	let activityPage = $state(1);
+	let activityLogs = $state<InventoryActivityLogEntry[]>(
+		hasStoreData ? cachedStore!.activityLogs : (peekedLogs?.activityLogs ?? [])
+	);
+	let activityTotal = $state(hasStoreData ? cachedStore!.activityTotal : (peekedLogs?.total ?? 0));
+	let activityPage = $state(saved.activityPage ?? 1);
 	let activityLimit = $state(10); // Items per page
 	let activityLogsLoaded = $state(hasCachedData); // Track if activity logs have been loaded
 
 	// Filters for activity logs
-	let filterAction = $state('');
-	let filterEntityType = $state('');
-	let filterStartDate = $state('');
-	let filterEndDate = $state('');
-	let activitySearchQuery = $state('');
+	let filterAction = $state(saved.filterAction ?? '');
+	let filterEntityType = $state(saved.filterEntityType ?? '');
+	let filterStartDate = $state(saved.filterStartDate ?? '');
+	let filterEndDate = $state(saved.filterEndDate ?? '');
+	let activitySearchQuery = $state(saved.activitySearchQuery ?? '');
 	let showActivityFilters = $state(false);
 
 	// Request History state
 	let requestHistory = $state<any[]>([]);
 	let requestHistoryTotal = $state(0);
-	let requestHistoryPage = $state(1);
+	let requestHistoryPage = $state(saved.requestHistoryPage ?? 1);
 	let requestHistoryLimit = $state(10); // Items per page
-	let requestHistorySearch = $state('');
+	let requestHistorySearch = $state(saved.requestHistorySearch ?? '');
 	let requestHistoryLoaded = $state(false); // Track if request history has been loaded
-	let requestHistoryFilterStatus = $state('');
-	let requestHistoryFilterStartDate = $state('');
-	let requestHistoryFilterEndDate = $state('');
+	let requestHistoryFilterStatus = $state(saved.requestHistoryFilterStatus ?? '');
+	let requestHistoryFilterStartDate = $state(saved.requestHistoryFilterStartDate ?? '');
+	let requestHistoryFilterEndDate = $state(saved.requestHistoryFilterEndDate ?? '');
 	let showRequestHistoryFilters = $state(false);
 	let showRequestDetailModal = $state(false);
 	let selectedHistoryRequest = $state<any>(null);
 	let itemPictureCache = $state<Map<string, string>>(new Map());
+
+	rememberView(() => ({
+		activeTab,
+		activityPage,
+		filterAction,
+		filterEntityType,
+		filterStartDate,
+		filterEndDate,
+		activitySearchQuery,
+		requestHistoryPage,
+		requestHistorySearch,
+		requestHistoryFilterStatus,
+		requestHistoryFilterStartDate,
+		requestHistoryFilterEndDate
+	}));
 
 	// Real-time sync state
 	let liveSyncActive = $state(false);
@@ -285,7 +337,7 @@
 		if (missingIds.size === 0) return;
 
 		try {
-			const response = await catalogAPI.getCatalog({ availability: 'all', limit: 300 });
+			const response = await catalogAPI.getFullCatalog({ availability: 'all' });
 			const next = new Map(itemPictureCache);
 			for (const catalogItem of response.items) {
 				if (missingIds.has(catalogItem.id) && catalogItem.picture) {

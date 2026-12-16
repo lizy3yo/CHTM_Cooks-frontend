@@ -68,7 +68,10 @@
 		});
 	}
 
-	$effect(() => { if (messages.length) scrollToBottom(); });
+	// Keyed on the count (a primitive), so it runs when a message is added, not on
+	// every streamed chunk; streaming scroll is handled by queueScrollToBottom.
+	const messageCount = $derived(messages.length);
+	$effect(() => { if (messageCount) scrollToBottom(); });
 	$effect(() => { if (isOpen) tick().then(() => inputEl?.focus()); });
 	$effect(() => {
 		const scope = $user?.id ? `user:${$user.id}` : 'guest';
@@ -126,7 +129,19 @@
 
 		updateBlockingModalState();
 
-		const observer = new MutationObserver(updateBlockingModalState);
+		// The observer fires for every DOM change on the page (including each
+		// streamed chat chunk), and the check reads computed styles/layout, so
+		// coalesce it to at most once per animation frame.
+		let pendingFrame = 0;
+		const scheduleModalStateUpdate = () => {
+			if (pendingFrame) return;
+			pendingFrame = requestAnimationFrame(() => {
+				pendingFrame = 0;
+				updateBlockingModalState();
+			});
+		};
+
+		const observer = new MutationObserver(scheduleModalStateUpdate);
 		observer.observe(document.body, {
 			childList: true,
 			subtree: true,
@@ -137,6 +152,7 @@
 		window.addEventListener('focus', updateBlockingModalState);
 
 		return () => {
+			cancelAnimationFrame(pendingFrame);
 			observer.disconnect();
 			window.removeEventListener('focus', updateBlockingModalState);
 		};
@@ -156,6 +172,10 @@
 		const seconds = Number(response.headers.get('Retry-After') ?? '0');
 		return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 2000;
 	}
+
+	// Frame-batched streaming state (see sendMessage).
+	let flushFrame = 0;
+	let flushStreamedText: (() => void) | null = null;
 
 	async function sendMessage() {
 		const text = inputValue.trim();
@@ -204,6 +224,18 @@
 			const decoder = new TextDecoder();
 			let buffer = '';
 
+			// Several chunks can arrive per frame; apply them to the store (and so
+			// re-render/re-parse the reply) at most once per animation frame.
+			let pendingText = '';
+			const flushPending = () => {
+				flushFrame = 0;
+				if (!pendingText) return;
+				chatStore.appendToMessage(assistantId, pendingText);
+				pendingText = '';
+				queueScrollToBottom();
+			};
+			flushStreamedText = flushPending;
+
 			while (true) {
 				const { done, value } = await reader.read();
 				if (done) break;
@@ -217,7 +249,10 @@
 					try {
 						const parsed = JSON.parse(data);
 						const delta = parsed.choices?.[0]?.delta?.content;
-						if (delta) { chatStore.appendToMessage(assistantId, delta); queueScrollToBottom(); }
+						if (delta) {
+							pendingText += delta;
+							if (!flushFrame) flushFrame = requestAnimationFrame(flushPending);
+						}
 					} catch { /* ignore */ }
 				}
 			}
@@ -227,6 +262,10 @@
 			else if (err instanceof Error) msg = err.message;
 			chatStore.setError(msg);
 		} finally {
+			// Apply any text still waiting for a frame (e.g. tab in background).
+			cancelAnimationFrame(flushFrame);
+			flushStreamedText?.();
+			flushStreamedText = null;
 			chatStore.finalizeMessage(assistantId);
 			chatStore.setLoading(false);
 			await scrollToBottom(true);

@@ -1,4 +1,5 @@
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 /**
  * Damage & Missing History — `GET /api/reports/student-incidents`.
@@ -103,6 +104,16 @@ function toParams(q: IncidentQuery): string {
 	return s ? `?${s}` : '';
 }
 
+/** URL of the student incidents report read. */
+export function studentIncidentsUrl(query: IncidentQuery = {}): string {
+	return `/api/reports/student-incidents${toParams(query)}`;
+}
+
+/** URL of one student's incident history read. */
+export function studentIncidentDetailUrl(studentId: string, query: IncidentQuery = {}): string {
+	return `/api/reports/student-incidents/${encodeURIComponent(studentId)}${toParams(query)}`;
+}
+
 async function getJson<T>(url: string): Promise<T> {
 	const res = await fetch(url, { credentials: 'include', cache: 'no-store' });
 	const body = (await res.json().catch(() => ({}))) as T & { error?: string };
@@ -114,10 +125,23 @@ async function getJson<T>(url: string): Promise<T> {
 
 export const studentIncidentsAPI = {
 	list(query: IncidentQuery = {}): Promise<StudentIncidentReport> {
-		return getJson(`/api/reports/student-incidents${toParams(query)}`);
+		return getJson(studentIncidentsUrl(query));
 	},
 
 	detail(studentId: string, query: IncidentQuery = {}): Promise<StudentIncidentDetail> {
-		return getJson(`/api/reports/student-incidents/${encodeURIComponent(studentId)}${toParams(query)}`);
-	}
+		return getJson(studentIncidentDetailUrl(studentId, query));
+	},
+
+	/** Server-rendered seed of `list(query)` (these reads are not cached). */
+	peekList(query: IncidentQuery = {}): StudentIncidentReport | null {
+		return seeded<StudentIncidentReport>(studentIncidentsUrl(query));
+	},
+
+	/** Server-rendered seed of `detail(studentId, query)`. */
+	peekDetail(studentId: string, query: IncidentQuery = {}): StudentIncidentDetail | null {
+		return seeded<StudentIncidentDetail>(studentIncidentDetailUrl(studentId, query));
+	},
+
+	listUrl: studentIncidentsUrl,
+	detailUrl: studentIncidentDetailUrl
 };

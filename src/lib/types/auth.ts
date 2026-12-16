@@ -20,6 +20,8 @@ export interface UserResponse {
 	enrollmentStatus?: string | null;
 	/** True while the account is still on its starting password. */
 	mustChangePassword?: boolean;
+	/** Minutes without activity before sign-out; null when exempt ("Keep me signed in"). */
+	sessionIdleTimeoutMinutes?: number | null;
 	/**
 	 * When the user finished (or skipped) the guided tour. Null/absent means the
 	 * account has never been through it — true for every newly created or

@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { authStore } from '$lib/stores/auth';
-	import { authApi, ApiErrorHandler } from '$lib/api/auth';
+	import { authApi, ApiErrorHandler, handOffTwoFactor } from '$lib/api/auth';
 	import Button from '$lib/components/ui/Button.svelte';
 	import Alert from '$lib/components/ui/Alert.svelte';
 	import Input from '$lib/components/ui/Input.svelte';
@@ -46,6 +46,13 @@
 		
 		try {
 			const response = await authApi.login({ email, password });
+
+			// Two-step sign-in: the sign-in page asks for the emailed code.
+			if ('twoFactorRequired' in response) {
+				onClose();
+				handOffTwoFactor(response);
+				return;
+			}
 			
 			// Verify user has appropriate role for the shortcut used
 			const allowedRoles = shortcutType === 'SUPERADMIN' 

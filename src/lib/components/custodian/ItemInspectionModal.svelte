@@ -344,23 +344,23 @@
 					<h3 class="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">Inspection Summary</h3>
 					<div class="grid grid-cols-2 gap-3 sm:grid-cols-5 text-center">
 						<div class="bg-white border border-gray-200 rounded-xl p-2.5">
-							<span class="block text-[9px] uppercase font-bold text-gray-400">Total Borrowed</span>
+							<span class="block text-[11px] uppercase font-bold text-gray-400">Total Borrowed</span>
 							<span class="text-sm font-extrabold text-gray-900">{totalExpected}</span>
 						</div>
 						<div class="bg-white border border-gray-200 rounded-xl p-2.5">
-							<span class="block text-[9px] uppercase font-bold text-emerald-500">Good Returned</span>
+							<span class="block text-[11px] uppercase font-bold text-emerald-500">Good Returned</span>
 							<span class="text-sm font-extrabold text-emerald-600">{totalGood}</span>
 						</div>
 						<div class="bg-white border border-gray-200 rounded-xl p-2.5">
-							<span class="block text-[9px] uppercase font-bold text-amber-500">Damaged</span>
+							<span class="block text-[11px] uppercase font-bold text-amber-500">Damaged</span>
 							<span class="text-sm font-extrabold {totalDamaged > 0 ? 'text-amber-600' : 'text-gray-400'}">{totalDamaged}</span>
 						</div>
 						<div class="bg-white border border-gray-200 rounded-xl p-2.5">
-							<span class="block text-[9px] uppercase font-bold text-rose-500">Missing</span>
+							<span class="block text-[11px] uppercase font-bold text-rose-500">Missing</span>
 							<span class="text-sm font-extrabold {totalMissing > 0 ? 'text-rose-600' : 'text-gray-400'}">{totalMissing}</span>
 						</div>
 						<div class="bg-white border border-gray-200 rounded-xl p-2.5 col-span-2 sm:col-span-1">
-							<span class="block text-[9px] uppercase font-bold text-blue-500">Over-Returned</span>
+							<span class="block text-[11px] uppercase font-bold text-blue-500">Over-Returned</span>
 							<span class="text-sm font-extrabold {totalAdditional > 0 ? 'text-blue-600' : 'text-gray-400'}">+{totalAdditional}</span>
 						</div>
 					</div>
@@ -412,7 +412,7 @@
 								<div class="flex flex-wrap items-center gap-4 bg-gray-50/80 px-3 py-2 rounded-xl border border-gray-100 self-start sm:self-auto">
 									<!-- Total Borrowed -->
 									<div class="flex flex-col items-center px-2">
-										<span class="text-[9px] uppercase font-bold text-gray-400 tracking-wider">Borrowed</span>
+										<span class="text-[11px] uppercase font-bold text-gray-400 tracking-wider">Borrowed</span>
 										<span class="text-sm font-extrabold text-gray-700">{inspection.quantity}</span>
 									</div>
 
@@ -420,21 +420,21 @@
 
 									<!-- Good condition badge -->
 									<div class="flex flex-col items-center px-2">
-										<span class="text-[9px] uppercase font-bold text-emerald-500 tracking-wider">Good</span>
+										<span class="text-[11px] uppercase font-bold text-emerald-500 tracking-wider">Good</span>
 										<span class="text-sm font-extrabold text-emerald-600">{inspection.goodQty}</span>
 									</div>
 
 									<!-- Damaged quantity adjuster -->
 									<div class="flex flex-col items-center">
-										<span class="text-[9px] uppercase font-bold text-amber-600 tracking-wider mb-1">Damaged</span>
+										<span class="text-[11px] uppercase font-bold text-amber-600 tracking-wider mb-1">Damaged</span>
 										<div class="flex items-center border border-amber-200 rounded-lg bg-white overflow-hidden shadow-xs">
 											<button
 												type="button"
 												onclick={() => handleQuantityChange(inspection.itemId, 'damaged', inspection.damagedQty - 1)}
 												disabled={inspection.damagedQty <= 0}
-												class="px-1.5 py-1 text-amber-600 hover:bg-amber-50 disabled:opacity-30 disabled:hover:bg-transparent"
+												class="inline-flex h-10 w-10 items-center justify-center text-amber-600 hover:bg-amber-50 disabled:opacity-30 disabled:hover:bg-transparent" aria-label="One less"
 											>
-												<Minus class="h-3 w-3" />
+												<Minus class="h-4 w-4" />
 											</button>
 											<input
 												type="number"
@@ -442,30 +442,30 @@
 												max={inspection.quantity - inspection.missingQty}
 												value={inspection.damagedQty}
 												oninput={(e) => handleQuantityChange(inspection.itemId, 'damaged', parseInt(e.currentTarget.value) || 0)}
-												class="w-8 border-none p-0 text-center text-xs font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+												class="w-10 border-none p-0 text-center text-sm font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
 											/>
 											<button
 												type="button"
 												onclick={() => handleQuantityChange(inspection.itemId, 'damaged', inspection.damagedQty + 1)}
 												disabled={inspection.damagedQty >= inspection.quantity - inspection.missingQty}
-												class="px-1.5 py-1 text-amber-600 hover:bg-amber-50 disabled:opacity-30 disabled:hover:bg-transparent"
+												class="inline-flex h-10 w-10 items-center justify-center text-amber-600 hover:bg-amber-50 disabled:opacity-30 disabled:hover:bg-transparent" aria-label="One more"
 											>
-												<Plus class="h-3 w-3" />
+												<Plus class="h-4 w-4" />
 											</button>
 										</div>
 									</div>
 
 									<!-- Missing quantity adjuster -->
 									<div class="flex flex-col items-center">
-										<span class="text-[9px] uppercase font-bold text-rose-600 tracking-wider mb-1">Missing</span>
+										<span class="text-[11px] uppercase font-bold text-rose-600 tracking-wider mb-1">Missing</span>
 										<div class="flex items-center border border-rose-200 rounded-lg bg-white overflow-hidden shadow-xs">
 											<button
 												type="button"
 												onclick={() => handleQuantityChange(inspection.itemId, 'missing', inspection.missingQty - 1)}
 												disabled={inspection.missingQty <= 0}
-												class="px-1.5 py-1 text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:hover:bg-transparent"
+												class="inline-flex h-10 w-10 items-center justify-center text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:hover:bg-transparent" aria-label="One less"
 											>
-												<Minus class="h-3 w-3" />
+												<Minus class="h-4 w-4" />
 											</button>
 											<input
 												type="number"
@@ -473,15 +473,15 @@
 												max={inspection.quantity - inspection.damagedQty}
 												value={inspection.missingQty}
 												oninput={(e) => handleQuantityChange(inspection.itemId, 'missing', parseInt(e.currentTarget.value) || 0)}
-												class="w-8 border-none p-0 text-center text-xs font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+												class="w-10 border-none p-0 text-center text-sm font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
 											/>
 											<button
 												type="button"
 												onclick={() => handleQuantityChange(inspection.itemId, 'missing', inspection.missingQty + 1)}
 												disabled={inspection.missingQty >= inspection.quantity - inspection.damagedQty}
-												class="px-1.5 py-1 text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:hover:bg-transparent"
+												class="inline-flex h-10 w-10 items-center justify-center text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:hover:bg-transparent" aria-label="One more"
 											>
-												<Plus class="h-3 w-3" />
+												<Plus class="h-4 w-4" />
 											</button>
 										</div>
 									</div>
@@ -489,15 +489,15 @@
 									<!-- Over-return adjuster (always visible for layout consistency) -->
 									<div class="h-6 w-px bg-gray-200"></div>
 									<div class="flex flex-col items-center">
-										<span class="text-[9px] uppercase font-bold text-blue-600 tracking-wider mb-1">Over-Return</span>
+										<span class="text-[11px] uppercase font-bold text-blue-600 tracking-wider mb-1">Over-Return</span>
 										<div class="flex items-center border border-blue-200 rounded-lg bg-white overflow-hidden shadow-xs">
 											<button
 												type="button"
 												onclick={() => { inspection.additionalReturned = Math.max(0, inspection.additionalReturned - 1) }}
 												disabled={inspection.additionalReturned <= 0}
-												class="px-1.5 py-1 text-blue-600 hover:bg-blue-50 disabled:opacity-30 disabled:hover:bg-transparent"
+												class="inline-flex h-10 w-10 items-center justify-center text-blue-600 hover:bg-blue-50 disabled:opacity-30 disabled:hover:bg-transparent" aria-label="One less"
 											>
-												<Minus class="h-3 w-3" />
+												<Minus class="h-4 w-4" />
 											</button>
 											<input
 												type="number"
@@ -507,14 +507,14 @@
 													const val = parseInt(e.currentTarget.value) || 0;
 													inspection.additionalReturned = Math.max(0, val);
 												}}
-												class="w-8 border-none p-0 text-center text-xs font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+												class="w-10 border-none p-0 text-center text-sm font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
 											/>
 											<button
 												type="button"
 												onclick={() => { inspection.additionalReturned += 1 }}
-												class="px-1.5 py-1 text-blue-600 hover:bg-blue-50"
+												class="inline-flex h-10 w-10 items-center justify-center text-blue-600 hover:bg-blue-50" aria-label="One more"
 											>
-												<Plus class="h-3 w-3" />
+												<Plus class="h-4 w-4" />
 											</button>
 										</div>
 									</div>

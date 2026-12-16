@@ -1,6 +1,7 @@
 import { subscribeToTopic } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 export type BorrowRequestStatus =
 	| 'pending_instructor'
@@ -266,6 +267,8 @@ function buildListCacheKey(params: {
 	status?: BorrowRequestStatus;
 	statuses?: BorrowRequestStatus[];
 	search?: string;
+	from?: string;
+	to?: string;
 	sortBy?: 'createdAt' | 'returnDate';
 	page?: number;
 	limit?: number;
@@ -278,10 +281,54 @@ function buildListCacheKey(params: {
 		params.status || 'all',
 		statuses,
 		params.search?.trim().toLowerCase() || 'none',
+		params.from || params.to ? `${params.from || ''}~${params.to || ''}` : 'anytime',
 		params.sortBy || 'createdAt',
 		String(params.page || 1),
 		String(params.limit || 20)
 	].join(':');
+}
+
+export interface BorrowRequestListParams {
+	status?: BorrowRequestStatus;
+	statuses?: BorrowRequestStatus[];
+	search?: string;
+	/** Created on or after this day (yyyy-mm-dd). */
+	from?: string;
+	/** Created on or before this day (yyyy-mm-dd). */
+	to?: string;
+	sortBy?: 'createdAt' | 'returnDate';
+	page?: number;
+	limit?: number;
+}
+
+/** Query of the list read, without `since` / `_t` (those go on top, in that order). */
+function borrowRequestsListQuery(params: BorrowRequestListParams = {}): URLSearchParams {
+	const query = new URLSearchParams();
+	if (params.status) query.set('status', params.status);
+	if (params.statuses && params.statuses.length > 0) {
+		query.set('statuses', params.statuses.join(','));
+	}
+	if (params.search) query.set('search', params.search);
+	if (params.from) query.set('from', params.from);
+	if (params.to) query.set('to', params.to);
+	if (params.sortBy) query.set('sortBy', params.sortBy);
+	if (params.page) query.set('page', String(params.page));
+	if (params.limit) query.set('limit', String(params.limit));
+	return query;
+}
+
+function borrowRequestsUrlFromQuery(query: URLSearchParams): string {
+	return `/api/borrow-requests${query.toString() ? `?${query.toString()}` : ''}`;
+}
+
+/** URL of the borrow request list read (no `since` delta or `_t` cache-buster). */
+export function borrowRequestsListUrl(params: BorrowRequestListParams = {}): string {
+	return borrowRequestsUrlFromQuery(borrowRequestsListQuery(params));
+}
+
+/** URL of the single borrow request read. */
+export function borrowRequestDetailUrl(id: string): string {
+	return `/api/borrow-requests/${id}`;
 }
 
 function invalidateAllCaches(): void {
@@ -387,6 +434,8 @@ export const borrowRequestsAPI = {
 			status?: BorrowRequestStatus;
 			statuses?: BorrowRequestStatus[];
 			search?: string;
+			from?: string;
+			to?: string;
 			sortBy?: 'createdAt' | 'returnDate';
 			page?: number;
 			limit?: number;
@@ -395,23 +444,15 @@ export const borrowRequestsAPI = {
 		} = {},
 		options: RequestOptions = {}
 	): Promise<BorrowRequestListResponse> {
-		const query = new URLSearchParams();
-		if (params.status) query.set('status', params.status);
-		if (params.statuses && params.statuses.length > 0) {
-			query.set('statuses', params.statuses.join(','));
-		}
-		if (params.search) query.set('search', params.search);
-		if (params.sortBy) query.set('sortBy', params.sortBy);
-		if (params.page) query.set('page', String(params.page));
-		if (params.limit) query.set('limit', String(params.limit));
+		const query = borrowRequestsListQuery(params);
 		if (params.since) query.set('since', params.since);
-		
+
 		// Add cache-busting parameter when forcing refresh
 		if (options.forceRefresh) {
 			query.set('_t', Date.now().toString());
 		}
 
-		const url = `/api/borrow-requests${query.toString() ? `?${query.toString()}` : ''}`;
+		const url = borrowRequestsUrlFromQuery(query);
 		const cacheKey = buildListCacheKey(params);
 
 		// Deltas bypass the cache lookup — the caller merges them itself — but
@@ -445,7 +486,7 @@ export const borrowRequestsAPI = {
 		return detailCache.fetch(
 			id,
 			async () => {
-				const response = await fetch(`/api/borrow-requests/${id}`, getFetchOptions('GET'));
+				const response = await fetch(borrowRequestDetailUrl(id), getFetchOptions('GET'));
 				return handleResponse<BorrowRequestRecord>(response);
 			},
 			{ force: options.forceRefresh }
@@ -583,7 +624,10 @@ export const borrowRequestsAPI = {
 		page?: number;
 		limit?: number;
 	} = {}): BorrowRequestListResponse | null {
-		return listCache.peek(buildListCacheKey(params));
+		return (
+			listCache.peek(buildListCacheKey(params)) ??
+			seeded<BorrowRequestListResponse>(borrowRequestsListUrl(params))
+		);
 	},
 
 	/** Whether the cached list for these params is known to be current. */
@@ -599,8 +643,11 @@ export const borrowRequestsAPI = {
 	},
 
 	peekCachedDetail(id: string): BorrowRequestRecord | null {
-		return detailCache.peek(id);
+		return detailCache.peek(id) ?? seeded<BorrowRequestRecord>(borrowRequestDetailUrl(id));
 	},
+
+	listUrl: borrowRequestsListUrl,
+	detailUrl: borrowRequestDetailUrl,
 
 	invalidateCache(): void {
 		invalidateAllCaches();

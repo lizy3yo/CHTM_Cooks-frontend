@@ -6,10 +6,15 @@
 		ChevronDown,
 		ChevronUp
 	} from 'lucide-svelte';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 
 	type TabType = 'borrowing' | 'handling';
-	let activeTab = $state<TabType>('borrowing');
-	let expandedRuleId = $state<string | null>(null);
+	// The tab and the expanded rule the student was reading last time (the
+	// expanded rule sets the page height, so the restored scroll lands on it).
+	const saved = recallView<{ activeTab: TabType; expandedRuleId: string | null }>();
+	let activeTab = $state<TabType>(saved.activeTab ?? 'borrowing');
+	let expandedRuleId = $state<string | null>(saved.expandedRuleId ?? null);
+	rememberView(() => ({ activeTab, expandedRuleId }));
 
 	function toggleRule(id: string) {
 		if (expandedRuleId === id) {
@@ -31,7 +36,7 @@
 			id: 'submitting',
 			title: '2. Submitting a Request',
 			short: 'Complete the 4-step request: items, schedule & class, purpose, then review & submit.',
-			details: 'Requests are filed on the Request Equipment page through a four-step form: (1) select items within available stock, (2) set your schedule and choose the class code, (3) give a Purpose Type (Lab Exercise, Project, Demonstration, or Other), a Usage Location (In-School or Outdoor), and purpose details, then (4) review and submit. Purpose and notes together are limited to 300 characters, and you must acknowledge the terms before submitting.'
+			details: 'Requests are filed on the Request Equipment page through a four-step form: (1) select items within the pieces available, (2) set your schedule and choose the class code, (3) give a Purpose Type (Lab Exercise, Project, Demonstration, or Other), a Usage Location (In-School or Outdoor), and purpose details, then (4) review and submit. Purpose and notes together are limited to 300 characters, and you must acknowledge the terms before submitting.'
 		},
 		{
 			id: 'scheduling',

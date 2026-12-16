@@ -1,5 +1,6 @@
 import { browser } from '$app/environment';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 export interface AuthAuditEvent {
 	id: string;
@@ -34,11 +35,32 @@ async function handleResponse<T>(res: Response): Promise<T> {
 	return payload;
 }
 
+export interface AuthAuditEventsParams {
+	limit?: number;
+	page?: number;
+	userId?: string;
+}
+
+/** URL of the auth audit events read (no `_t` cache-buster). */
+export function authAuditEventsUrl(params: AuthAuditEventsParams = {}): string {
+	const q = new URLSearchParams();
+	if (params.limit)  q.set('limit',  String(params.limit));
+	if (params.page)   q.set('page',   String(params.page));
+	if (params.userId) q.set('userId', params.userId);
+	return `/api/auth/audit-events${q.toString() ? `?${q}` : ''}`;
+}
+
+function deserialiseEvents(data: AuthAuditEventsResponse): AuthAuditEventsResponse {
+	return { ...data, events: (data.events ?? []).map(e => ({ ...e, occurredAt: new Date(e.occurredAt) })) };
+}
+
 // 2-minute client-side cache
 const CACHE_TTL_MS = 2 * 60 * 1000;
 let cache: { data: AuthAuditEventsResponse; expiresAt: number } | null = null;
 
 export const authAuditEventsAPI = {
+	eventsUrl: authAuditEventsUrl,
+
 	async getEvents(
 		params: { limit?: number; page?: number; userId?: string; forceRefresh?: boolean } = {}
 	): Promise<AuthAuditEventsResponse> {
@@ -48,16 +70,10 @@ export const authAuditEventsAPI = {
 			return cache.data;
 		}
 
-		const q = new URLSearchParams();
-		if (params.limit)  q.set('limit',  String(params.limit));
-		if (params.page)   q.set('page',   String(params.page));
-		if (params.userId) q.set('userId', params.userId);
-		if (params.forceRefresh) q.set('_t', String(Date.now()));
+		let url = authAuditEventsUrl(params);
+		if (params.forceRefresh) url += `${url.includes('?') ? '&' : '?'}_t=${Date.now()}`;
 
-		const res = await fetch(
-			`/api/auth/audit-events${q.toString() ? `?${q}` : ''}`,
-			getFetchOptions()
-		);
+		const res = await fetch(url, getFetchOptions());
 		const data = await handleResponse<AuthAuditEventsResponse>(res);
 
 		// Deserialise dates
@@ -71,8 +87,13 @@ export const authAuditEventsAPI = {
 		cache = null;
 	},
 
-	peekCache(): AuthAuditEventsResponse | null {
-		if (!browser || !cache || Date.now() >= cache.expiresAt) return null;
-		return cache.data;
+	/**
+	 * The cached events, or — before anything is cached — the server-rendered
+	 * seed for `params` (pass the same params the page reads with).
+	 */
+	peekCache(params: AuthAuditEventsParams = {}): AuthAuditEventsResponse | null {
+		if (browser && cache && Date.now() < cache.expiresAt) return cache.data;
+		const seed = seeded<AuthAuditEventsResponse>(authAuditEventsUrl(params));
+		return seed ? deserialiseEvents(seed) : null;
 	}
 };

@@ -35,7 +35,7 @@
 	
 	<!-- Main Content -->
 	<main class="min-w-0 flex-1 overflow-x-hidden bg-white transition-all duration-300 {$sidebarCollapsed ? 'lg:ml-20' : 'lg:ml-72'}">
-		<div class="mx-auto max-w-7xl px-4 pt-5 pb-6 sm:px-6 lg:px-8 lg:pt-6">
+		<div class="mx-auto max-w-[1600px] px-4 pt-5 pb-6 sm:px-6 lg:px-8 lg:pt-6">
 			{@render children()}
 		</div>
 	</main>

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import { peekSupportTickets, rememberSupportTickets } from '$lib/api/supportTickets';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import {
 		MessageCircle,
 		Send,
@@ -50,16 +52,29 @@
 
 	// ─── State ────────────────────────────────────────────────────────────────
 
-	let tickets = $state<Ticket[]>([]);
+	// First render (server and hydration): start from the server seed of the
+	// same read loadTickets() makes, so the inbox renders with its tickets.
+	const initialTickets = peekSupportTickets<{ tickets?: Ticket[] }>();
+	let tickets = $state<Ticket[]>(initialTickets?.tickets ?? []);
 	let loadingTickets = $state(false);
+	// A list (even an empty one) is on screen: refreshes happen quietly, and the
+	// "Loading" placeholder is only for the very first read.
+	let ticketsKnown = $state(initialTickets !== null);
 	let selectedTicket = $state<Ticket | null>(null);
 	let replyBody = $state('');
 	let sendingReply = $state(false);
 	let updatingStatus = $state(false);
-	let searchQuery = $state('');
-	let statusFilter = $state<TicketStatus | 'all'>('all');
-	let roleFilter = $state<OwnerRole | 'all'>('all');
+	const saved = recallView<{
+		searchQuery: string;
+		statusFilter: TicketStatus | 'all';
+		roleFilter: OwnerRole | 'all';
+	}>();
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let statusFilter = $state<TicketStatus | 'all'>(saved.statusFilter ?? 'all');
+	let roleFilter = $state<OwnerRole | 'all'>(saved.roleFilter ?? 'all');
 	let showStatusDropdown = $state(false);
+
+	rememberView(() => ({ searchQuery, statusFilter, roleFilter }));
 
 	// SSE
 	let sseSource: EventSource | null = null;
@@ -169,6 +184,8 @@
 			const res = await fetch('/api/support');
 			if (!res.ok) throw new Error('Failed to load tickets');
 			const data = await res.json();
+			rememberSupportTickets(data);
+			ticketsKnown = true;
 			tickets = data.tickets ?? [];
 
 			// Refresh selected ticket if open
@@ -376,7 +393,7 @@
 
 			<!-- List -->
 			<div class="flex-1 overflow-y-auto">
-				{#if loadingTickets && tickets.length === 0}
+				{#if loadingTickets && !ticketsKnown}
 					<div class="flex flex-col items-center justify-center gap-2 py-12 text-gray-400">
 						<Loader2 size={22} class="animate-spin" />
 						<p class="text-xs">Loading tickets…</p>

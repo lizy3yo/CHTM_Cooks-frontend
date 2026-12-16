@@ -569,7 +569,7 @@ const instructor: TourStep[] = [
 		target: '[data-tour="instructor-dash-actions"]',
 		placement: 'top',
 		title: 'Requests Needing Action',
-		body: "A live queue of the requests waiting on you — grouped so you can see what to approve, what's being fulfilled, and what's out on loan, all in one place."
+		body: "A live queue of the requests waiting on you — grouped so you can see what to approve, what's being fulfilled, and what's currently borrowed, all in one place."
 	},
 
 	// ── Inventory ────────────────────────────────────────────────────────────
@@ -579,21 +579,21 @@ const instructor: TourStep[] = [
 		placement: 'right',
 		clickHint: 'Click here to open Inventory',
 		title: 'Open Inventory',
-		body: 'Check stock before you approve requests. Click to open it.'
+		body: 'Check what is available before you approve requests. Click to open it.'
 	},
 	{
 		route: '/instructor/inventory',
 		target: '[data-tour="instructor-inventory-header"]',
 		placement: 'bottom',
 		title: 'Inventory Management',
-		body: 'Browse current stock, item details, and availability so your approval decisions are well-informed.'
+		body: 'Browse current equipment, item details, and availability so your approval decisions are well-informed.'
 	},
 	{
 		route: '/instructor/inventory',
 		target: '[data-tour="instructor-inventory-stats"]',
 		placement: 'bottom',
-		title: 'Stock at a glance',
-		body: "These cards total lab stock, what's physically available, what's released, and the overall stock-flow balance. Click any card to open a read-only breakdown."
+		title: 'Equipment at a glance',
+		body: "These cards total the lab's equipment, what's physically available, what's released, and the overall balance. Click any card to open a read-only breakdown."
 	},
 	{
 		route: '/instructor/inventory',
@@ -671,15 +671,15 @@ const instructor: TourStep[] = [
 		target: 'a[href="/instructor/reports"]',
 		advanceWhenRoute: '/instructor/reports',
 		placement: 'right',
-		clickHint: 'Click here to open Reports & Analytics',
-		title: 'Open Reports & Analytics',
+		clickHint: 'Click here to open Reports',
+		title: 'Open Reports',
 		body: 'Want the bigger picture? Click to open your reports.'
 	},
 	{
 		route: '/instructor/reports',
 		target: '[data-tour="instructor-reports-header"]',
 		placement: 'bottom',
-		title: 'Reports & Analytics',
+		title: 'Reports',
 		body: 'Track borrowing trends, equipment usage, and student activity through visual reports — and export them to Excel when you need to share them.'
 	},
 	{
@@ -694,7 +694,7 @@ const instructor: TourStep[] = [
 		target: '[data-tour="instructor-reports-tabs"]',
 		placement: 'bottom',
 		title: 'Every angle in one place',
-		body: 'Move between Overview, Borrowing Analytics, Inventory, and Student Risk reports to explore your data from every angle.'
+		body: 'Four tabs: Overview for the headline numbers, Borrowing for every request and who approved it, People for your students and classes, and Equipment for the inventory.'
 	},
 	{
 		route: '/instructor/reports',
@@ -749,21 +749,21 @@ const custodian: TourStep[] = [
 		placement: 'right',
 		clickHint: 'Click here to open Inventory',
 		title: 'Open Inventory',
-		body: 'Keeping stock accurate starts here. Click to open it.'
+		body: 'Keeping equipment counts accurate starts here. Click to open it.'
 	},
 	{
 		route: '/custodian/inventory',
 		target: '[data-tour="custodian-inventory-header"]',
 		placement: 'bottom',
 		title: 'Inventory Management',
-		body: "Maintain stock counts, item details, and availability so students always see what's truly on hand."
+		body: "Maintain equipment counts, item details, and availability so students always see what's truly on hand."
 	},
 	{
 		route: '/custodian/inventory',
 		target: '[data-tour="custodian-inventory-stats"]',
 		placement: 'bottom',
-		title: 'Stock at a glance',
-		body: "These cards total lab stock, what's physically available, what's released, and the overall stock-flow balance. Click any card to open a read-only breakdown."
+		title: 'Equipment at a glance',
+		body: "These cards total the lab's equipment, what's physically available, what's released, and the overall balance. Click any card to open a read-only breakdown."
 	},
 	{
 		route: '/custodian/inventory',
@@ -778,7 +778,7 @@ const custodian: TourStep[] = [
 		target: 'a[href="/custodian/requests"]',
 		advanceWhenRoute: '/custodian/requests',
 		placement: 'right',
-		clickHint: 'Click here to open Requests & Borrowed Items',
+		clickHint: 'Click here to open Requests',
 		title: 'Release Approved Requests',
 		body: 'Approved requests are ready for you to hand out here. Click to open it.'
 	},
@@ -786,8 +786,8 @@ const custodian: TourStep[] = [
 		route: '/custodian/requests',
 		target: '[data-tour="custodian-requests-header"]',
 		placement: 'bottom',
-		title: 'Requests & Borrowed Items',
-		body: "This is your hub for releasing equipment and tracking what's out on loan."
+		title: 'Requests',
+		body: "This is your hub for releasing equipment and tracking what's currently borrowed."
 	},
 	{
 		route: '/custodian/requests',
@@ -841,7 +841,7 @@ const custodian: TourStep[] = [
 		target: 'a[href="/custodian/transactions"]',
 		advanceWhenRoute: '/custodian/transactions',
 		placement: 'right',
-		clickHint: 'Click here to open Alternative Transactions',
+		clickHint: 'Click here to open Walk-ins',
 		title: 'Handle Returns & Special Cases',
 		body: 'Process walk-ins, confidential orders, and donations here. Click to open it.'
 	},
@@ -849,7 +849,7 @@ const custodian: TourStep[] = [
 		route: '/custodian/transactions',
 		target: '[data-tour="custodian-transactions-header"]',
 		placement: 'bottom',
-		title: 'Alternative Transactions',
+		title: 'Walk-ins',
 		body: 'Handle the cases that fall outside the normal borrow flow — walk-in borrows, confidential admin orders, and item donations.'
 	},
 	{
@@ -872,16 +872,16 @@ const custodian: TourStep[] = [
 		target: 'a[href="/custodian/reports"]',
 		advanceWhenRoute: '/custodian/reports',
 		placement: 'right',
-		clickHint: 'Click here to open Reports & Analytics',
-		title: 'Open Reports & Analytics',
+		clickHint: 'Click here to open Reports',
+		title: 'Open Reports',
 		body: 'Want the bigger picture? Click to open your reports.'
 	},
 	{
 		route: '/custodian/reports',
 		target: '[data-tour="custodian-reports-header"]',
 		placement: 'bottom',
-		title: 'Reports & Analytics',
-		body: 'Track borrowing, inventory, and student-risk trends through visual reports — and export them to Excel when you need to share them.'
+		title: 'Reports',
+		body: 'See who borrowed what, who approved it, what is still out, and how the equipment is doing — and export them to Excel when you need to share them.'
 	},
 	{
 		route: '/custodian/reports',
@@ -895,7 +895,7 @@ const custodian: TourStep[] = [
 		target: '[data-tour="custodian-reports-tabs"]',
 		placement: 'bottom',
 		title: 'Every angle in one place',
-		body: 'Move between Overview, Borrowing, Inventory, and Student Risk reports to explore your data from every angle.'
+		body: 'Four tabs: Overview, Borrowing (every request, what is out or overdue, damage), People (students, classes, instructors, custodians) and Equipment (the list, changes and monthly count, donations).'
 	},
 
 	{
@@ -947,23 +947,23 @@ const admin: TourStep[] = [
 		target: 'a[href="/admin/inventory"]',
 		advanceWhenRoute: '/admin/inventory',
 		placement: 'right',
-		clickHint: 'Click here to open the Inventory Catalog',
-		title: 'Open the Inventory Catalog',
+		clickHint: 'Click here to open Inventory',
+		title: 'Open Inventory',
 		body: 'This is the full record of every item in the lab. Click to take a look.'
 	},
 	{
 		route: '/admin/inventory',
 		target: '[data-tour="admin-inventory-header"]',
 		placement: 'bottom',
-		title: 'Inventory Catalog',
-		body: "Browse the complete catalogue — every item, its category, stock level, and condition. As an admin you're viewing this record, not editing it."
+		title: 'Inventory',
+		body: "Browse the complete catalogue — every item, its category, availability, and condition. As an admin you're viewing this record, not editing it."
 	},
 	{
 		route: '/admin/inventory',
 		target: '[data-tour="admin-inventory-stats"]',
 		placement: 'bottom',
-		title: 'Stock at a glance',
-		body: "These cards total your lab stock, what's physically available, what's released or out, and the overall stock-flow balance. Click any card to open a read-only breakdown."
+		title: 'Equipment at a glance',
+		body: "These cards total your lab's equipment, what's physically available, what's released or out, and the overall balance. Click any card to open a read-only breakdown."
 	},
 	{
 		route: '/admin/inventory',
@@ -985,15 +985,15 @@ const admin: TourStep[] = [
 		target: 'a[href="/admin/requests"]',
 		advanceWhenRoute: '/admin/requests',
 		placement: 'right',
-		clickHint: 'Click here to open Borrow Transactions',
-		title: 'Open Borrow Transactions',
+		clickHint: 'Click here to open Requests',
+		title: 'Open Requests',
 		body: 'Every borrow request and its progress lives here. Click to open it.'
 	},
 	{
 		route: '/admin/requests',
 		target: '[data-tour="admin-requests-header"]',
 		placement: 'bottom',
-		title: 'Borrow Transactions',
+		title: 'Requests',
 		body: 'The full log of borrow requests — from first submitted through returned. This is your window into who has what and where each request is in the workflow.'
 	},
 	{
@@ -1055,15 +1055,15 @@ const admin: TourStep[] = [
 		target: 'a[href="/admin/analytics"]',
 		advanceWhenRoute: '/admin/analytics',
 		placement: 'right',
-		clickHint: 'Click here to open Reports & Analytics',
-		title: 'Open Reports & Analytics',
+		clickHint: 'Click here to open Reports',
+		title: 'Open Reports',
 		body: 'For the big picture, click to open your analytics.'
 	},
 	{
 		route: '/admin/analytics',
 		target: '[data-tour="admin-analytics-header"]',
 		placement: 'bottom',
-		title: 'Reports & Analytics',
+		title: 'Reports',
 		body: 'Visual reports on borrowing trends, inventory, and student risk. You can also export the data to Excel from here when you need to share it.'
 	},
 	{
@@ -1078,7 +1078,7 @@ const admin: TourStep[] = [
 		target: '[data-tour="admin-analytics-tabs"]',
 		placement: 'bottom',
 		title: 'Every angle in one place',
-		body: 'Move between Overview, Borrowing, Inventory, Student Risk, and transaction reports. Rows inside each report open read-only detail views for a closer look.'
+		body: 'Four tabs: Overview, Borrowing, People and Equipment, each with a switch for its reports. Click a row to see its full history.'
 	},
 
 	{
@@ -1110,20 +1110,20 @@ const PAGE_LABELS: Record<string, string> = {
 	'/instructor/requests': 'Request Approvals',
 	'/instructor/inventory': 'Inventory',
 	'/instructor/history': 'History',
-	'/instructor/transactions': 'Alternative Transactions',
-	'/instructor/reports': 'Reports & Analytics',
+	'/instructor/transactions': 'Walk-ins',
+	'/instructor/reports': 'Reports',
 	'/custodian/dashboard': 'Dashboard',
 	'/custodian/requests': 'Requests',
 	'/custodian/inventory': 'Inventory',
 	'/custodian/history': 'History',
-	'/custodian/transactions': 'Alternative Transactions',
-	'/custodian/reports': 'Reports & Analytics',
+	'/custodian/transactions': 'Walk-ins',
+	'/custodian/reports': 'Reports',
 	'/admin/dashboard': 'Dashboard',
-	'/admin/inventory': 'Inventory Catalog',
-	'/admin/requests': 'Borrow Transactions',
+	'/admin/inventory': 'Inventory',
+	'/admin/requests': 'Requests',
 	'/admin/history': 'History',
-	'/admin/transactions': 'Alternative Transactions',
-	'/admin/analytics': 'Reports & Analytics'
+	'/admin/transactions': 'Walk-ins',
+	'/admin/analytics': 'Reports'
 };
 
 export function pageLabelFor(route: string | undefined): string {

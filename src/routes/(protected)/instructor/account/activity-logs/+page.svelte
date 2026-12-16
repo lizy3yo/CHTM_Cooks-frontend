@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { displayStatusKey } from '$lib/utils/statusDisplay';
 	import { onMount } from 'svelte';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { browser } from '$app/environment';
 	import { toastStore } from '$lib/stores/toast';
 	import { profileStore } from '$lib/stores/profile';
@@ -13,8 +14,24 @@
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 
 	type Tab = 'activity-logs' | 'request-history';
+
+	const saved = recallView<{
+		activeTab: Tab;
+		activityPage: number;
+		filterAction: string;
+		filterEntityType: string;
+		filterStartDate: string;
+		filterEndDate: string;
+		activitySearchQuery: string;
+		filterMyActivitiesOnly: boolean;
+		requestHistoryPage: number;
+		requestHistorySearch: string;
+		requestHistoryFilterStatus: string;
+		requestHistoryFilterStartDate: string;
+		requestHistoryFilterEndDate: string;
+	}>();
 	
-	let activeTab = $state<Tab>('activity-logs');
+	let activeTab = $state<Tab>(saved.activeTab ?? 'activity-logs');
 	
 	// Get current user email reactively from store
 	let currentUserEmail = $state('');
@@ -27,17 +44,31 @@
 		}
 	});
 	
-	let initialLoadComplete = $state(false);
-	let activityLogsLoading = $state(true);
+	// Cached activity logs for an instant render — same params as the first load
+	// (no filters, page 1 of 10, or the remembered page and filters on an in-app
+	// return; same key order as getActivityLogs). Read here rather than in
+	// onMount: the peek also returns the server-rendered seed, so the first HTML
+	// already shows the logs.
+	const cachedActivityLogs = inventoryActivityLogsAPI.peekCachedLogs({
+		action: saved.filterAction || undefined,
+		entityType: (saved.filterEntityType as any) || undefined,
+		startDate: saved.filterStartDate || undefined,
+		endDate: saved.filterEndDate || undefined,
+		page: saved.activityPage ?? 1,
+		limit: 10
+	});
+
+	let initialLoadComplete = $state(cachedActivityLogs !== null);
+	let activityLogsLoading = $state(cachedActivityLogs === null);
 	let requestHistoryLoading = $state(true);
 	let inFlightLoadId = 0;
 
 	// Activity Logs state
-	let activityLogs = $state<InventoryActivityLogEntry[]>([]);
-	let activityTotal = $state(0);
-	let activityPage = $state(1);
+	let activityLogs = $state<InventoryActivityLogEntry[]>(cachedActivityLogs?.activityLogs ?? []);
+	let activityTotal = $state(cachedActivityLogs?.total ?? 0);
+	let activityPage = $state(saved.activityPage ?? 1);
 	let activityLimit = $state(10); // Items per page
-	let activityLogsLoaded = $state(false);
+	let activityLogsLoaded = $state(cachedActivityLogs !== null);
 	let activityLogsRefreshing = $state(false);
 
 	const activeTabLoading = $derived(
@@ -45,28 +76,44 @@
 	);
 	
 	// Filters for activity logs
-	let filterAction = $state('');
-	let filterEntityType = $state('');
-	let filterStartDate = $state('');
-	let filterEndDate = $state('');
-	let activitySearchQuery = $state('');
+	let filterAction = $state(saved.filterAction ?? '');
+	let filterEntityType = $state(saved.filterEntityType ?? '');
+	let filterStartDate = $state(saved.filterStartDate ?? '');
+	let filterEndDate = $state(saved.filterEndDate ?? '');
+	let activitySearchQuery = $state(saved.activitySearchQuery ?? '');
 	let showActivityFilters = $state(false);
-	let filterMyActivitiesOnly = $state(false);
+	let filterMyActivitiesOnly = $state(saved.filterMyActivitiesOnly ?? false);
 
 	// Request History state
 	let requestHistory = $state<any[]>([]);
 	let requestHistoryTotal = $state(0);
-	let requestHistoryPage = $state(1);
+	let requestHistoryPage = $state(saved.requestHistoryPage ?? 1);
 	let requestHistoryLimit = $state(10); // Items per page
-	let requestHistorySearch = $state('');
+	let requestHistorySearch = $state(saved.requestHistorySearch ?? '');
 	let requestHistoryLoaded = $state(false);
-	let requestHistoryFilterStatus = $state('');
-	let requestHistoryFilterStartDate = $state('');
-	let requestHistoryFilterEndDate = $state('');
+	let requestHistoryFilterStatus = $state(saved.requestHistoryFilterStatus ?? '');
+	let requestHistoryFilterStartDate = $state(saved.requestHistoryFilterStartDate ?? '');
+	let requestHistoryFilterEndDate = $state(saved.requestHistoryFilterEndDate ?? '');
 	let showRequestHistoryFilters = $state(false);
 	let showRequestDetailModal = $state(false);
 	let selectedHistoryRequest = $state<any>(null);
 	let itemPictureCache = $state<Map<string, string>>(new Map());
+
+	rememberView(() => ({
+		activeTab,
+		activityPage,
+		filterAction,
+		filterEntityType,
+		filterStartDate,
+		filterEndDate,
+		activitySearchQuery,
+		filterMyActivitiesOnly,
+		requestHistoryPage,
+		requestHistorySearch,
+		requestHistoryFilterStatus,
+		requestHistoryFilterStartDate,
+		requestHistoryFilterEndDate
+	}));
 
 	// Load data on mount with caching
 	onMount(() => {
@@ -89,22 +136,8 @@
 			console.log('[PROFILE] Already loaded:', currentUserEmail);
 		}
 		
-		// Check for cached activity logs first for instant render
-		const cachedActivityLogs = inventoryActivityLogsAPI.peekCachedLogs({
-			action: filterAction || undefined,
-			entityType: filterEntityType as any || undefined,
-			startDate: filterStartDate || undefined,
-			endDate: filterEndDate || undefined,
-			page: activityPage,
-			limit: activityLimit
-		});
-
+		// Cached activity logs (read during init above) are already on screen.
 		if (cachedActivityLogs) {
-			activityLogs = cachedActivityLogs.activityLogs;
-			activityTotal = cachedActivityLogs.total;
-			activityLogsLoaded = true;
-			activityLogsLoading = false;
-			initialLoadComplete = true;
 			console.log('[ACTIVITY-LOGS-CACHE] Using cached activity logs:', cachedActivityLogs.activityLogs.length, 'items');
 			
 			// Background progressive loading
@@ -290,7 +323,7 @@
 		if (missingIds.size === 0) return;
 
 		try {
-			const response = await catalogAPI.getCatalog({ availability: 'all', limit: 300 });
+			const response = await catalogAPI.getFullCatalog({ availability: 'all' });
 			const next = new Map(itemPictureCache);
 			for (const catalogItem of response.items) {
 				if (missingIds.has(catalogItem.id) && catalogItem.picture) {

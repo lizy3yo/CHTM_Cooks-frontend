@@ -1,7 +1,12 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
+	import { formatDateTime as sharedFormatDateTime } from '$lib/utils/dates';
+	import { statusLabel, statusBadge } from '$lib/utils/statusDisplay';
+	import { onMount, onDestroy, untrack } from 'svelte';
 	import RequestTimeline from '$lib/components/ui/RequestTimeline.svelte';
 	import { browser } from '$app/environment';
+	import { page } from '$app/state';
 	import { 
 		Search, 
 		Download, 
@@ -45,23 +50,59 @@
 	import { replacementObligationsAPI, type ReplacementObligation } from '$lib/api/replacementObligations';
 	import { toastStore } from '$lib/stores/toast';
 	import { confirmStore } from '$lib/stores/confirm';
+	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import QRCode from 'qrcode';
 	import RequestsSkeletonLoader from '$lib/components/ui/RequestsSkeletonLoader.svelte';
 	import ItemInspectionModal from '$lib/components/custodian/ItemInspectionModal.svelte';
 	import ReplacementObligationModal from '$lib/components/custodian/ReplacementObligationModal.svelte';
 
-	let activeTab = $state<'all' | 'pending' | 'active' | 'overdue' | 'history' | 'obligations'>('all');
-	let searchQuery = $state('');
-	let selectedStatus = $state('all');
+	type Tab = 'all' | 'pending' | 'active' | 'overdue' | 'history' | 'obligations';
+
+	// Where the user was on this page last time (filter, search, layout, page
+	// number); empty on a fresh load, so the server render keeps the defaults.
+	// A ?filter= link still wins (applied on mount).
+	const saved = recallView<{
+		activeTab: Tab;
+		selectedStatus: string;
+		searchQuery: string;
+		viewMode: 'list' | 'card';
+		currentPage: number;
+	}>();
+
+	// Dashboard links (shared with admin/custodian) name tabs their way: map them.
+	const linkedTab = ((): Tab | null => {
+		const t = page.url.searchParams.get('tab');
+		if (page.url.searchParams.get('filter') === 'overdue') return 'overdue';
+		const map: Record<string, Tab> = { review: 'pending', unresolved: 'obligations', active: 'active', pending: 'pending', overdue: 'overdue', history: 'history', obligations: 'obligations', all: 'all' };
+		return t ? (map[t] ?? null) : null;
+	})();
+	let activeTab = $state<Tab>(linkedTab ?? saved.activeTab ?? 'all');
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let selectedStatus = $state(saved.selectedStatus ?? 'all');
 	let sseConnected = $state(false);
 
-	let viewMode = $state<'list' | 'card'>('list');
+	let viewMode = $state<'list' | 'card'>(saved.viewMode ?? 'list');
 	let itemPictureCache = $state<Map<string, string>>(new Map());
 	let classCodeCache = $state<Map<string, ClassCodeResponse>>(new Map());
 	let actionInFlightById = $state<Record<string, boolean>>({});
 
 	let requests = $state<any[]>([]);
-	let pagination = $state({ page: 1, limit: 10, total: 0, totalPages: 1 });
+	let pagination = $state({ page: saved.currentPage ?? 1, limit: 10, total: 0, totalPages: 1 });
+
+	// A remembered page past the end (the list shrank meanwhile): load the last one.
+	$effect(() => {
+		if (loading || pagination.totalPages < 1 || pagination.page <= pagination.totalPages) return;
+		pagination.page = pagination.totalPages;
+		untrack(() => void loadRequests(false, false));
+	});
+
+	rememberView(() => ({
+		activeTab,
+		selectedStatus,
+		searchQuery,
+		viewMode,
+		currentPage: pagination.page
+	}));
 	let loading = $state(true);
 	let cardsLoading = $state(true);
 	let allLoading = $state(true);
@@ -191,7 +232,7 @@
 			case 'active_borrowings': return { label: 'Currently Borrowed Only', bg: 'bg-purple-50', text: 'text-purple-700', ring: 'ring-purple-600/10', btn: 'text-purple-500', btnHoverBg: 'hover:bg-purple-100', btnHoverText: 'hover:text-purple-700' };
 			case 'ready_for_pickup': return { label: 'Ready for Pickup', bg: 'bg-purple-50', text: 'text-purple-700', ring: 'ring-purple-600/10', btn: 'text-purple-500', btnHoverBg: 'hover:bg-purple-100', btnHoverText: 'hover:text-purple-700' };
 			case 'currently_borrowed': return { label: 'Currently Borrowed', bg: 'bg-purple-50', text: 'text-purple-700', ring: 'ring-purple-600/10', btn: 'text-purple-500', btnHoverBg: 'hover:bg-purple-100', btnHoverText: 'hover:text-purple-700' };
-			case 'pending_return': return { label: 'Confirm Pickup', bg: 'bg-purple-50', text: 'text-purple-700', ring: 'ring-purple-600/10', btn: 'text-purple-500', btnHoverBg: 'hover:bg-purple-100', btnHoverText: 'hover:text-purple-700' };
+			case 'pending_return': return { label: 'Return Pending Check', bg: 'bg-purple-50', text: 'text-purple-700', ring: 'ring-purple-600/10', btn: 'text-purple-500', btnHoverBg: 'hover:bg-purple-100', btnHoverText: 'hover:text-purple-700' };
 			case 'missing': return { label: 'Missing Items', bg: 'bg-red-50', text: 'text-red-700', ring: 'ring-red-600/10', btn: 'text-red-500', btnHoverBg: 'hover:bg-red-100', btnHoverText: 'hover:text-red-700' };
 			case 'overdue': return { label: 'Overdue Only', bg: 'bg-red-50', text: 'text-red-700', ring: 'ring-red-600/10', btn: 'text-red-500', btnHoverBg: 'hover:bg-red-100', btnHoverText: 'hover:text-red-700' };
 			case 'history': return { label: 'History (All)', bg: 'bg-emerald-50', text: 'text-emerald-700', ring: 'ring-emerald-600/10', btn: 'text-emerald-500', btnHoverBg: 'hover:bg-emerald-100', btnHoverText: 'hover:text-emerald-700' };
@@ -234,10 +275,7 @@
 	}
 
 	function formatDateTime(value?: string): string | undefined {
-		if (!value) return undefined;
-		const date = new Date(value);
-		if (Number.isNaN(date.getTime())) return undefined;
-		return date.toLocaleString();
+		return value && !Number.isNaN(new Date(value).getTime()) ? sharedFormatDateTime(value) : undefined;
 	}
 
 	function isOverdue(request: any): boolean {
@@ -255,28 +293,7 @@
 		custodianStatus?: string,
 		rejectionReason?: string
 	) {
-		if (isCancelledRequest(rawStatus as BorrowRequestStatus, rejectionReason)) {
-			return { text: 'Cancelled', color: 'bg-gray-100 text-gray-700' };
-		}
-		if (status === 'pending_instructor' || status === 'pending_approval') {
-			return { text: 'Under Review', color: 'bg-yellow-100 text-yellow-800' };
-		}
-		if (status === 'approved_instructor' || rawStatus === 'ready_for_pickup') {
-			return { text: custodianStatus === 'Ready for Pickup' ? 'Ready for Pickup' : 'With Custodian', color: 'bg-blue-100 text-blue-800' };
-		}
-		if (status === 'borrowed' || status === 'pending_return') {
-			return { text: 'Currently Borrowed', color: 'bg-purple-100 text-purple-800' };
-		}
-		if (status === 'returned' || status === 'resolved') {
-			return { text: 'Completed', color: 'bg-emerald-100 text-emerald-800' };
-		}
-		if (status === 'missing') {
-			return { text: 'Unresolved', color: 'bg-red-100 text-red-800' };
-		}
-		if (status === 'rejected') {
-			return { text: 'Declined', color: 'bg-gray-100 text-gray-700' };
-		}
-		return { text: status, color: 'bg-gray-100 text-gray-700' };
+		return (() => { const key = isCancelledRequest(rawStatus as BorrowRequestStatus, rejectionReason) ? 'cancelled' : (rawStatus || (status === 'pending_approval' ? 'pending_instructor' : status)); return { text: statusLabel(key), color: statusBadge(key) }; })();
 	}
 
 	function getCardBorderColor(status: string, rawStatus: string, rejectionReason?: string) {
@@ -351,7 +368,7 @@
 		if (missingIds.size === 0) return;
 
 		try {
-			const response = await catalogAPI.getCatalog({ availability: 'all', limit: 300 });
+			const response = await catalogAPI.getFullCatalog({ availability: 'all' });
 			const next = new Map(itemPictureCache);
 			for (const catalogItem of response.items) {
 				if (missingIds.has(catalogItem.id) && catalogItem.picture) {
@@ -437,6 +454,30 @@
 			void loadStats(forceRefresh);
 			void loadObligations(forceRefresh);
 		}, 250);
+	}
+
+	/** The stat card counts, computed exactly as loadStats() does. */
+	function statsFrom(all: BorrowRequestRecord[]) {
+		const now = new Date();
+		return {
+			totalRequests: all.length,
+			pending: all.filter(r => r.status === 'pending_instructor').length,
+			active: all.filter(r => ['approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return', 'missing'].includes(r.status)).length,
+			overdue: all.filter(r => r.status === 'borrowed' && new Date(r.returnDate) < now).length,
+			completed: all.filter(r => ['returned', 'resolved'].includes(r.status)).length
+		};
+	}
+
+	// First render: paint the default view from the cache or the server-rendered
+	// seed (the peeks return it on the server and while hydrating), so the first
+	// HTML already has the list, stat cards and obligations. A ?filter= link
+	// picks its tab in onMount, so that view keeps its skeleton until then.
+	if (!page.url.searchParams.has('filter')) {
+		hydrateFromCache();
+		const cachedAll = borrowRequestsAPI.peekCachedList({ limit: 1000 });
+		if (cachedAll) stats = statsFrom(cachedAll.requests);
+		const cachedObligations = replacementObligationsAPI.peekCachedObligations({ limit: 200 });
+		if (cachedObligations) obligations = cachedObligations.obligations;
 	}
 
 	onMount(() => {
@@ -677,35 +718,11 @@
 	}
 
 	function getStatusBadgeColor(status: string): string {
-		const colors: Record<string, string> = {
-			pending_instructor: 'bg-yellow-100 text-yellow-800 border border-yellow-200',
-			approved_instructor: 'bg-blue-100 text-blue-800 border border-blue-200',
-			ready_for_pickup: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
-			borrowed: 'bg-purple-100 text-purple-800 border border-purple-200',
-			pending_return: 'bg-orange-100 text-orange-800 border border-orange-200',
-			missing: 'bg-rose-100 text-rose-800 border border-rose-200',
-			returned: 'bg-teal-100 text-teal-800 border border-teal-200',
-			resolved: 'bg-teal-100 text-teal-800 border border-teal-200',
-			rejected: 'bg-red-100 text-red-800 border border-red-200',
-			cancelled: 'bg-gray-100 text-gray-800 border border-gray-200'
-		};
-		return colors[status] || 'bg-gray-100 text-gray-800 border border-gray-200';
+		return statusBadge(status);
 	}
 
 	function getStatusLabel(status: string): string {
-		const labels: Record<string, string> = {
-			pending_instructor: 'Under Review',
-			approved_instructor: 'Approved',
-			ready_for_pickup: 'Ready for Pickup',
-			borrowed: 'Currently Borrowed',
-			pending_return: 'Confirm Pickup',
-			missing: 'Item Missing',
-			returned: 'Returned',
-			resolved: 'Resolved',
-			rejected: 'Declined',
-			cancelled: 'Cancelled'
-		};
-		return labels[status] || status;
+		return statusLabel(status);
 	}
 
 
@@ -916,14 +933,14 @@
 </script>
 
 <svelte:head>
-	<title>Request Management | CHTM Cooks Superadmin</title>
+	<title>Requests - Superadmin Portal</title>
 </svelte:head>
 
 <div class="space-y-6">
 	<!-- Header -->
 	<div class="flex items-start justify-between gap-3">
 		<div class="min-w-0">
-			<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">Request Management</h1>
+			<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">Requests</h1>
 			<p class="mt-0.5 text-sm text-gray-500">System-wide oversight of all equipment borrow requests</p>
 		</div>
 
@@ -933,110 +950,46 @@
 		<RequestsSkeletonLoader viewMode="list" />
 	{:else}
 		<!-- Stats -->
-		{#if cardsLoading}
-			<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 animate-pulse">
-				{#each Array(5) as _, i}
-					<div class="rounded-lg bg-white p-3 shadow sm:p-5 h-[80px] sm:h-[116px] {i === 4 ? 'col-span-2 sm:col-span-1' : ''}">
-						<div class="flex items-center justify-between gap-2 h-full">
-							<div class="space-y-2 flex-1">
-								<div class="h-4 bg-gray-200 rounded w-2/3"></div>
-								<div class="h-6 bg-gray-200 rounded w-1/3"></div>
-							</div>
-							<div class="h-9 w-9 sm:h-12 sm:w-12 bg-gray-200 rounded-full"></div>
-						</div>
-					</div>
-				{/each}
-			</div>
-		{:else}
-			<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-				<button 
-					type="button"
+			<StatBar class="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+				<StatCard
+					loading={cardsLoading}
+					label="Total Requests"
+					value={stats.totalRequests.toLocaleString()}
+					active={workflowFilter === 'all'}
 					onclick={() => setWorkflowFilter('all')}
-					class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-gray-500/20 cursor-pointer sm:p-5
-					{workflowFilter === 'all' ? 'border border-gray-300 bg-gray-50/50 ring-1 ring-gray-200 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-gray-200 hover:bg-gray-50/50'}"
-				>
-					<div class="flex items-center justify-between gap-2">
-						<div class="min-w-0">
-							<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Total Requests</p>
-							<p class="mt-1 text-2xl font-semibold text-gray-900 sm:mt-2 sm:text-3xl">{stats.totalRequests.toLocaleString()}</p>
-						</div>
-						<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gray-100 sm:h-12 sm:w-12">
-							<ClipboardList size={18} class="text-gray-500 sm:hidden" aria-hidden="true" />
-							<ClipboardList size={24} class="hidden text-gray-500 sm:block" aria-hidden="true" />
-						</div>
-					</div>
-				</button>
-				<button 
-					type="button"
+				/>
+				<StatCard
+					loading={cardsLoading}
+					label="Under Review"
+					value={stats.pending}
+					tone="attention"
+					active={workflowFilter === 'pending_approval'}
 					onclick={() => setWorkflowFilter('pending_approval')}
-					class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-yellow-500/20 cursor-pointer sm:p-5
-					{workflowFilter === 'pending_approval' ? 'border border-yellow-200 bg-yellow-50/30 ring-1 ring-yellow-200/50 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-yellow-200/50 hover:bg-gray-50/50'}"
-				>
-					<div class="flex items-center justify-between gap-2">
-						<div class="min-w-0">
-							<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Under Review</p>
-							<p class="mt-1 text-2xl font-semibold text-yellow-600 sm:mt-2 sm:text-3xl">{stats.pending}</p>
-						</div>
-						<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-yellow-100 sm:h-12 sm:w-12">
-							<Clock size={18} class="text-yellow-600 sm:hidden" aria-hidden="true" />
-							<Clock size={24} class="hidden text-yellow-600 sm:block" aria-hidden="true" />
-						</div>
-					</div>
-				</button>
-				<button 
-					type="button"
+				/>
+				<StatCard
+					loading={cardsLoading}
+					label="Currently Borrowed"
+					value={stats.active}
+					active={workflowFilter === 'active_borrowings'}
 					onclick={() => setWorkflowFilter('active_borrowings')}
-					class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-purple-500/20 cursor-pointer sm:p-5
-					{workflowFilter === 'active_borrowings' ? 'border border-purple-200 bg-purple-50/30 ring-1 ring-purple-200/50 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-purple-200/50 hover:bg-gray-50/50'}"
-				>
-					<div class="flex items-center justify-between gap-2">
-						<div class="min-w-0">
-							<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Currently Borrowed</p>
-							<p class="mt-1 text-2xl font-semibold text-purple-600 sm:mt-2 sm:text-3xl">{stats.active}</p>
-						</div>
-						<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-purple-100 sm:h-12 sm:w-12">
-							<PackageOpen size={18} class="text-purple-600 sm:hidden" aria-hidden="true" />
-							<PackageOpen size={24} class="hidden text-purple-600 sm:block" aria-hidden="true" />
-						</div>
-					</div>
-				</button>
-				<button 
-					type="button"
+				/>
+				<StatCard
+					loading={cardsLoading}
+					label="Overdue Returns"
+					value={stats.overdue}
+					tone="critical"
+					active={workflowFilter === 'overdue'}
 					onclick={() => setWorkflowFilter('overdue')}
-					class="w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer sm:p-5
-					{workflowFilter === 'overdue' ? 'border border-red-200 bg-red-50/30 ring-1 ring-red-200/50 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-red-200/50 hover:bg-gray-50/50'}"
-				>
-					<div class="flex items-center justify-between gap-2">
-						<div class="min-w-0">
-							<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Overdue Returns</p>
-							<p class="mt-1 text-2xl font-semibold text-red-600 sm:mt-2 sm:text-3xl">{stats.overdue}</p>
-						</div>
-						<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-100 sm:h-12 sm:w-12">
-							<AlertTriangle size={18} class="text-red-600 sm:hidden" aria-hidden="true" />
-							<AlertTriangle size={24} class="hidden text-red-600 sm:block" aria-hidden="true" />
-						</div>
-					</div>
-				</button>
-				<button 
-					type="button"
+				/>
+				<StatCard
+					loading={cardsLoading}
+					label="Returned Requests"
+					value={stats.completed.toLocaleString()}
+					active={workflowFilter === 'history'}
 					onclick={() => setWorkflowFilter('history')}
-					class="col-span-2 w-full text-left rounded-lg p-3 shadow transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 cursor-pointer sm:col-span-1 sm:p-5
-					{workflowFilter === 'history' ? 'border border-emerald-200 bg-emerald-50/30 ring-1 ring-emerald-200/50 shadow-md' : 'bg-white border border-transparent hover:shadow-md hover:border-emerald-200/50 hover:bg-gray-50/50'}"
-				>
-					<div class="flex items-center justify-between gap-2">
-						<div class="min-w-0">
-							<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Completed Requests</p>
-							<p class="mt-1 text-2xl font-semibold text-emerald-600 sm:mt-2 sm:text-3xl">{stats.completed.toLocaleString()}</p>
-						</div>
-						<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 sm:h-12 sm:w-12">
-							<CheckCircle size={18} class="text-emerald-600 sm:hidden" aria-hidden="true" />
-							<CheckCircle size={24} class="hidden text-emerald-600 sm:block" aria-hidden="true" />
-						</div>
-					</div>
-				</button>
-			</div>
-		{/if}
-
+				/>
+			</StatBar>
+		
 	<!-- Filters Bar -->
 	<div class="flex flex-col gap-4 rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
 		<div class="flex flex-1 items-center gap-2">
@@ -1063,7 +1016,7 @@
 					<option value="active_borrowings">All Currently Borrowed</option>
 					<option value="ready_for_pickup">Ready for Pickup</option>
 					<option value="currently_borrowed">Currently Borrowed</option>
-					<option value="pending_return">Confirm Pickup</option>
+					<option value="pending_return">Return Pending Check</option>
 					<option value="missing">Missing Items</option>
 				</optgroup>
 				<option value="overdue">Overdue Only</option>
@@ -1532,7 +1485,7 @@
 				<div class="max-h-[70vh] space-y-6 overflow-y-auto px-6 py-5">
 					<!-- Status -->
 					<div class="flex flex-wrap items-center gap-2">
-						<span class="inline-flex items-center rounded-full border px-3 py-1 text-sm font-semibold {getStatusBadgeColor(selectedRequest.status)}">
+						<span class="inline-flex items-center rounded-full px-3 ring-1 py-1 text-sm font-semibold {getStatusBadgeColor(selectedRequest.status)}">
 							{getStatusLabel(selectedRequest.status)}
 						</span>
 						{#if isOverdue(selectedRequest)}

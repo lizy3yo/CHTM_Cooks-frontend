@@ -1,4 +1,6 @@
 <script lang="ts">
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { replaceState, afterNavigate } from '$app/navigation';
@@ -12,6 +14,7 @@
 	import { DeltaSync } from '$lib/api/deltaSync';
 	import { confirmStore } from '$lib/stores/confirm';
 	import { toastStore } from '$lib/stores/toast';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import Skeleton from '$lib/components/ui/Skeleton.svelte';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
@@ -58,19 +61,31 @@
 	const PAGE_SIZE_CARD = 6;
 	const PAGE_SIZE_LIST = 10;
 
-	let statusFilter = $state<StatusFilterType>('all');
+	// Where the user was on this page last time (filter, search, sort, dates,
+	// layout, page number); empty on a fresh load. ?tab= / ?new=1 still win
+	// (applied on mount).
+	const saved = recallView<{
+		statusFilter: StatusFilterType;
+		searchQuery: string;
+		sortBy: string;
+		dateFilter: { from: string; to: string };
+		requestViewMode: RequestViewMode;
+		currentPage: number;
+	}>();
+
+	let statusFilter = $state<StatusFilterType>(saved.statusFilter ?? 'all');
 	let highlightedRequestId = $state<string | null>(null);
-	let searchQuery = $state('');
-	let sortBy = $state('newest');
-	let requestViewMode = $state<RequestViewMode>('list');
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let sortBy = $state(saved.sortBy ?? 'newest');
+	let requestViewMode = $state<RequestViewMode>(saved.requestViewMode ?? 'list');
 	let showDetailModal = $state(false);
 	let selectedRequest = $state<any>(null);
 	let qrDataUrl = $state<string | null>(null);
 	let showQrModal = $state(false);
-	let dateFilter = $state({ from: '', to: '' });
+	let dateFilter = $state(saved.dateFilter ?? { from: '', to: '' });
 	let requests = $state<any[]>([]);
 	let loading = $state(true);
-	const hasCachedData = browser && !!borrowRequestsAPI.peekCachedList({});
+	const hasCachedData = !!borrowRequestsAPI.peekCachedList({});
 	let cardsLoading = $state(!hasCachedData);
 	let tableLoading = $state(!hasCachedData);
 	let inFlightLoadId = 0;
@@ -124,7 +139,7 @@
 	let appealRequestTarget = $state<any>(null);
 	let appealReason = $state('');
 	let loadingAppeal = $state<string | null>(null);
-	let currentPage = $state(1);
+	let currentPage = $state(saved.currentPage ?? 1);
 	// itemId → picture URL, back-filled from catalog for legacy requests
 	let itemPictureCache = $state<Map<string, string>>(new Map());
 
@@ -282,7 +297,7 @@
 		loading = false;
 		cardsLoading = false;
 		tableLoading = false;
-		void backfillItemPictures();
+		if (browser) void backfillItemPictures();
 		return true;
 	}
 
@@ -298,7 +313,7 @@
 		}
 		if (missingIds.size === 0) return;
 		try {
-			const response = await catalogAPI.getCatalog({ availability: 'all', limit: 300 });
+			const response = await catalogAPI.getFullCatalog({ availability: 'all' });
 			const next = new Map(itemPictureCache);
 			for (const catalogItem of response.items) {
 				if (missingIds.has(catalogItem.id) && catalogItem.picture) {
@@ -472,6 +487,10 @@
 		}, 80);
 	}
 
+	// First screen, on the server and while hydrating: the cached list or the
+	// one the server rendered this page with, so the HTML already shows it.
+	hydrateRequestsFromClientCache();
+
 	onMount(() => {
 		const params = new URLSearchParams(window.location.search);
 		const tab = params.get('tab');
@@ -479,6 +498,8 @@
 				tab
 			)) {
 			statusFilter = tab as StatusFilterType;
+			// A linked view starts at page 1 (onViewChange has not started watching yet).
+			currentPage = 1;
 		}
 
 		// If navigated here after a new submission, bypass all caches immediately.
@@ -486,6 +507,12 @@
 
 		if (isPostSubmit) {
 			borrowRequestsAPI.invalidateCache();
+			// Just submitted: show the new request at the top, not a remembered view.
+			if (!tab) statusFilter = 'all';
+			searchQuery = '';
+			dateFilter = { from: '', to: '' };
+			sortBy = 'newest';
+			currentPage = 1;
 		}
 
 		// Clean the URL without triggering a navigation
@@ -629,9 +656,9 @@
 			pending: 'Under Review',
 			approved: 'Approved',
 			ready: 'Ready for Pickup',
-			'picked-up': 'Currently Borrowed',
+			'picked-up': 'Borrowed',
 			'pending-return': 'Return Initiated',
-			missing: 'Item Missing',
+			missing: 'Missing',
 			unresolved: 'Unresolved Case',
 			returned: 'Returned',
 			resolved: 'Resolved',
@@ -709,15 +736,21 @@
 		return filteredRequests.slice(start, end);
 	});
 
-	// Reset to page 1 when filters or view mode changes
-	$effect(() => {
-		statusFilter;
-		searchQuery;
-		sortBy;
-		dateFilter;
-		requestViewMode;
-		currentPage = 1;
-	});
+	// Reset to page 1 when filters or view mode changes (not on open: that would
+	// undo a remembered page number)
+	onViewChange(
+		() => [statusFilter, searchQuery, sortBy, dateFilter, requestViewMode],
+		() => (currentPage = 1)
+	);
+
+	rememberView(() => ({
+		statusFilter,
+		searchQuery,
+		sortBy,
+		dateFilter,
+		requestViewMode,
+		currentPage
+	}));
 
 	const tabCounts = $derived({
 		'my-request': requests.filter((r) => r.status === 'pending').length,
@@ -874,7 +907,7 @@
 			if (hasMissing && hasDamaged) {
 				return 'Unresolved Incidents';
 			} else if (hasMissing) {
-				return 'Item Missing';
+				return 'Missing';
 			} else if (hasDamaged) {
 				return 'Item Damaged';
 			}
@@ -947,113 +980,54 @@
 	</div>
 
 	<!-- Statistics Cards -->
-	{#if cardsLoading}
-		<div class="grid grid-cols-2 gap-3 lg:grid-cols-4 animate-pulse">
-			{#each Array(4) as _}
-				<div class="rounded-lg bg-white p-3 shadow sm:p-5 h-[80px] sm:h-[116px]">
-					<div class="flex items-center justify-between gap-2 h-full">
-						<div class="space-y-2 flex-1">
-							<div class="h-4 bg-gray-200 rounded w-2/3"></div>
-							<div class="h-6 bg-gray-200 rounded w-1/3"></div>
-						</div>
-						<div class="h-9 w-9 sm:h-12 sm:w-12 bg-gray-200 rounded-full"></div>
-					</div>
-				</div>
-			{/each}
-		</div>
-	{:else}
 		<!-- The Overdue card only appears when something is actually overdue, so
 		     the grid stays at four in the normal case. -->
-		<div class="grid grid-cols-2 gap-3 {stats.overdueCount > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}">
-			<button
+		<StatBar class="grid-cols-2 sm:grid-cols-3 {stats.overdueCount > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}">
+			<StatCard
+				loading={cardsLoading}
+				label="Total Requests"
+				value={stats.totalRequests}
+				active={statusFilter === 'all'}
 				onclick={() => (statusFilter = 'all')}
-				class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-blue-500/20 sm:p-5 {statusFilter === 'all' ? 'border-blue-400 bg-blue-50 ring-2 ring-blue-500/30' : ''}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Total Requests</p>
-						<p class="mt-1 text-2xl font-semibold text-gray-900 sm:mt-2 sm:text-3xl">
-							{stats.totalRequests}
-						</p>
-					</div>
-					<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-600 sm:h-12 sm:w-12">
-						<ClipboardList class="h-5 w-5 sm:h-6 sm:w-6" />
-					</div>
-				</div>
-			</button>
+			/>
 
-			<button
+			<StatCard
+				loading={cardsLoading}
+				label="Under Review"
+				value={stats.pendingCount}
+				tone="attention"
+				active={statusFilter === 'pending'}
 				onclick={() => (statusFilter = 'pending')}
-				class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-amber-500/20 sm:p-5 {statusFilter === 'pending' ? 'border-amber-400 bg-amber-50 ring-2 ring-amber-500/30' : ''}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Under Review</p>
-						<p class="mt-1 text-2xl font-semibold text-amber-600 sm:mt-2 sm:text-3xl">
-							{stats.pendingCount}
-						</p>
-					</div>
-					<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-600 sm:h-12 sm:w-12">
-						<Clock class="h-5 w-5 sm:h-6 sm:w-6" />
-					</div>
-				</div>
-			</button>
+			/>
 
-			<button
+			<StatCard
+				loading={cardsLoading}
+				label="Currently Borrowed"
+				value={stats.activeCount}
+				active={statusFilter === 'active'}
 				onclick={() => (statusFilter = 'active')}
-				class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-violet-500/20 sm:p-5 {statusFilter === 'active' ? 'border-violet-400 bg-violet-50 ring-2 ring-violet-500/30' : ''}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Currently Borrowed</p>
-						<p class="mt-1 text-2xl font-semibold text-violet-600 sm:mt-2 sm:text-3xl">
-							{stats.activeCount}
-						</p>
-					</div>
-					<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-violet-100 text-violet-600 sm:h-12 sm:w-12">
-						<Activity class="h-5 w-5 sm:h-6 sm:w-6" />
-					</div>
-				</div>
-			</button>
+			/>
 
-			<button
+			<StatCard
+				loading={cardsLoading}
+				label="Ready for Pickup"
+				value={stats.readyForPickup}
+				active={statusFilter === 'ready'}
 				onclick={() => (statusFilter = 'ready')}
-				class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:p-5 {statusFilter === 'ready' ? 'border-emerald-400 bg-emerald-50 ring-2 ring-emerald-500/30' : ''}"
-			>
-				<div class="flex items-center justify-between gap-2">
-					<div class="min-w-0">
-						<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Ready for Pickup</p>
-						<p class="mt-1 text-2xl font-semibold text-emerald-600 sm:mt-2 sm:text-3xl">
-							{stats.readyForPickup}
-						</p>
-					</div>
-					<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 sm:h-12 sm:w-12">
-						<PackageOpen class="h-5 w-5 sm:h-6 sm:w-6" />
-					</div>
-				</div>
-			</button>
+			/>
 
 			{#if stats.overdueCount > 0}
-				<button
+				<StatCard
+					loading={cardsLoading}
+					label="Past Return Date"
+					value={stats.overdueCount}
+					tone="critical"
+					active={statusFilter === 'overdue'}
 					onclick={() => (statusFilter = 'overdue')}
-					class="w-full rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-red-500/20 sm:p-5 {statusFilter === 'overdue' ? 'border-red-400 bg-red-50 ring-2 ring-red-500/30' : ''}"
-				>
-					<div class="flex items-center justify-between gap-2">
-						<div class="min-w-0">
-							<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Past Return Date</p>
-							<p class="mt-1 text-2xl font-semibold text-red-600 sm:mt-2 sm:text-3xl">
-								{stats.overdueCount}
-							</p>
-						</div>
-						<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600 sm:h-12 sm:w-12">
-							<CircleAlert class="h-5 w-5 sm:h-6 sm:w-6" />
-						</div>
-					</div>
-				</button>
+				/>
 			{/if}
-		</div>
-	{/if}
-
+		</StatBar>
+	
 	<div class="rounded-lg bg-white shadow">
 		{#if tableLoading}
 			<div class="p-6 space-y-6">
@@ -1097,7 +1071,7 @@
 						<option value="pending">Under Review</option>
 						<option value="approved">Approved</option>
 						<option value="ready">Ready for Pickup</option>
-						<option value="active">Currently Borrowed</option>
+						<option value="active">Borrowed</option>
 						<option value="unresolved">Unresolved Incidents</option>
 						<option value="history">History & Resolved</option>
 					</select>

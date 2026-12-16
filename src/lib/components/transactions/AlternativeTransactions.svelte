@@ -1,5 +1,8 @@
 <script lang="ts">
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
 	import { onMount } from 'svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import { browser } from '$app/environment';
 	import Skeleton from '$lib/components/ui/Skeleton.svelte';
 	import { usersAPI, type UserResponse } from '$lib/api/users';
@@ -89,7 +92,19 @@
 	}
 
 	// ─── STATE ───────────────────────────────────────────────────────────────
-	let activeTab = $state<'walk-in' | 'confidential' | 'donations'>('walk-in');
+	const saved = recallView<{
+		activeTab: 'walk-in' | 'confidential' | 'donations';
+		walkInSearchQuery: string;
+		walkInStatusFilter: 'all' | 'borrowed' | 'returned' | 'missing';
+		walkInPersonFilter: string;
+		confidentialSearchQuery: string;
+		confidentialStatusFilter: 'all' | 'preparing' | 'dispatched' | 'resolved';
+		donationSearchQuery: string;
+		walkInPage: number;
+		confidentialPage: number;
+		donationPage: number;
+	}>();
+	let activeTab = $state<'walk-in' | 'confidential' | 'donations'>(saved.activeTab ?? 'walk-in');
 
 	// Collections loaded from APIs
 	let studentsList = $state<UserResponse[]>([]);
@@ -100,7 +115,9 @@
 	// Walk-ins: render the last known list instantly (if this session has one),
 	// then refresh in the background. Skeletons show only when nothing is known yet.
 	const WALKIN_PARAMS = { limit: 500 };
-	const cachedWalkIns = browser ? walkInTransactionsAPI.peekCachedList(WALKIN_PARAMS) : null;
+	// No `browser` guard: on a full page load the peek returns the server-rendered
+	// list (server and hydration alike), so the first HTML already has the table.
+	const cachedWalkIns = walkInTransactionsAPI.peekCachedList(WALKIN_PARAMS);
 	let walkIns = $state<WalkInTransaction[]>(cachedWalkIns?.walkIns ?? []);
 	let walkInsLoading = $state(!cachedWalkIns);
 
@@ -114,23 +131,32 @@
 		}
 	}
 	let confidentialRequests = $state<ConfidentialRequest[]>(readSavedConfidential());
-	let donations = $state<DonationResponse[]>([]);
+	// Donations: start from the remembered/server-rendered list (same params as
+	// fetchDonations) so the first render already shows the count.
+	const DONATION_PARAMS = { limit: 500 };
+	const cachedDonations = donationsAPI.peekCachedDonations(DONATION_PARAMS);
+	let donations = $state<DonationResponse[]>(cachedDonations?.donations ?? []);
 
 	// Filters
-	let walkInSearchQuery = $state('');
-	let walkInStatusFilter = $state<'all' | 'borrowed' | 'returned' | 'missing'>('all');
-	let walkInPersonFilter = $state<string>(''); // '' = all people, otherwise a studentId
-	let confidentialSearchQuery = $state('');
-	let confidentialStatusFilter = $state<'all' | 'preparing' | 'dispatched' | 'resolved'>('all');
-	let donationSearchQuery = $state('');
+	let walkInSearchQuery = $state(saved.walkInSearchQuery ?? '');
+	let walkInStatusFilter = $state<'all' | 'borrowed' | 'returned' | 'missing'>(saved.walkInStatusFilter ?? 'all');
+	let walkInPersonFilter = $state<string>(saved.walkInPersonFilter ?? ''); // '' = all people, otherwise a studentId
+	let confidentialSearchQuery = $state(saved.confidentialSearchQuery ?? '');
+	let confidentialStatusFilter = $state<'all' | 'preparing' | 'dispatched' | 'resolved'>(
+		saved.confidentialStatusFilter ?? 'all'
+	);
+	let donationSearchQuery = $state(saved.donationSearchQuery ?? '');
 
 	// Modals toggles
 	let showWalkInModal = $state(false);
 	let showReturnModal = $state(false);
 	let showConfidentialModal = $state(false);
 	let showDonationModal = $state(false);
-	// Donations load on page open, so start in the loading state (no "0" flash).
-	let donationsLoading = $state(true);
+	// Donations load on page open, so start in the loading state (no "0" flash)
+	// unless a known list is already on screen.
+	let donationsLoading = $state(!cachedDonations);
+	// The first load after a known list was shown refreshes it in the background.
+	let donationsShownFromCache = !!cachedDonations;
 	let donationsLoaded = $state(false);
 
 	// --- Item Donation Form State ---
@@ -218,9 +244,11 @@
 
 	async function fetchDonations() {
 		if (donationsLoaded) return;
-		donationsLoading = true;
+		// No skeleton when a known list is already on screen (first load only).
+		if (donationsShownFromCache) donationsShownFromCache = false;
+		else donationsLoading = true;
 		try {
-			const res = await donationsAPI.getAll({ limit: 500 });
+			const res = await donationsAPI.getAll(DONATION_PARAMS);
 			donations = res.donations || [];
 			donationsLoaded = true;
 		} catch (err) {
@@ -682,9 +710,9 @@
 
 	// ─── PAGINATION (10 per page on every tab) ───────────────────────────────
 	const PAGE_SIZE = 10;
-	let walkInPage = $state(1);
-	let confidentialPage = $state(1);
-	let donationPage = $state(1);
+	let walkInPage = $state(saved.walkInPage ?? 1);
+	let confidentialPage = $state(saved.confidentialPage ?? 1);
+	let donationPage = $state(saved.donationPage ?? 1);
 
 	const pageCount = (total: number) => Math.max(1, Math.ceil(total / PAGE_SIZE));
 	const pageSlice = <T,>(list: T[], page: number) =>
@@ -698,29 +726,32 @@
 	const pagedConfidential = $derived(pageSlice(displayConfidentialRequests, confidentialPage));
 	const pagedDonations = $derived(pageSlice(filteredDonations, donationPage));
 
-	// Back to page 1 whenever a tab's search or filters change.
+	// Back to page 1 whenever a tab's search or filters change (not on open, so
+	// a remembered page survives).
+	onViewChange(() => [walkInSearchQuery, walkInStatusFilter, walkInPersonFilter], () => (walkInPage = 1));
+	onViewChange(() => [confidentialSearchQuery, confidentialStatusFilter], () => (confidentialPage = 1));
+	onViewChange(() => [donationSearchQuery], () => (donationPage = 1));
+
+	// Keep each page in range when records are returned, resolved or refreshed;
+	// not while a list is still loading (it is empty, which would undo a restored page).
 	$effect(() => {
-		walkInSearchQuery;
-		walkInStatusFilter;
-		walkInPersonFilter;
-		walkInPage = 1;
-	});
-	$effect(() => {
-		confidentialSearchQuery;
-		confidentialStatusFilter;
-		confidentialPage = 1;
-	});
-	$effect(() => {
-		donationSearchQuery;
-		donationPage = 1;
+		if (!walkInsLoading && walkInPage > walkInPages) walkInPage = walkInPages;
+		if (confidentialPage > confidentialPages) confidentialPage = confidentialPages;
+		if (!donationsLoading && donationPage > donationPages) donationPage = donationPages;
 	});
 
-	// Keep each page in range when records are returned, resolved or refreshed.
-	$effect(() => {
-		if (walkInPage > walkInPages) walkInPage = walkInPages;
-		if (confidentialPage > confidentialPages) confidentialPage = confidentialPages;
-		if (donationPage > donationPages) donationPage = donationPages;
-	});
+	rememberView(() => ({
+		activeTab,
+		walkInSearchQuery,
+		walkInStatusFilter,
+		walkInPersonFilter,
+		confidentialSearchQuery,
+		confidentialStatusFilter,
+		donationSearchQuery,
+		walkInPage,
+		confidentialPage,
+		donationPage
+	}));
 
 	// ─── DISPLAY HELPERS ─────────────────────────────────────────────────────
 	const MAX_ITEMS_SHOWN = 3;
@@ -905,7 +936,7 @@
 			if (exists.selectedQty < item.quantity + (item.donations ?? 0)) {
 				exists.selectedQty += 1;
 			} else {
-				toastStore.warning(`Cannot exceed available stock for ${item.name}.`);
+				toastStore.warning(`Cannot exceed the pieces available for ${item.name}.`);
 			}
 		} else {
 			walkInCart.push({
@@ -1024,16 +1055,8 @@
 		if (!ok) return;
 
 		try {
-			// Apply inventory stock adjustments in real-time
-			for (const cartItem of walkInCart) {
-				await inventoryItemsAPI.update(cartItem.id, {
-					adjustmentType: 'subtract',
-					quantity: cartItem.selectedQty,
-					adjustmentReason: `Walk-in borrowing for ${name}`
-				});
-			}
-
-			// Persist the transaction to the backend (shared across all staff roles).
+			// The server records the walk-in and takes the units off the shelf
+			// in one step (and refuses units promised to approved requests).
 			const created = await walkInTransactionsAPI.create({
 				studentName: name,
 				studentId: sid,
@@ -1061,7 +1084,10 @@
 			closeWalkInModal();
 		} catch (err) {
 			console.error(err);
-			toastStore.error('Failed to update inventory or log walk-in transaction.');
+			toastStore.error(
+				err instanceof Error && err.message ? err.message : 'The walk-in could not be recorded. Please try again.',
+				'Walk-in not recorded'
+			);
 		}
 	}
 
@@ -1104,9 +1130,9 @@
 
 	/**
 	 * Submit handler for the shared return inspection checklist.
-	 * 1. Close the walk-in on the backend first (it refuses a second return, so
-	 *    stock can never be restocked twice).
-	 * 2. Put the good units (plus any over-returned units) back into stock.
+	 * The server closes the walk-in and puts the good units (plus any extra
+	 * units handed in) back on the shelf in one step, and refuses a second
+	 * return, so stock is never restocked twice.
 	 * Errors are re-thrown so the checklist can show them, like student returns.
 	 */
 	async function submitWalkInInspection(inspections: ItemInspectionResult[]): Promise<void> {
@@ -1126,38 +1152,14 @@
 			});
 			walkIns = walkIns.map((w) => (w.id === updated.id ? updated : w));
 
-			let restockFailed = false;
-			for (const insp of inspections) {
-				const item = tx.items.find((i) => i.itemId === insp.itemId);
-				if (!item || !item.itemId) continue; // item no longer in inventory
-				const damagedOrMissing = insp.status === 'good' ? 0 : (insp.replacementQuantity ?? 0);
-				const unitsBack = item.quantity - damagedOrMissing + (insp.additionalReturned ?? 0);
-				if (unitsBack <= 0) continue;
-				try {
-					await inventoryItemsAPI.update(item.itemId, {
-						adjustmentType: 'add',
-						quantity: unitsBack,
-						adjustmentReason: `Walk-in return ${tx.id}: ${tx.studentName}`
-					});
-				} catch (restockErr) {
-					console.error(`Failed to restock ${item.name}:`, restockErr);
-					restockFailed = true;
-				}
-			}
-
 			closeReturnModal();
 
 			const hasIssues = inspections.some((i) => i.status !== 'good');
-			if (restockFailed) {
-				toastStore.warning(
-					'Return recorded, but some items could not be restocked. Please adjust them in Inventory.',
-					'Check Inventory'
-				);
-			} else {
+			{
 				toastStore.success(
 					hasIssues
-						? 'Return recorded. Good units were restocked; damaged or missing units are noted on the walk-in.'
-						: 'All items returned in good condition. Stock restored.',
+						? 'Return recorded. Good units went back on the shelf; damaged or missing units are noted on the walk-in.'
+						: 'All items returned in good condition and back on the shelf.',
 					'Return Logged'
 				);
 			}
@@ -1190,7 +1192,7 @@
 			if (exists.selectedQty < item.quantity + (item.donations ?? 0)) {
 				exists.selectedQty += 1;
 			} else {
-				toastStore.warning(`Cannot exceed available stock for ${item.name}.`);
+				toastStore.warning(`Cannot exceed the pieces available for ${item.name}.`);
 			}
 		} else {
 			confidentialCart.push({
@@ -1344,9 +1346,9 @@
 		const confirmMsg = {
 			prepared: 'Confirm that you have retrieved and packaged all requested assets?',
 			dispatched:
-				'Confirm release? This will immediately subtract stock quantities from the catalog.',
+				'Confirm release? This immediately takes these pieces off the available count.',
 			resolved:
-				'Confirm return? This will immediately restore the stock back to the active catalog.'
+				'Confirm return? This immediately puts these pieces back on the available count.'
 		};
 
 		const ok = await confirmStore.confirm({
@@ -1363,20 +1365,24 @@
 			if (newStatus === 'dispatched') {
 				// Deduct stock
 				for (const item of req.items) {
-					await inventoryItemsAPI.update(item.itemId, {
-						adjustmentType: 'subtract',
-						quantity: item.quantity,
-						adjustmentReason: `Confidential Dispatch: Req ${req.id}`
-					});
+					await inventoryItemsAPI.adjust(
+						item.itemId,
+						-item.quantity,
+						`Confidential release: Req ${req.id}`,
+						'confidential_out',
+						req.id
+					);
 				}
 			} else if (newStatus === 'resolved') {
 				// Restore stock
 				for (const item of req.items) {
-					await inventoryItemsAPI.update(item.itemId, {
-						adjustmentType: 'add',
-						quantity: item.quantity,
-						adjustmentReason: `Confidential Return: Req ${req.id}`
-					});
+					await inventoryItemsAPI.adjust(
+						item.itemId,
+						item.quantity,
+						`Confidential return: Req ${req.id}`,
+						'confidential_return',
+						req.id
+					);
 				}
 			}
 
@@ -1679,7 +1685,7 @@
 	{:else if d.inventoryAction === 'add_to_existing'}
 		<span
 			class="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap text-emerald-700"
-			>Added to stock</span
+			>Added to the inventory</span
 		>
 	{:else}
 		<span
@@ -1714,17 +1720,17 @@
 	</ul>
 {/snippet}
 
-<svelte:head><title>Alternative Transactions - {roleLabel}</title></svelte:head>
+<svelte:head><title>Walk-ins - {roleLabel}</title></svelte:head>
 
 <div class="space-y-6">
 	<!-- ─── HEADER ──────────────────────────────────────────────────────────── -->
 	<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 		<div>
-			<h1 data-tour="{role}-transactions-header" class="text-2xl font-bold text-gray-900 sm:text-3xl">Alternative Transactions</h1>
+			<h1 data-tour="{role}-transactions-header" class="text-2xl font-bold text-gray-900 sm:text-3xl">Walk-ins</h1>
 			<p class="mt-1 text-sm text-gray-500">
 				{readOnly
-					? 'Read-only overview of desk walk-ins, confidential admin requests and item donations.'
-					: 'Dedicated workflows for desk walk-ins and confidential admin operations.'}
+					? 'Read-only view of desk walk-ins, confidential admin requests and item donations.'
+					: 'Desk walk-ins, confidential admin requests and item donations, in one place.'}
 			</p>
 		</div>
 
@@ -1779,74 +1785,41 @@
 	</div>
 
 	<!-- ─── STATS CARDS ─────────────────────────────────────────────────────── -->
-	<div class="grid grid-cols-2 gap-3 sm:grid-cols-3" data-tour="{role}-transactions-stats">
+	<StatBar class="grid-cols-3" data-tour="{role}-transactions-stats">
 		<!-- Card 1: Total Walk-ins -->
-		<button
-			type="button"
+		<StatCard
+			label="Total Walk-ins"
+			value={walkInStats.total}
+			loading={showWalkInSkeleton}
+			active={activeTab === 'walk-in' && walkInStatusFilter === 'all'}
 			onclick={() => {
 				activeTab = 'walk-in';
 				walkInStatusFilter = 'all';
 			}}
-			class="rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:border-pink-300 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-pink-500/20 sm:p-5 {activeTab === 'walk-in' && walkInStatusFilter === 'all' ? 'border-pink-400 bg-pink-50 ring-2 ring-pink-500/30' : ''}"
-		>
-			<div class="flex items-center justify-between gap-2">
-				<div class="min-w-0">
-					<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Total Walk-ins</p>
-					{#if showWalkInSkeleton}
-						<Skeleton class="mt-2 h-7 w-12 sm:mt-3 sm:h-8" aria-hidden="true" />
-					{:else}
-						<p class="mt-1 text-xl font-semibold text-gray-900 sm:mt-2 sm:text-3xl">{walkInStats.total}</p>
-					{/if}
-				</div>
-				<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 text-pink-600 sm:h-12 sm:w-12">
-					<Users class="h-5 w-5 sm:h-6 sm:w-6" />
-				</div>
-			</div>
-		</button>
+		/>
 
 		<!-- Card 2: Active Walk-in Borrows -->
-		<button
-			type="button"
+		<StatCard
+			label="Active Walk-in Borrows"
+			value={walkInStats.active}
+			loading={showWalkInSkeleton}
+			active={activeTab === 'walk-in' && walkInStatusFilter === 'borrowed'}
 			onclick={() => {
 				activeTab = 'walk-in';
 				walkInStatusFilter = 'borrowed';
 			}}
-			class="rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:border-pink-300 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-pink-500/20 sm:p-5 {activeTab === 'walk-in' && walkInStatusFilter === 'borrowed' ? 'border-pink-400 bg-pink-50 ring-2 ring-pink-500/30' : ''}"
-		>
-			<div class="flex items-center justify-between gap-2">
-				<div class="min-w-0">
-					<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Active Walk-in Borrows</p>
-					{#if showWalkInSkeleton}
-						<Skeleton class="mt-2 h-7 w-12 sm:mt-3 sm:h-8" aria-hidden="true" />
-					{:else}
-						<p class="mt-1 text-xl font-semibold text-gray-900 sm:mt-2 sm:text-3xl">{walkInStats.active}</p>
-					{/if}
-				</div>
-				<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 text-pink-600 sm:h-12 sm:w-12">
-					<Clock class="h-5 w-5 sm:h-6 sm:w-6" />
-				</div>
-			</div>
-		</button>
+		/>
 
 		<!-- Card 3: Confidential Admin Orders -->
-		<button
-			type="button"
+		<StatCard
+			label="Confidential Admin Orders"
+			value={confidentialStats.pending + confidentialStats.active}
+			active={activeTab === 'confidential'}
 			onclick={() => {
 				activeTab = 'confidential';
 			}}
-			class="col-span-2 rounded-lg border border-gray-200 bg-white p-3 shadow-sm transition-all duration-200 hover:border-pink-300 hover:shadow-md active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-pink-500/20 sm:col-span-1 sm:p-5 {activeTab === 'confidential' ? 'border-pink-400 bg-pink-50 ring-2 ring-pink-500/30' : ''}"
-		>
-			<div class="flex items-center justify-between gap-2">
-				<div class="min-w-0">
-					<p class="truncate text-xs font-medium text-gray-600 sm:text-sm">Confidential Admin Orders</p>
-					<p class="mt-1 text-xl font-semibold text-gray-900 sm:mt-2 sm:text-3xl">{confidentialStats.pending + confidentialStats.active}</p>
-				</div>
-				<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 text-pink-600 sm:h-12 sm:w-12">
-					<Lock class="h-5 w-5 sm:h-6 sm:w-6" />
-				</div>
-			</div>
-		</button>
-	</div>
+		/>
+	</StatBar>
 
 	<!-- ─── TABS ────────────────────────────────────────────────────────────── -->
 	<div class="border-b border-gray-200" data-tour="{role}-transactions-tabs">
@@ -2861,7 +2834,7 @@
 										>
 											<div>
 												<p class="font-semibold">{student.firstName} {student.lastName}</p>
-												<p class="text-xs text-gray-400">{student.email} · ID: {student.id}</p>
+												<p class="text-xs text-gray-500">{student.studentNumber ? `Student no. ${student.studentNumber} · ` : ""}{student.email}</p>
 											</div>
 										</button>
 									{/each}
@@ -3509,9 +3482,9 @@
 				{@render detailField('Item', d.itemName)}
 				{@render detailField('Quantity', `+${d.quantity} ${d.unit || (d.quantity === 1 ? 'unit' : 'units')}`)}
 				{@render detailField(
-					'Stock action',
+					'Inventory action',
 					d.receiptOnly
-						? 'Amount recorded, nothing added to stock'
+						? 'Amount recorded, nothing added to the inventory'
 						: d.inventoryAction === 'add_to_existing'
 							? 'Added to an existing inventory item'
 							: 'Created a new inventory item'

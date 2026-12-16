@@ -9,7 +9,7 @@
 	import { sidebarCollapsed } from '$lib/stores/instructor';
 	import { Moon, Sun, HelpCircle, Bell, ChevronDown, LogOut, User, Settings, History, CalendarDays } from 'lucide-svelte';
 	import SignOutModal from '$lib/components/ui/SignOutModal.svelte';
-	import logo from '$lib/assets/CHTM_LOGO.png';
+	import logo from '$lib/assets/CHTM_LOGO-96.webp';
 
 	// Only render on instructor routes
 	const isInstructorRoute = $derived($page.url.pathname.startsWith('/instructor'));
@@ -36,14 +36,11 @@
 		notificationTicker = setInterval(() => {
 			void loadNotifications();
 		}, 60000);
-		document.body.style.paddingTop = '4rem';
-		return () => { document.body.style.paddingTop = ''; };
 	});
 	onDestroy(() => {
 		clearInterval(ticker);
 		clearInterval(notificationTicker);
 		stopWatchingNotifications?.();
-		document.body.style.paddingTop = '';
 	});
 
 	const formattedDateTime = $derived(
@@ -124,6 +121,14 @@
 		}
 	}
 </script>
+
+<!-- Offset for the fixed top bar. Server-rendered CSS (removed with this component), so the page does not jump when scripts load. -->
+<svelte:head>
+	<style>
+		body { padding-top: 4rem; }
+	</style>
+</svelte:head>
+
 
 <svelte:window onclick={handleWindowClick} onkeydown={(e) => e.key === 'Escape' && (profileOpen = false, notifOpen = false)} />
 

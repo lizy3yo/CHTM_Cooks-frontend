@@ -18,17 +18,20 @@
 	// Check for cached data before mounting to avoid unnecessary loading states
 	const cachedStore = browser ? get(profileStore) : null;
 	const hasCachedData = cachedStore && cachedStore.profile !== null && profileStore.isProfileCacheValid();
+	// First render (server and hydration): otherwise start from the profile
+	// cache or the server seed, so the profile renders instead of a skeleton.
+	const initialProfile: UserResponse | null = hasCachedData ? cachedStore!.profile : profileApi.peek();
 
-	let loading = $state(!hasCachedData);
+	let loading = $state(!initialProfile);
 	let isUploadingPhoto = $state(false);
 	let isRemovingPhoto = $state(false);
 	let isChangingPassword = $state(false);
 
-	let profile = $state<UserResponse | null>(hasCachedData ? cachedStore!.profile : null);
+	let profile = $state<UserResponse | null>(initialProfile);
 
-	let firstName = $state('');
-	let lastName = $state('');
-	let email = $state('');
+	let firstName = $state(initialProfile?.firstName || '');
+	let lastName = $state(initialProfile?.lastName || '');
+	let email = $state(initialProfile?.email || '');
 
 	let currentPassword = $state('');
 	let newPassword = $state('');
