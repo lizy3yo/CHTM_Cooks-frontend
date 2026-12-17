@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import favicon from '$lib/assets/CHTM_LOGO.png';
+	import favicon from '$lib/assets/CHTM_LOGO-96.webp';
 
 	let scrollY = $state(0);
 	let mobileMenuOpen = $state(false);
@@ -58,7 +58,7 @@
 		<!-- Logo -->
 		<button class="nav-logo" onclick={() => scrollToSection('home')}>
 			<div class="logo-glow"></div>
-			<img src={favicon} alt="CHTM Cooks Logo" class="logo-img" />
+			<img src={favicon} alt="CHTM Cooks Logo" class="logo-img" width="44" height="44" fetchpriority="high" />
 			<div class="logo-text">
 				<span class="logo-title">CHTM Cooks</span>
 				<span class="logo-subtitle">Student Guide</span>

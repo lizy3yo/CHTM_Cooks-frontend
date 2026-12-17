@@ -2,10 +2,36 @@ import { browser } from '$app/environment';
 import { subscribeToTopic, type RealtimeReason } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 /** Stock figures for one calendar day. */
+/** One row of the stock ledger. */
+export interface StockMovement {
+	id: string;
+	itemId: string | null;
+	itemName: string;
+	type: string;
+	typeLabel: string;
+	change: number;
+	before: number;
+	after: number;
+	quantityBefore: number;
+	quantityAfter: number;
+	donationsBefore: number;
+	donationsAfter: number;
+	shortfall: number;
+	reason: string | null;
+	sourceType: string | null;
+	sourceId: string | null;
+	sourceLabel: string | null;
+	userName: string | null;
+	createdAt: string;
+	category?: string | null;
+	picture?: string | null;
+}
+
 export interface DayAvailability {
-	/** Total units the school owns, including those currently out on loan. */
+	/** Total units the school owns, including those currently borrowed. */
 	owned: number;
 	/** Units already held by approved requests on this day. */
 	committed: number;
@@ -36,8 +62,22 @@ export interface InventoryItem {
 	currentCount?: number;
 	variance: number;
 	description?: string;
+	/** Legacy column, never set. Use stockStatus. */
 	status: string;
 	archived: boolean;
+	/** in: fine · low: owned units at or below the reorder level · out: none on the shelf */
+	stockStatus?: StockStatus;
+	reorderLevel?: number | null;
+	/** Owned but cannot be lent until repaired. */
+	underRepair?: number;
+	/** Written off in total (no longer owned). */
+	disposed?: number;
+	location?: string | null;
+	unit?: string | null;
+	itemCode?: string | null;
+	/** YYYY-MM-DD */
+	acquiredAt?: string | null;
+	supplier?: string | null;
 	isrequired?: boolean; // Items that always appear on student request forms (required items)
 	maxQuantityPerRequest?: number; // Maximum quantity allowed per request for required items
 	/**
@@ -48,6 +88,52 @@ export interface InventoryItem {
 	availability?: Record<string, DayAvailability> | null;
 	createdAt: Date;
 	updatedAt: Date;
+}
+
+export type StockStatus = "in" | "low" | "out";
+
+/** Item fields about storage and ordering. */
+export interface ItemDetails {
+	reorderLevel?: number | null;
+	location?: string | null;
+	unit?: string | null;
+	itemCode?: string | null;
+	acquiredAt?: string | null;
+	supplier?: string | null;
+}
+
+export type ConditionAction = "to_repair" | "from_repair" | "dispose_shelf" | "dispose_repair";
+
+export interface StockCountSummary {
+	id: string;
+	reference: string;
+	status: "submitted" | "approved" | "rejected";
+	scopeLabel: string | null;
+	notes: string | null;
+	countedBy: string | null;
+	submittedAt: string | null;
+	reviewedBy: string | null;
+	reviewedAt: string | null;
+	reviewNote: string | null;
+	itemCount?: number;
+	differenceCount?: number;
+	netDifference?: number;
+}
+
+export interface StockCountLine {
+	id: string;
+	itemId: string | null;
+	itemName: string;
+	location: string | null;
+	expected: number;
+	counted: number;
+	difference: number;
+	reason: string | null;
+	applied: number | null;
+}
+
+export interface StockCount extends StockCountSummary {
+	lines: StockCountLine[];
 }
 
 export interface InventoryCategory {
@@ -73,6 +159,12 @@ export interface CreateItemRequest {
 	eomCount?: number;
 	isrequired?: boolean;
 	maxQuantityPerRequest?: number;
+	reorderLevel?: number | null;
+	location?: string | null;
+	unit?: string | null;
+	itemCode?: string | null;
+	acquiredAt?: string | null;
+	supplier?: string | null;
 }
 
 export interface UpdateItemRequest extends Partial<CreateItemRequest> {
@@ -211,6 +303,45 @@ function markInventoryCachesStale(): void {
 	categoriesCache.markStale();
 }
 
+export interface InventoryItemsListParams {
+	includeArchived?: boolean;
+	category?: string;
+	status?: string;
+	search?: string;
+	page?: number;
+	limit?: number;
+	/** Days (YYYY-MM-DD) to compute per-date availability for. */
+	dates?: string[];
+}
+
+function inventoryItemsListQuery(params?: InventoryItemsListParams): URLSearchParams {
+	const queryParams = new URLSearchParams();
+	if (params?.includeArchived) queryParams.set('includeArchived', 'true');
+	if (params?.category) queryParams.set('category', params.category);
+	if (params?.status) queryParams.set('status', params.status);
+	if (params?.search) queryParams.set('search', params.search);
+	if (params?.page) queryParams.set('page', params.page.toString());
+	if (params?.limit) queryParams.set('limit', params.limit.toString());
+	if (params?.dates && params.dates.length > 0) queryParams.set('dates', params.dates.join(','));
+	return queryParams;
+}
+
+/** URL of the inventory items list read (no `_t` cache-buster). */
+export function inventoryItemsListUrl(params?: InventoryItemsListParams): string {
+	const query = inventoryItemsListQuery(params).toString();
+	return `/api/inventory/items${query ? `?${query}` : ''}`;
+}
+
+/** URL of the inventory categories read (also its cache key). */
+export function inventoryCategoriesUrl(params?: { includeArchived?: boolean; search?: string }): string {
+	const queryParams = new URLSearchParams();
+	if (params?.includeArchived) queryParams.set('includeArchived', 'true');
+	if (params?.search) queryParams.set('search', params.search);
+
+	const query = queryParams.toString();
+	return `/api/inventory/categories${query ? `?${query}` : ''}`;
+}
+
 export const inventoryItemsAPI = {
 	peekCachedList(params?: {
 		includeArchived?: boolean;
@@ -219,10 +350,13 @@ export const inventoryItemsAPI = {
 		search?: string;
 		page?: number;
 		limit?: number;
+		dates?: string[];
 	}): { items: InventoryItem[]; total: number; page: number; limit: number; pages: number } | null {
 		const key = JSON.stringify(params || {});
-		return listCache.peek(key);
+		return listCache.peek(key) ?? seeded<InventoryListResponse>(inventoryItemsListUrl(params));
 	},
+
+	listUrl: inventoryItemsListUrl,
 
 	invalidateCache() {
 		listCache.markStale();
@@ -260,14 +394,7 @@ export const inventoryItemsAPI = {
 	}): Promise<{ items: InventoryItem[]; total: number; page: number; limit: number; pages: number }> {
 		console.log('[INVENTORY-API] 🌐 getAll called with params:', params);
 		
-		const queryParams = new URLSearchParams();
-		if (params?.includeArchived) queryParams.set('includeArchived', 'true');
-		if (params?.category) queryParams.set('category', params.category);
-		if (params?.status) queryParams.set('status', params.status);
-		if (params?.search) queryParams.set('search', params.search);
-		if (params?.page) queryParams.set('page', params.page.toString());
-		if (params?.limit) queryParams.set('limit', params.limit.toString());
-		if (params?.dates && params.dates.length > 0) queryParams.set('dates', params.dates.join(','));
+		const queryParams = inventoryItemsListQuery(params);
 		// Optional cache-bypass for force refresh (adds a timestamp query param)
 		if (params?.forceRefresh) {
 			const timestamp = String(Date.now());
@@ -344,6 +471,47 @@ export const inventoryItemsAPI = {
 		return handleResponse(response);
 	},
 
+	/**
+	 * Add (positive) or remove (negative) units. The server applies the change
+	 * to the current count and records it in the stock ledger with the reason.
+	 */
+	async adjust(
+		id: string,
+		change: number,
+		reason: string,
+		type: 'adjustment' | 'confidential_out' | 'confidential_return' = 'adjustment',
+		reference?: string
+	): Promise<InventoryItem> {
+		const response = await fetchWithAuthRetry(
+			`/api/inventory/items/${id}/adjust`,
+			getFetchOptionsWithFlags('POST', { change, reason, type, reference })
+		);
+		return handleResponse(response);
+	},
+
+	/** The item's stock card: every change to its count, newest first. */
+	async movements(id: string, limit = 200): Promise<{ movements: StockMovement[] }> {
+		const response = await fetchWithAuthRetry(`/api/inventory/items/${id}/movements?limit=${limit}`, getFetchOptions('GET'));
+		return handleResponse(response);
+	},
+
+	/** Send units for repair, bring them back, or write them off. */
+	async changeCondition(id: string, action: ConditionAction, units: number, reason: string): Promise<InventoryItem> {
+		const response = await fetchWithAuthRetry(
+			`/api/inventory/items/${id}/condition`,
+			getFetchOptionsWithFlags("POST", { action, units, reason })
+		);
+		return handleResponse(response);
+	},
+
+	/** Stock movements across all items (newest first); `from` defaults to this month on the server. */
+	async allMovements(params: { from?: string; to?: string; type?: string; itemId?: string; category?: string; limit?: number } = {}): Promise<{ from: string; to: string; types: Record<string, string>; movements: StockMovement[] }> {
+		const q = new URLSearchParams();
+		for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") q.set(k, String(v));
+		const response = await fetchWithAuthRetry(`/api/inventory/movements${q.toString() ? `?${q}` : ""}`, getFetchOptions("GET"));
+		return handleResponse(response);
+	},
+
 	async updateForImport(id: string, data: UpdateItemRequest): Promise<InventoryItem> {
 		const response = await fetchWithAuthRetry(`/api/inventory/items/${id}`, getFetchOptionsWithFlags('PATCH', data, { importContext: true }));
 
@@ -376,7 +544,10 @@ export const inventoryItemsAPI = {
 	 */
 	async getAllBorrowers(): Promise<{
 		borrowers: Array<{
-			borrow_request_id: number;
+			/** null for a walk-in (see source/reference). */
+			borrow_request_id: number | null;
+			source?: 'walk_in';
+			reference?: string;
 			item_id: number;
 			item_name: string;
 			item_specification: string;
@@ -408,18 +579,27 @@ export const inventoryCategoriesAPI = {
 		includeArchived?: boolean;
 		search?: string;
 	}): Promise<{ categories: InventoryCategory[]; total: number }> {
-		const queryParams = new URLSearchParams();
-		if (params?.includeArchived) queryParams.set('includeArchived', 'true');
-		if (params?.search) queryParams.set('search', params.search);
-
-		const query = queryParams.toString();
-		const url = `/api/inventory/categories${query ? `?${query}` : ''}`;
+		const url = inventoryCategoriesUrl(params);
 
 		return categoriesCache.fetch(url, async () => {
 			const response = await fetchWithAuthRetry(url, getFetchOptions('GET'));
 			return handleResponse<{ categories: InventoryCategory[]; total: number }>(response);
 		});
 	},
+
+	/** Cached categories (or their server-rendered seed), same params as `getAll`. */
+	peekCached(params?: {
+		includeArchived?: boolean;
+		search?: string;
+	}): { categories: InventoryCategory[]; total: number } | null {
+		const url = inventoryCategoriesUrl(params);
+		return (
+			categoriesCache.peek(url) ??
+			seeded<{ categories: InventoryCategory[]; total: number }>(url)
+		);
+	},
+
+	listUrl: inventoryCategoriesUrl,
 
 	/**
 	 * Create a new category
@@ -616,3 +796,31 @@ export function subscribeToInventoryChanges(
 		} as unknown as InventoryRealtimeEvent)
 	);
 }
+
+/** Physical counts (count sheets): submit, review, approve or reject. */
+export const stockCountsAPI = {
+	async list(status?: string): Promise<{ counts: StockCountSummary[] }> {
+		const q = status ? `?status=${encodeURIComponent(status)}` : "";
+		const response = await fetchWithAuthRetry(`/api/inventory/counts${q}`, getFetchOptions("GET"));
+		return handleResponse(response);
+	},
+	async get(id: string): Promise<StockCount> {
+		const response = await fetchWithAuthRetry(`/api/inventory/counts/${id}`, getFetchOptions("GET"));
+		return handleResponse(response);
+	},
+	async submit(lines: { itemId: string; counted: number; reason?: string }[], scopeLabel?: string, notes?: string): Promise<StockCount> {
+		const response = await fetchWithAuthRetry(
+			"/api/inventory/counts",
+			getFetchOptionsWithFlags("POST", { lines: lines.map((l) => ({ ...l, itemId: Number(l.itemId) })), scopeLabel, notes })
+		);
+		return handleResponse(response);
+	},
+	async approve(id: string, note?: string): Promise<StockCount> {
+		const response = await fetchWithAuthRetry(`/api/inventory/counts/${id}/approve`, getFetchOptionsWithFlags("POST", { note }));
+		return handleResponse(response);
+	},
+	async reject(id: string, note: string): Promise<StockCount> {
+		const response = await fetchWithAuthRetry(`/api/inventory/counts/${id}/reject`, getFetchOptionsWithFlags("POST", { note }));
+		return handleResponse(response);
+	}
+};

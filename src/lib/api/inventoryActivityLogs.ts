@@ -1,6 +1,7 @@
 import { subscribeToTopic } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 /**
  * Inventory activity log entry
@@ -93,6 +94,86 @@ function setCache<T>(cache: QueryCache<T>, key: string, data: T): void {
 	cache.set(key, data);
 }
 
+type ActivityLogsResponse = {
+	activityLogs: InventoryActivityLogEntry[];
+	total: number;
+	page: number;
+	limit: number;
+	pages: number;
+};
+
+export interface InventoryActivityLogsParams {
+	action?: string;
+	entityType?: 'item' | 'category';
+	entityId?: string;
+	userId?: string;
+	startDate?: string;
+	endDate?: string;
+	page?: number;
+	limit?: number;
+}
+
+function activityLogsQuery(params?: InventoryActivityLogsParams): URLSearchParams {
+	const queryParams = new URLSearchParams();
+	if (params?.action) queryParams.set('action', params.action);
+	if (params?.entityType) queryParams.set('entityType', params.entityType);
+	if (params?.entityId) queryParams.set('entityId', params.entityId);
+	if (params?.userId) queryParams.set('userId', params.userId);
+	if (params?.startDate) queryParams.set('startDate', params.startDate);
+	if (params?.endDate) queryParams.set('endDate', params.endDate);
+	if (params?.page) queryParams.set('page', params.page.toString());
+	if (params?.limit) queryParams.set('limit', params.limit.toString());
+	return queryParams;
+}
+
+/** URL of the inventory activity logs read (no `_t` cache-buster). */
+export function inventoryActivityLogsUrl(params?: InventoryActivityLogsParams): string {
+	const query = activityLogsQuery(params).toString();
+	return `/api/inventory/activity-logs${query ? `?${query}` : ''}`;
+}
+
+export interface ArchivedItemsParams {
+	search?: string;
+	category?: string;
+	page?: number;
+	limit?: number;
+}
+
+function archivedItemsQuery(params?: ArchivedItemsParams): URLSearchParams {
+	const queryParams = new URLSearchParams();
+	if (params?.search) queryParams.set('search', params.search);
+	if (params?.category) queryParams.set('category', params.category);
+	if (params?.page) queryParams.set('page', params.page.toString());
+	if (params?.limit) queryParams.set('limit', params.limit.toString());
+	return queryParams;
+}
+
+/** URL of the archived items read (no `_t` cache-buster). */
+export function archivedItemsUrl(params?: ArchivedItemsParams): string {
+	const query = archivedItemsQuery(params).toString();
+	return `/api/inventory/archived${query ? `?${query}` : ''}`;
+}
+
+export interface DeletedItemsParams {
+	search?: string;
+	page?: number;
+	limit?: number;
+}
+
+function deletedItemsQuery(params?: DeletedItemsParams): URLSearchParams {
+	const queryParams = new URLSearchParams();
+	if (params?.search) queryParams.set('search', params.search);
+	if (params?.page) queryParams.set('page', params.page.toString());
+	if (params?.limit) queryParams.set('limit', params.limit.toString());
+	return queryParams;
+}
+
+/** URL of the recently deleted items read (no `_t` cache-buster). */
+export function deletedItemsUrl(params?: DeletedItemsParams): string {
+	const query = deletedItemsQuery(params).toString();
+	return `/api/inventory/deleted${query ? `?${query}` : ''}`;
+}
+
 /**
  * Inventory Activity Logs API
  */
@@ -108,8 +189,10 @@ export const inventoryActivityLogsAPI = {
 		limit?: number;
 	}): { activityLogs: InventoryActivityLogEntry[]; total: number; page: number; limit: number; pages: number } | null {
 		const key = JSON.stringify(params || {});
-		return activityLogsCache.peek(key);
+		return activityLogsCache.peek(key) ?? seeded<ActivityLogsResponse>(inventoryActivityLogsUrl(params));
 	},
+
+	logsUrl: inventoryActivityLogsUrl,
 
 	invalidateCache() {
 		activityLogsCache.markStale();
@@ -129,15 +212,7 @@ export const inventoryActivityLogsAPI = {
 		limit?: number;
 		forceRefresh?: boolean;
 	}): Promise<{ activityLogs: InventoryActivityLogEntry[]; total: number; page: number; limit: number; pages: number }> {
-		const queryParams = new URLSearchParams();
-		if (params?.action) queryParams.set('action', params.action);
-		if (params?.entityType) queryParams.set('entityType', params.entityType);
-		if (params?.entityId) queryParams.set('entityId', params.entityId);
-		if (params?.userId) queryParams.set('userId', params.userId);
-		if (params?.startDate) queryParams.set('startDate', params.startDate);
-		if (params?.endDate) queryParams.set('endDate', params.endDate);
-		if (params?.page) queryParams.set('page', params.page.toString());
-		if (params?.limit) queryParams.set('limit', params.limit.toString());
+		const queryParams = activityLogsQuery(params);
 		if (params?.forceRefresh) queryParams.set('_t', Date.now().toString());
 
 		const query = queryParams.toString();
@@ -199,11 +274,7 @@ export const archivedItemsAPI = {
 		limit?: number;
 		forceRefresh?: boolean;
 	}): Promise<{ items: any[]; total: number; page: number; limit: number; pages: number }> {
-		const queryParams = new URLSearchParams();
-		if (params?.search) queryParams.set('search', params.search);
-		if (params?.category) queryParams.set('category', params.category);
-		if (params?.page) queryParams.set('page', params.page.toString());
-		if (params?.limit) queryParams.set('limit', params.limit.toString());
+		const queryParams = archivedItemsQuery(params);
 		if (params?.forceRefresh) queryParams.set('_t', Date.now().toString());
 
 		const query = queryParams.toString();
@@ -212,6 +283,13 @@ export const archivedItemsAPI = {
 		const response = await fetch(url, getFetchOptions('GET'));
 		return handleResponse(response);
 	},
+
+	/** Server-rendered seed of `getArchived(params)` (this read is not cached). */
+	peekArchived(params?: ArchivedItemsParams): { items: any[]; total: number; page: number; limit: number; pages: number } | null {
+		return seeded<{ items: any[]; total: number; page: number; limit: number; pages: number }>(archivedItemsUrl(params));
+	},
+
+	archivedUrl: archivedItemsUrl,
 
 	/**
 	 * Restore an archived item
@@ -235,10 +313,7 @@ export const deletedItemsAPI = {
 		limit?: number;
 		forceRefresh?: boolean;
 	}): Promise<{ items: DeletedItem[]; total: number; page: number; limit: number; pages: number }> {
-		const queryParams = new URLSearchParams();
-		if (params?.search) queryParams.set('search', params.search);
-		if (params?.page) queryParams.set('page', params.page.toString());
-		if (params?.limit) queryParams.set('limit', params.limit.toString());
+		const queryParams = deletedItemsQuery(params);
 		if (params?.forceRefresh) queryParams.set('_t', Date.now().toString());
 
 		const query = queryParams.toString();
@@ -247,6 +322,13 @@ export const deletedItemsAPI = {
 		const response = await fetch(url, getFetchOptions('GET'));
 		return handleResponse(response);
 	},
+
+	/** Server-rendered seed of `getDeleted(params)` (this read is not cached). */
+	peekDeleted(params?: DeletedItemsParams): { items: DeletedItem[]; total: number; page: number; limit: number; pages: number } | null {
+		return seeded<{ items: DeletedItem[]; total: number; page: number; limit: number; pages: number }>(deletedItemsUrl(params));
+	},
+
+	deletedUrl: deletedItemsUrl,
 
 	/**
 	 * Restore a deleted item or category

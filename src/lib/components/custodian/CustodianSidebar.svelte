@@ -5,8 +5,15 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { sidebarCollapsed } from '$lib/stores/custodian';
 	import { mobileSidebarOpen } from '$lib/stores/custodian';
-	import logo from '$lib/assets/CHTM_LOGO.png';
+	import logo from '$lib/assets/CHTM_LOGO-96.webp';
 	import SignOutModal from '$lib/components/ui/SignOutModal.svelte';
+	import { onMount } from 'svelte';
+	import {
+		fetchOperationsOverview,
+		peekCachedOperationsOverview,
+		type OperationsOverview
+	} from '$lib/api/operationsDashboard';
+	import { subscribeToAnalyticsChanges } from '$lib/api/analyticsReports';
 
 	interface NavItem {
 		name: string;
@@ -20,8 +27,40 @@
 	let expandedSections = $state<Record<string, boolean>>({
 		inventory: false,
 		requests: false,
-		replacement: false,
 		reports: false
+	});
+
+	// Counts beside Requests and Walk-ins, from the same live snapshot as the
+	// dashboard (one shared cached read): requests that need the custodian now,
+	// and walk-ins not returned yet.
+	let snapshot = $state<OperationsOverview | null>(peekCachedOperationsOverview());
+	const needsYou = $derived.by(() => {
+		const c = snapshot?.tasks?.counts;
+		return c ? c.overdue + c.check + c.prepare + c.pickup : 0;
+	});
+	const walkInsOut = $derived(snapshot?.walkInsOut ?? 0);
+	function badgeFor(name: string): { n: number; tip: string } | null {
+		if (name === 'Requests' && needsYou > 0)
+			return { n: needsYou, tip: `${needsYou} request${needsYou === 1 ? '' : 's'} need you` };
+		if (name === 'Walk-ins' && walkInsOut > 0)
+			return { n: walkInsOut, tip: `${walkInsOut} walk-in${walkInsOut === 1 ? '' : 's'} still out` };
+		return null;
+	}
+	onMount(() => {
+		const load = () =>
+			fetchOperationsOverview()
+				.then((o) => (snapshot = o))
+				.catch(() => {});
+		void load();
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const stop = subscribeToAnalyticsChanges(() => {
+			if (timer) clearTimeout(timer);
+			timer = setTimeout(load, 600);
+		});
+		return () => {
+			stop();
+			if (timer) clearTimeout(timer);
+		};
 	});
 
 	function toggleCollapse() {
@@ -40,7 +79,7 @@
 			icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4'
 		},
 		{
-			name: 'Requests & Borrowed',
+			name: 'Requests',
 			href: '/custodian/requests',
 			icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2'
 		},
@@ -50,12 +89,12 @@
 			icon: 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z'
 		},
 		{
-			name: 'Alternative Transactions',
+			name: 'Walk-ins',
 			href: '/custodian/transactions',
 			icon: 'M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4'
 		},
 		{
-			name: 'Reports & Analytics',
+			name: 'Reports',
 			href: '/custodian/reports',
 			icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z'
 		}
@@ -177,6 +216,9 @@
 				? 'lg:px-2 lg:py-3'
 				: ''}"
 		>
+			{#if !$sidebarCollapsed}
+				<p class="mb-1.5 px-3 text-[11px] font-semibold tracking-wider text-gray-400 uppercase">Menu</p>
+			{/if}
 			<div class="space-y-1 {$sidebarCollapsed ? 'lg:space-y-2' : ''}">
 				{#each navItems as item}
 					{@const sectionKey = getSectionKey(item.name)}
@@ -261,25 +303,27 @@
 							{/if}
 						{:else}
 							<!-- Single item without children -->
+							{@const badge = badgeFor(item.name)}
 							<a
 								href={item.href}
 								onclick={closeMobileMenu}
-								class="relative flex items-center rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-200 {isItemActive
-									? 'bg-pink-50 text-pink-700 shadow-sm'
-									: 'text-gray-700 hover:bg-pink-50 hover:text-pink-600 hover:shadow-sm'} {$sidebarCollapsed
+								aria-current={isItemActive ? 'page' : undefined}
+								class="relative flex items-center rounded-lg px-3 py-2.5 text-sm transition-colors duration-150 {isItemActive
+									? 'bg-pink-50 font-semibold text-pink-700'
+									: 'font-medium text-gray-700 hover:bg-gray-100 hover:text-gray-900'} {$sidebarCollapsed
 									? 'lg:justify-center lg:px-2 lg:py-3'
 									: ''}"
-								title={$sidebarCollapsed ? item.name : ''}
+								title={$sidebarCollapsed ? (badge ? `${item.name} · ${badge.tip}` : item.name) : ''}
 							>
-								{#if isItemActive && $sidebarCollapsed}
+								{#if isItemActive}
 									<div
-										class="absolute top-1/2 left-0 hidden h-8 w-1 -translate-y-1/2 rounded-r-full bg-pink-600 lg:block"
+										class="absolute top-2 bottom-2 w-[3px] rounded-r-full bg-pink-600 {$sidebarCollapsed ? '-left-3 lg:-left-2' : '-left-3'}"
 									></div>
 								{/if}
 								<svg
-									class="h-5 w-5 transition-all {isItemActive
-										? 'scale-110 text-pink-600'
-										: 'text-gray-400 group-hover:text-pink-500'} {$sidebarCollapsed
+									class="h-5 w-5 transition-colors {isItemActive
+										? 'text-pink-600'
+										: 'text-gray-400 group-hover:text-gray-600'} {$sidebarCollapsed
 										? 'lg:h-6 lg:w-6'
 										: ''}"
 									fill="none"
@@ -295,6 +339,14 @@
 								</svg>
 								{#if !$sidebarCollapsed}
 									<span class="ml-3">{item.name}</span>
+								{/if}
+								{#if badge}
+									<span
+										class="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-pink-600 px-1.5 text-[11px] leading-5 font-bold text-white {$sidebarCollapsed
+											? 'lg:absolute lg:top-1 lg:right-1 lg:ml-0 lg:min-w-4 lg:px-1 lg:text-[10px] lg:leading-4'
+											: ''}"
+										title={badge.tip}>{badge.n > 99 ? '99+' : badge.n}</span
+									>
 								{/if}
 							</a>
 						{/if}

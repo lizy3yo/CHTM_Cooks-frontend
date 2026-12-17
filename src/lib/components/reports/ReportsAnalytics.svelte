@@ -4,10 +4,11 @@
 	 * superadmin, instructor). The route pages only pass their wording and the
 	 * onboarding-tour anchor prefix; behaviour is identical everywhere.
 	 */
-	import { displayStatusKey } from '$lib/utils/statusDisplay';
+	import { formatDate } from '$lib/utils/dates';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { get } from 'svelte/store';
+	import { authStore } from '$lib/stores/auth';
 	import { browser } from '$app/environment';
 	import {
 		fetchAnalytics,
@@ -17,6 +18,8 @@
 		type AnalyticsReport,
 		type AnalyticsPeriod
 	} from '$lib/api/analyticsReports';
+	import { hasSeed } from '$lib/ssr/pageSeed';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import { classCodesAPI, type ClassCodeResponse } from '$lib/api/classCodes';
 	import { usersAPI, type UserResponse } from '$lib/api/users';
 	import AnalyticsExportModal, {
@@ -24,34 +27,31 @@
 		type ExportSection
 	} from '$lib/components/reports/AnalyticsExportModal.svelte';
 	import { toastStore } from '$lib/stores/toast';
-	import { downloadAnalyticsExcel } from '$lib/utils/analyticsExcel';
+	import { downloadAnalyticsExcel, printAnalyticsPdf, EXPORT_SECTION_LIST } from '$lib/utils/analyticsExcel';
 	import { user } from '$lib/stores/auth';
 	import ReportsSkeletonLoader from '$lib/components/ui/ReportsSkeletonLoader.svelte';
-	import {
-		TrendingUp,
-		AlertTriangle,
-		Users,
-		Package,
-		BarChart3,
-		Download,
-		FileText,
-		Search,
-		X
-	} from 'lucide-svelte';
+	import { Download, ChevronDown, Check, ChevronRight } from 'lucide-svelte';
+	import ReportPanel, { type PanelDetail } from '$lib/components/reports/ReportPanel.svelte';
 
-	import ProcessedTransactionsTab from '$lib/components/reports/ProcessedTransactionsTab.svelte';
-	import StockAdjustmentsTable from '$lib/components/reports/StockAdjustmentsTable.svelte';
-	import DonorContributionsTable from '$lib/components/reports/DonorContributionsTable.svelte';
-	import BorrowingDetailModal from '$lib/components/reports/BorrowingDetailModal.svelte';
-	import StudentRiskDetailModal from '$lib/components/reports/StudentRiskDetailModal.svelte';
-	import StockAdjustmentDetailModal from '$lib/components/reports/StockAdjustmentDetailModal.svelte';
 	import ReportDetailModal from '$lib/components/reports/ReportDetailModal.svelte';
-	import { opensDetail, statusBadge, DETAIL_HOVER, type ReportDetail } from '$lib/components/reports/reportDetail.svelte';
-	import { borrowedItemDetail, overdueDetail, requestsDetail, studentsDetail } from '$lib/components/reports/reportDetailBuilders';
-	import WalkInTransactionsTab from '$lib/components/reports/WalkInTransactionsTab.svelte';
-	import StudentIncidentHistory from '$lib/components/reports/StudentIncidentHistory.svelte';
-	import InventoryVarianceReport from '$lib/components/reports/InventoryVarianceReport.svelte';
-	import ReturnedItemsReport from '$lib/components/reports/ReturnedItemsReport.svelte';
+	import { openReportDetail, statusBadge as detailStatusBadge, type ReportDetail } from '$lib/components/reports/reportDetail.svelte';
+	import { statusBadge } from '$lib/utils/statusDisplay';
+	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import StatCard from '$lib/components/ui/StatCard.svelte';
+	import ReportSwitch from '$lib/components/reports/ReportSwitch.svelte';
+	import BorrowingRegister from '$lib/components/reports/BorrowingRegister.svelte';
+	import OutAndOverdue from '$lib/components/reports/OutAndOverdue.svelte';
+	import DamageReplacements from '$lib/components/reports/DamageReplacements.svelte';
+	import PeopleReport from '$lib/components/reports/PeopleReport.svelte';
+	import DonationsReport from '$lib/components/reports/DonationsReport.svelte';
+	import EquipmentChanges from '$lib/components/reports/EquipmentChanges.svelte';
+	import Pagination from '$lib/components/ui/Pagination.svelte';
+	import { downloadCsv } from '$lib/utils/csv';
+	import { titleCase, reportTable } from '$lib/components/reports/reportTable.svelte';
+	import { reportTableUrl, type ReportScope, type PeopleView, type RegisterReport } from '$lib/api/reportTables';
+	import { statusLabel } from '$lib/utils/statusDisplay';
+	import { borrowedItemDetail, overdueDetail, requestsDetail } from '$lib/components/reports/reportDetailBuilders';
+	import OverviewCards from '$lib/components/reports/OverviewCards.svelte';
 
 	interface Props {
 		title?: string;
@@ -63,7 +63,7 @@
 	}
 
 	let {
-		title = 'Reports & Analytics',
+		title = 'Reports',
 		subtitle = 'Professional borrowing and inventory analytics',
 		documentTitle = null,
 		tourId = null
@@ -73,89 +73,119 @@
 		return tourId ? `${tourId}-${part}` : undefined;
 	}
 
-	type Tab = 'overview' | 'borrowing' | 'inventory' | 'returns' | 'students' | 'processed' | 'walk-in';
+	type Tab = 'overview' | 'borrowing' | 'people' | 'equipment';
+	type BorrowView = 'register' | 'out' | 'damage';
+	type EquipView = 'list' | 'changes' | 'donations';
+
+	/** Tab ids from before the redesign (links, remembered views) → the tab that holds them now. */
+	function toTab(id: string | null | undefined): Tab {
+		if (id === 'borrowing' || id === 'returns' || id === 'processed' || id === 'walk-in') return 'borrowing';
+		if (id === 'students' || id === 'people') return 'people';
+		if (id === 'inventory' || id === 'equipment') return 'equipment';
+		return 'overview';
+	}
+
+	const TAB_LIST = [
+		{ id: 'overview', label: 'Overview' },
+		{ id: 'borrowing', label: 'Borrowing' },
+		{ id: 'people', label: 'People' },
+		{ id: 'equipment', label: 'Equipment' }
+	] as const satisfies readonly { id: Tab; label: string }[];
 	type DatePreset = 'today' | 'last7' | 'mtd' | 'month' | 'custom';
+
+	const saved = recallView<{
+		activeTab: string;
+		borrowView: BorrowView;
+		equipView: EquipView;
+		peopleView: PeopleView;
+		period: AnalyticsPeriod;
+		datePreset: DatePreset;
+		customFrom: string;
+		customTo: string;
+		selectedMonth: string;
+		selectedClassCodeId: string;
+		selectedInstructorId: string;
+		selectedStudentId: string;
+		selectedCustodianId: string;
+	}>();
 
 	const initialTo = todayISO();
 	const initialFrom = monthStartISO();
-	const initialReport = browser
-		? peekCachedAnalytics({ period: 'month', from: initialFrom, to: initialTo })
-		: null;
+	// The range the page opens on: the default month-to-date, or the remembered
+	// one. Presets relative to today are re-anchored, in case the day changed.
+	const startPeriod: AnalyticsPeriod = saved.period ?? 'month';
+	const startPreset: DatePreset = saved.datePreset ?? 'mtd';
+	const startMonth = saved.selectedMonth ?? initialTo.slice(0, 7);
+	const startFrom =
+		startPreset === 'today' ? initialTo : startPreset === 'mtd' ? initialFrom : (saved.customFrom ?? initialFrom);
+	const startTo =
+		startPreset === 'today' || startPreset === 'mtd' || (startPreset === 'month' && startMonth === initialTo.slice(0, 7))
+			? initialTo
+			: (saved.customTo ?? initialTo);
+	// No `browser` guard: on a full page load the peek returns the server-rendered
+	// report for the default view (month-to-date), so the server and the hydrating
+	// client render the same first screen. The dates match on both sides because
+	// the server runs in the app's timezone (hooks.server.ts sets TZ). The view
+	// memory is empty on the server and on a full load, so only an in-app return
+	// peeks a remembered range (same params as loadReport).
+	const initialReport = peekCachedAnalytics({
+		period: startPeriod,
+		from: startFrom || undefined,
+		to: startTo || undefined,
+		classCodeId: saved.selectedClassCodeId || undefined,
+		instructorId: saved.selectedInstructorId || undefined,
+		studentId: saved.selectedStudentId || undefined,
+		custodianId: saved.selectedCustodianId || undefined
+	});
+	// Server data (not a client cache hit): the mount load still runs, in the
+	// background, so it lands in the client cache (answered from the seed).
+	const initialFromServer = !!initialReport && hasSeed();
 
 	// Raw, not deep-reactive: the report is only ever replaced whole, and deep
 	// proxies made every read of its (large) lists ~100x slower, e.g. when a
 	// detail modal scans itemEntries on open.
 	let report = $state.raw<AnalyticsReport | null>(initialReport);
-	let borrowDetail = $state.raw<{ kind: 'entry' | 'item' | 'borrower'; subject: any } | null>(null);
-	let adjDetail = $state.raw<any | null>(null);
-	let studentDetail = $state.raw<any | null>(null);
 	let summaryReport = $state.raw<Partial<AnalyticsReport> | null>(null);
 	// Walk-in transactions come from the shared analytics payload (all staff roles see them).
 	const walkInSource = $derived(report?.walkIns ?? summaryReport?.walkIns ?? null);
 	let loading = $state(!initialReport);
 	let overviewLoading = $state(!initialReport);
-	let borrowingLoading = $state(!initialReport);
-	let inventoryLoading = $state(!initialReport);
-	let studentRiskLoading = $state(!initialReport);
 	let error = $state<string | null>(null);
 	let unsubscribeSSE: (() => void) | null = null;
 	let hasMounted = false;
 	let pendingLoadTimer: ReturnType<typeof setTimeout> | null = null;
 
-	let activeTab = $state<Tab>('overview');
+	let activeTab = $state<Tab>(toTab(saved.activeTab));
+	let borrowView = $state<BorrowView>(saved.borrowView ?? 'register');
+	let equipView = $state<EquipView>(saved.equipView ?? 'list');
+	let peopleView = $state<PeopleView>(saved.peopleView ?? 'students');
+	let showFilters = $state(false);
 
-	// Tab row: which sides have tabs scrolled out of view (drives the edge fades).
-	let tabsNav = $state<HTMLElement | null>(null);
-	let tabsOverflow = $state({ left: false, right: false });
-
-	function updateTabOverflow(): void {
-		if (!tabsNav) return;
-		const { scrollLeft, scrollWidth, clientWidth } = tabsNav;
-		tabsOverflow = {
-			left: scrollLeft > 1,
-			right: scrollLeft + clientWidth < scrollWidth - 1
-		};
-	}
-
-	$effect(() => {
-		if (!tabsNav) return;
-		updateTabOverflow();
-		const observer = new ResizeObserver(updateTabOverflow);
-		observer.observe(tabsNav);
-		return () => observer.disconnect();
-	});
-	let period = $state<AnalyticsPeriod>('month');
-	let datePreset = $state<DatePreset>('mtd');
-	let customFrom = $state(initialFrom);
-	let customTo = $state(initialTo);
+	let period = $state<AnalyticsPeriod>(startPeriod);
+	let datePreset = $state<DatePreset>(startPreset);
+	let customFrom = $state(startFrom);
+	let customTo = $state(startTo);
 	/** The calendar month shown by the "By Month" preset, as yyyy-mm. */
-	let selectedMonth = $state(initialTo.slice(0, 7));
-	let borrowedItemsQuery = $state('');
-	/** Borrowed Items list: every request line, or one row per item with totals. */
-	let borrowedView = $state<'entry' | 'item'>('entry');
-	let borrowersQuery = $state('');
-	let inventoryItemsQuery = $state('');
-	let inventoryVarianceFilter = $state<'all' | 'over' | 'under'>('all');
-	let relatedRequestsQuery = $state('');
-	let studentTrustQuery = $state('');
-	let borrowedItemsPage = $state(1);
-	let borrowersPage = $state(1);
-	let varianceItemsPage = $state(1);
-	let relatedRequestsPage = $state(1);
-	let studentTrustPage = $state(1);
-	const INVENTORY_PAGE_SIZE = 10;
+	let selectedMonth = $state(startMonth);
 
 	// Dropdown filter options
 	let classCodes = $state<ClassCodeResponse[]>([]);
+	// Instructors report on their own classes only (the server enforces it).
+	const isInstructor = get(authStore).user?.role === 'instructor';
+	/** /custodian, /admin, …: links report rows to that role's inventory page. */
+	const roleBase = `/${get(authStore).user?.role ?? 'custodian'}`;
+	/** The loaded report's range as local yyyy-mm-dd dates. */
+	const reportFrom = $derived(report?.meta?.from ? localISO(new Date(report.meta.from)) : '');
+	const reportTo = $derived(report?.meta?.to ? localISO(new Date(report.meta.to)) : '');
 	let instructors = $state<UserResponse[]>([]);
 	let students = $state<UserResponse[]>([]);
 	let custodians = $state<UserResponse[]>([]);
 
 	// Selections
-	let selectedClassCodeId = $state<string>('');
-	let selectedInstructorId = $state<string>('');
-	let selectedStudentId = $state<string>('');
-	let selectedCustodianId = $state<string>('');
+	let selectedClassCodeId = $state<string>(saved.selectedClassCodeId ?? '');
+	let selectedInstructorId = $state<string>(saved.selectedInstructorId ?? '');
+	let selectedStudentId = $state<string>(saved.selectedStudentId ?? '');
+	let selectedCustodianId = $state<string>(saved.selectedCustodianId ?? '');
 
 	// Export scope — defaults to the page filters when the modal opens, but can
 	// be changed to a single class / student (or "All") just for the export.
@@ -178,58 +208,8 @@
 	/** Every request line in the period; the full report carries it. */
 	const detailEntries = $derived(report?.borrowRequests?.itemEntries ?? []);
 
-	/** Items whose count is above or below the month's starting count. */
-	function varianceItemsDetail(over: boolean): ReportDetail {
-		const items = (report?.inventory?.eomVariance ?? []).filter((i) => (over ? i.variance > 0 : i.variance < 0));
-		return {
-			title: over ? 'Items over the starting count' : 'Items under the starting count',
-			subtitle: 'Current count against the month\'s starting count',
-			stat: {
-				label: over ? 'Units over' : 'Units under',
-				value: numberFmt.format(Math.abs(items.reduce((sum, i) => sum + i.variance, 0))),
-				tone: over ? 'good' : 'bad'
-			},
-			sections: [
-				{
-					title: 'Items',
-					empty: report ? 'No items in this group.' : 'The item list is still loading. Try again in a moment.',
-					rows: items.map((i) => ({
-						picture: i.picture ?? null,
-						title: i.name,
-						subtitle: i.category || 'Uncategorized',
-						meta: `Now ${i.quantity} · started at ${i.eomCount}`,
-						right: `${i.variance > 0 ? '+' : ''}${i.variance}`
-					}))
-				}
-			]
-		};
-	}
 
-	function inventoryCountDetail(label: string): ReportDetail {
-		return {
-			title: label === 'Current' ? 'Current stock' : 'Starting count',
-			subtitle: 'Inventory compare',
-			stat: {
-				label: label === 'Current' ? 'Units on record now' : 'Units at the start of the month',
-				value: numberFmt.format(label === 'Current' ? inventorySummary.currentCount : inventorySummary.eomCount)
-			},
-			fields: [
-				{ label: 'Current count', value: numberFmt.format(inventorySummary.currentCount) },
-				{ label: 'Starting count', value: numberFmt.format(inventorySummary.eomCount) },
-				{ label: 'Donated units', value: numberFmt.format(inventorySummary.donations ?? 0) },
-				{ label: 'Required items', value: numberFmt.format(inventorySummary.requiredCount ?? 0) },
-				{ label: 'Low on stock', value: numberFmt.format(inventorySummary.lowStockCount ?? 0) },
-				{ label: 'Out of stock', value: numberFmt.format(inventorySummary.outOfStockCount ?? 0) },
-				{ label: 'Units added by adjustment', value: numberFmt.format(inventorySummary.stockAdjustmentsAdded ?? 0) },
-				{ label: 'Units removed by adjustment', value: numberFmt.format(inventorySummary.stockAdjustmentsDeducted ?? 0) }
-			]
-		};
-	}
 
-	const trustLine = (s: { requestsTotal?: number; incidents?: number; trustTierLabel?: string }) => ({
-		meta: `${s.requestsTotal ?? 0} requests · ${s.incidents ?? 0} incidents`,
-		...(s.trustTierLabel ? { badge: { label: s.trustTierLabel, tone: 'neutral' as const } } : {})
-	});
 
 	/** yyyy-mm-dd in the user's own timezone; toISOString() is UTC and can shift the day. */
 	function localISO(d: Date): string {
@@ -270,29 +250,120 @@
 		scheduleLoad();
 	}
 
+	/** ‹ and ›: step a month back or forward from the month on screen. */
 	function shiftMonth(delta: number): void {
-		const [y, m] = selectedMonth.split('-').map(Number);
+		const base = datePreset === 'month' ? selectedMonth : (customTo || todayISO()).slice(0, 7);
+		const [y, m] = base.split('-').map(Number);
 		applyMonth(localISO(new Date(y, m - 1 + delta, 1)).slice(0, 7));
 	}
+
+	const canGoForward = $derived(
+		datePreset === 'month' ? selectedMonth < todayISO().slice(0, 7) : (customTo || todayISO()).slice(0, 7) < todayISO().slice(0, 7)
+	);
+
+	// Period menu: closes on a click outside it or Escape.
+	let showPeriodMenu = $state(false);
+	let periodMenuEl = $state<HTMLElement | null>(null);
+	$effect(() => {
+		if (!showPeriodMenu) return;
+		const onDown = (e: PointerEvent) => {
+			if (periodMenuEl && !periodMenuEl.contains(e.target as Node)) showPeriodMenu = false;
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') showPeriodMenu = false;
+		};
+		document.addEventListener('pointerdown', onDown);
+		document.addEventListener('keydown', onKey);
+		return () => {
+			document.removeEventListener('pointerdown', onDown);
+			document.removeEventListener('keydown', onKey);
+		};
+	});
 
 	function formatRangeLabel(): string {
 		if (datePreset === 'today') return 'Today';
 		if (datePreset === 'month') return monthLabel(selectedMonth);
-		if (datePreset === 'last7') return 'Last 7 Days';
-		if (datePreset === 'mtd') return 'Month-to-Date';
+		if (datePreset === 'last7') return 'Last 7 days';
+		if (datePreset === 'mtd') return `${monthLabel(todayISO().slice(0, 7))} so far`;
 		if (customFrom && customTo) {
-			const fromLabel = new Date(customFrom).toLocaleDateString();
-			const toLabel = new Date(customTo).toLocaleDateString();
+			const fromLabel = formatDate(customFrom + 'T00:00:00');
+			const toLabel = formatDate(customTo + 'T00:00:00');
 			return `${fromLabel} to ${toLabel}`;
 		}
 		return 'Custom Range';
 	}
 
-	const selectedRange = $derived.by((): { from: string; to: string } | null => {
-		if (datePreset === 'last7') return { from: daysAgoISO(7), to: todayISO() };
-		if (customFrom && customTo) return { from: customFrom, to: customTo };
-		return null;
+
+	/** Period and filters shared by the table reports. */
+	const scope = $derived<ReportScope>({
+		period,
+		from: customFrom || undefined,
+		to: customTo || undefined,
+		classCodeId: selectedClassCodeId || undefined,
+		instructorId: selectedInstructorId || undefined,
+		studentId: selectedStudentId || undefined,
+		custodianId: selectedCustodianId || undefined
 	});
+	/** Changes when the page reloads after a live change, so the tables reload too. */
+	const refreshKey = $derived(report?.meta?.generatedAt ?? null);
+	const rangeSlug = $derived(`${customFrom || daysAgoISO(7)}-to-${customTo || todayISO()}`);
+	const activeFilterCount = $derived(
+		[selectedClassCodeId, selectedInstructorId, selectedStudentId, selectedCustodianId].filter(Boolean).length
+	);
+	function clearFilters(): void {
+		selectedClassCodeId = '';
+		selectedInstructorId = '';
+		selectedStudentId = '';
+		selectedCustodianId = '';
+	}
+	/** "all classes" or what the filters narrow the page to. */
+	const scopeLabel = $derived.by(() => {
+		const parts: string[] = [];
+		const cls = classCodes.find((c) => String(c.id) === selectedClassCodeId);
+		if (cls) parts.push(`${cls.courseCode} - ${cls.section}`);
+		const inst = instructors.find((u) => String(u.id) === selectedInstructorId);
+		if (inst) parts.push(`${inst.firstName} ${inst.lastName}`);
+		const stud = students.find((u) => String(u.id) === selectedStudentId);
+		if (stud) parts.push(`${stud.firstName} ${stud.lastName}`);
+		const cust = custodians.find((u) => String(u.id) === selectedCustodianId);
+		if (cust) parts.push(`handled by ${cust.firstName} ${cust.lastName}`);
+		if (parts.length) return parts.join(' · ');
+		return isInstructor ? 'all my classes' : 'all classes';
+	});
+	/** Equipment list: none available first, then running low. */
+	const reorderRows = $derived(
+		[...(report?.inventory?.stockAlerts ?? [])].sort((a, b) => (a.status === b.status ? 0 : a.status === 'out' ? -1 : 1))
+	);
+	let reorderPage = $state(1);
+	let reorderOpen = $state<string | null>(null);
+	let reorderDetail = $state.raw<PanelDetail | null>(null);
+	function showReorder(a: (typeof reorderRows)[number]): void {
+		reorderOpen = String(a._id);
+		reorderDetail = {
+			title: titleCase(a.itemName ?? a.name),
+			subtitle: [a.specification, a.category].filter(Boolean).join(' · '),
+			media: { kind: 'equipment', id: String(a._id), name: titleCase(a.itemName ?? a.name), picture: a.picture ?? null },
+			badge: { label: a.status === 'out' ? 'None available' : 'Running low', cls: a.status === 'out' ? statusBadge('overdue') : statusBadge('pending_instructor') },
+			sections: [
+				{
+					title: 'Right now',
+					rows: [
+						{ label: 'On the shelf', value: String(a.onShelf ?? a.quantity), tone: (a.onShelf ?? a.quantity) ? undefined : 'red' },
+						{ label: 'Borrowed', value: String(a.onLoan ?? 0) }
+					]
+				}
+			],
+			action: { label: 'Open this equipment in the inventory', href: `${roleBase}/inventory?item=${a.itemId ?? a._id}` }
+		};
+	}
+	const topCategory = $derived(
+		[...(report?.inventory?.valuation?.categories ?? [])].sort((a, b) => b.value - a.value)[0] ?? null
+	);
+	function downloadReorder(): void {
+		downloadCsv(`running-out-${rangeSlug}.csv`, ['Equipment', 'Category', 'On the shelf', 'Borrowed', 'Status'],
+			reorderRows.map((a) => [(a.itemName ?? a.name) + (a.specification ? ` · ${a.specification}` : ''), a.category, a.onShelf ?? a.quantity, a.onLoan ?? 0, a.status === 'out' ? 'None available' : 'Running low']));
+	}
+	const pesoFmt = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 0 });
 
 	const exportUserName = $derived.by(() => {
 		const u = $user;
@@ -352,7 +423,8 @@
 		}, 150);
 	}
 
-	async function loadReport(forceRefresh = false): Promise<void> {
+	/** `background`: the report is already on screen; refresh without skeletons. */
+	async function loadReport(forceRefresh = false, background = false): Promise<void> {
 		if (!browser) return;
 		error = null;
 
@@ -360,7 +432,7 @@
 
 		try {
 			// 1. Overview
-			if (forceRefresh || !summaryReport) {
+			if (!background && (forceRefresh || !summaryReport)) {
 				overviewLoading = true;
 			}
 			const overviewResult = await Promise.allSettled([
@@ -382,9 +454,6 @@
 
 			// 2. Full report. Every tab reads the same payload, so fetch it once.
 			if (forceRefresh || !hasCache) {
-				borrowingLoading = true;
-				inventoryLoading = true;
-				studentRiskLoading = true;
 			}
 			const [fullResult] = await Promise.allSettled([
 				fetchAnalytics({
@@ -409,9 +478,6 @@
 			toastStore.error(error, 'Analytics');
 		} finally {
 			overviewLoading = false;
-			borrowingLoading = false;
-			inventoryLoading = false;
-			studentRiskLoading = false;
 			loading = false;
 		}
 	}
@@ -422,23 +488,8 @@
 			0
 		) ?? 0
 	);
-	const returnedCount = $derived(
-		(report?.borrowRequests ?? summaryReport?.borrowRequests)?.statusBreakdown?.find(
-			(s) => s.status === 'returned'
-		)?.count ?? 0
-	);
 	const overdueCount = $derived(
 		report?.borrowRequests?.overdueCount ?? summaryReport?.borrowRequests?.overdueCount ?? 0
-	);
-	const returnRate = $derived(
-		totalRequests > 0 ? Math.round((returnedCount / totalRequests) * 100) : 0
-	);
-	const borrowingAvg = $derived(
-		(report?.borrowRequests ?? summaryReport?.borrowRequests)?.borrowingAverages ?? {
-			avgItemsPerRequest: 0,
-			avgQuantityPerRequest: 0,
-			totalRequests: 0
-		}
 	);
 	const inventorySummary = $derived(
 		(report?.inventory ?? summaryReport?.inventory)?.summary ?? {
@@ -450,252 +501,28 @@
 			lowStockCount: 0
 		}
 	);
-	const inventoryVarianceRows = $derived(
-		(report?.inventory.eomVariance ?? [])
-			.filter((item) => item.variance !== 0)
-			.slice()
-			.sort((a, b) => Math.abs(b.variance) - Math.abs(a.variance) || b.variance - a.variance)
-	);
-	const inventoryOverTotal = $derived(
-		inventoryVarianceRows.reduce((sum, item) => (item.variance > 0 ? sum + item.variance : sum), 0)
-	);
-	const inventoryShortTotal = $derived(
-		inventoryVarianceRows.reduce((sum, item) => (item.variance < 0 ? sum + item.variance : sum), 0)
-	);
-	const studentTrustScores = $derived(
-		(report?.studentRisk.trustScores ?? [])
-			.filter((student) => typeof student.trustScore === 'number')
-			.slice()
-			.sort((a, b) => (a.trustScore ?? 0) - (b.trustScore ?? 0))
-	);
-	const averageTrustScore = $derived(
-		studentTrustScores.length > 0
-			? Math.round(
-					studentTrustScores.reduce((sum, student) => sum + (student.trustScore ?? 0), 0) /
-						studentTrustScores.length
-				)
-			: 0
-	);
 	const topBorrowedOverview = $derived(
 		((report?.borrowRequests ?? summaryReport?.borrowRequests)?.itemsBorrowed ?? []).slice(0, 6)
 	);
-	const filteredBorrowedItemTotals = $derived.by(() => {
-		const items = report?.borrowRequests.itemsBorrowed ?? [];
-		const query = borrowedItemsQuery.trim().toLowerCase();
-		if (!query) return items;
-		return items.filter((item) =>
-			[item.name, item.category].some((value) => (value ?? '').toLowerCase().includes(query))
-		);
-	});
-	const filteredBorrowedItems = $derived.by(() => {
-		const items = report?.borrowRequests.itemEntries ?? [];
-		const query = borrowedItemsQuery.trim().toLowerCase();
-		if (!query) return items;
-		return items.filter((item) =>
-			[
-				item.name,
-				item.category,
-				item.studentName,
-				item.studentEmail,
-				item.requestId,
-				item.requestStatus
-			].some((value) => (value ?? '').toLowerCase().includes(query))
-		);
-	});
-	const filteredBorrowers = $derived.by(() => {
-		const borrowers = report?.borrowRequests.borrowers ?? [];
-		const query = borrowersQuery.trim().toLowerCase();
-		if (!query) return borrowers;
-		return borrowers.filter(
-			(borrower) =>
-				borrower.studentName.toLowerCase().includes(query) ||
-				borrower.studentEmail.toLowerCase().includes(query)
-		);
-	});
-	const filteredInventoryVarianceRows = $derived.by(() => {
-		const query = inventoryItemsQuery.trim().toLowerCase();
-		// Start from the canonical variance rows (already excludes zero-variance)
-		let rows = inventoryVarianceRows.slice();
-		// Apply Over/Under filter
-		if (inventoryVarianceFilter === 'over') {
-			rows = rows.filter((r) => r.variance > 0);
-		} else if (inventoryVarianceFilter === 'under') {
-			rows = rows.filter((r) => r.variance < 0);
-		}
-		if (!query) return rows;
-		return rows.filter((item) =>
-			[
-				item.name,
-				item.category,
-				String(item.quantity),
-				String(item.eomCount),
-				String(item.variance)
-			].some((value) => value.toLowerCase().includes(query))
-		);
-	});
-	const filteredRelatedRequestRows = $derived.by(() => {
-		const query = relatedRequestsQuery.trim().toLowerCase();
-		const drivers = report?.inventory.varianceDrivers ?? [];
-		const driverById = new Map(drivers.map((driver) => [driver.id, driver]));
-		// Only include variance items that have a related driver with a real request context
-		const candidates = inventoryVarianceRows.filter((item) => {
-			const driver = driverById.get(item._id);
-			if (!driver) return false;
-			// Consider a driver "related" if it has a latestRequestId or at least one recorded request
-			if (driver.latestRequestId && driver.latestRequestId.trim() !== '') return true;
-			if ((driver.requestCount ?? 0) > 0) return true;
-			return false;
-		});
-		if (!query) return candidates;
-		return candidates.filter((item) => {
-			const driver = driverById.get(item._id);
-			return [
-				item.name,
-				item.category,
-				driver?.studentName ?? '',
-				driver?.latestRequestId ?? '',
-				driver?.latestRequestStatus ?? '',
-				String(driver?.requestCount ?? ''),
-				String(driver?.totalBorrowedQuantity ?? '')
-			].some((value) => value.toLowerCase().includes(query));
-		});
-	});
-	const varianceItemsTotalPages = $derived(
-		Math.max(1, Math.ceil(filteredInventoryVarianceRows.length / INVENTORY_PAGE_SIZE))
+
+
+
+
+
+
+
+	/** Headline numbers: the register summary (same figures as Borrowing → All borrowing). */
+	const kpiReport = reportTable<RegisterReport>(() => reportTableUrl('register', scope, { per_page: 5 }), () => refreshKey);
+	const kpi = $derived(kpiReport.data?.summary ?? null);
+
+	/** Pieces borrowed in the period (all items, all requests). */
+	const unitsBorrowed = $derived(
+		((report?.borrowRequests ?? summaryReport?.borrowRequests)?.itemsBorrowed ?? []).reduce((n, i) => n + (i.totalQuantity ?? 0), 0)
 	);
-	const paginatedVarianceItems = $derived.by(() => {
-		const start = (varianceItemsPage - 1) * INVENTORY_PAGE_SIZE;
-		return filteredInventoryVarianceRows.slice(start, start + INVENTORY_PAGE_SIZE);
-	});
-	const relatedRequestsTotalPages = $derived(
-		Math.max(1, Math.ceil(filteredRelatedRequestRows.length / INVENTORY_PAGE_SIZE))
-	);
-	const paginatedRelatedRequestRows = $derived.by(() => {
-		const start = (relatedRequestsPage - 1) * INVENTORY_PAGE_SIZE;
-		return filteredRelatedRequestRows.slice(start, start + INVENTORY_PAGE_SIZE);
-	});
-
-	function buildPaginationTokens(current: number, total: number): Array<number | 'ellipsis'> {
-		if (total <= 7) {
-			return Array.from({ length: total }, (_, i) => i + 1);
-		}
-
-		// For larger totals, show current page + 2 neighbors on each side + always first and last
-		const tokens = new Set<number>();
-		tokens.add(1);
-		tokens.add(total);
-
-		// Add current and neighbors (2 on each side)
-		for (let i = Math.max(1, current - 2); i <= Math.min(total, current + 2); i++) {
-			tokens.add(i);
-		}
-
-		// Convert to sorted array
-		const sorted = Array.from(tokens).sort((a, b) => a - b);
-		const result: Array<number | 'ellipsis'> = [];
-
-		// Build result with ellipsis between gaps
-		for (let i = 0; i < sorted.length; i++) {
-			if (i > 0 && sorted[i] - sorted[i - 1] > 1) {
-				result.push('ellipsis');
-			}
-			result.push(sorted[i]);
-		}
-
-		return result;
-	}
-
-	const varianceItemsPageTokens = $derived(
-		buildPaginationTokens(varianceItemsPage, varianceItemsTotalPages)
-	);
-	const relatedRequestsPageTokens = $derived(
-		buildPaginationTokens(relatedRequestsPage, relatedRequestsTotalPages)
-	);
-
-	// Borrowing Analytics Pagination
-	const borrowedRowCount = $derived(
-		borrowedView === 'item' ? filteredBorrowedItemTotals.length : filteredBorrowedItems.length
-	);
-	const borrowedItemsTotalPages = $derived(
-		Math.max(1, Math.ceil(borrowedRowCount / INVENTORY_PAGE_SIZE))
-	);
-	const paginatedBorrowedItems = $derived.by(() => {
-		const start = (borrowedItemsPage - 1) * INVENTORY_PAGE_SIZE;
-		return filteredBorrowedItems.slice(start, start + INVENTORY_PAGE_SIZE);
-	});
-	const paginatedBorrowedItemTotals = $derived.by(() => {
-		const start = (borrowedItemsPage - 1) * INVENTORY_PAGE_SIZE;
-		return filteredBorrowedItemTotals.slice(start, start + INVENTORY_PAGE_SIZE);
-	});
-	const borrowedItemsPageTokens = $derived(
-		buildPaginationTokens(borrowedItemsPage, borrowedItemsTotalPages)
-	);
-
-	const borrowersTotalPages = $derived(
-		Math.max(1, Math.ceil(filteredBorrowers.length / INVENTORY_PAGE_SIZE))
-	);
-	const paginatedBorrowers = $derived.by(() => {
-		const start = (borrowersPage - 1) * INVENTORY_PAGE_SIZE;
-		return filteredBorrowers.slice(start, start + INVENTORY_PAGE_SIZE);
-	});
-	const borrowersPageTokens = $derived(buildPaginationTokens(borrowersPage, borrowersTotalPages));
-
-	// Filter student trust scores
-	const filteredStudentTrustScores = $derived.by(() => {
-		const query = studentTrustQuery.trim().toLowerCase();
-		if (!query) return studentTrustScores;
-		return studentTrustScores.filter((student) =>
-			[
-				student.studentName ?? '',
-				student.studentEmail ?? '',
-				student.trustTierLabel ?? '',
-				student.trustTier ?? ''
-			].some((value) => value.toLowerCase().includes(query))
-		);
-	});
-
-	// Student Trust Pagination
-	const studentTrustTotalPages = $derived(
-		Math.max(1, Math.ceil(filteredStudentTrustScores.length / INVENTORY_PAGE_SIZE))
-	);
-	const paginatedStudentTrustScores = $derived.by(() => {
-		const start = (studentTrustPage - 1) * INVENTORY_PAGE_SIZE;
-		return filteredStudentTrustScores.slice(start, start + INVENTORY_PAGE_SIZE);
-	});
-	const studentTrustPageTokens = $derived(
-		buildPaginationTokens(studentTrustPage, studentTrustTotalPages)
-	);
-
 	const topBorrowedMax = $derived(
 		topBorrowedOverview.length > 0
 			? Math.max(...topBorrowedOverview.map((item) => item.totalQuantity), 1)
 			: 1
-	);
-	const trustTierBreakdown = $derived.by(() => {
-		const tiers: Array<{ key: string; label: string; count: number; color: string }> = [
-			{ key: 'excellent', label: 'Excellent', count: 0, color: 'bg-emerald-500' },
-			{ key: 'good', label: 'Good', count: 0, color: 'bg-pink-500' },
-			{ key: 'fair', label: 'Fair', count: 0, color: 'bg-amber-500' },
-			{ key: 'poor', label: 'Poor', count: 0, color: 'bg-orange-500' },
-			{ key: 'critical', label: 'Critical', count: 0, color: 'bg-rose-500' }
-		];
-		for (const student of studentTrustScores) {
-			const idx = tiers.findIndex((tier) => tier.key === (student.trustTier ?? ''));
-			if (idx >= 0) tiers[idx].count += 1;
-		}
-		return tiers;
-	});
-	const trustTierMax = $derived(
-		trustTierBreakdown.length > 0 ? Math.max(...trustTierBreakdown.map((tier) => tier.count), 1) : 1
-	);
-	const inventoryCompareMax = $derived(
-		Math.max(
-			inventorySummary.currentCount,
-			inventorySummary.eomCount,
-			inventoryOverTotal,
-			Math.abs(inventoryShortTotal),
-			1
-		)
 	);
 
 	function getBorrowStatusColor(status: string): string {
@@ -723,49 +550,26 @@
 			.sort((a, b) => b.count - a.count);
 	});
 
-	const statusDonutStyle = $derived.by(() => {
-		if (statusChartSeries.length === 0) return 'conic-gradient(#e5e7eb 0 360deg)';
-		let offset = 0;
-		const parts: string[] = [];
-		for (const slice of statusChartSeries) {
-			const next = offset + slice.pct;
-			parts.push(`${slice.color} ${offset}% ${next}%`);
-			offset = next;
-		}
-		return `conic-gradient(${parts.join(', ')})`;
-	});
 
-	function getTrustTierClasses(tier?: string): string {
-		if (tier === 'excellent') return 'bg-emerald-100 text-emerald-700';
-		if (tier === 'good') return 'bg-green-100 text-green-700';
-		if (tier === 'fair') return 'bg-amber-100 text-amber-700';
-		if (tier === 'poor') return 'bg-orange-100 text-orange-700';
-		if (tier === 'critical') return 'bg-rose-100 text-rose-700';
-		return 'bg-gray-100 text-gray-700';
-	}
 
-	function getTrustBarClasses(score?: number): string {
-		if ((score ?? 0) >= 90) return 'bg-emerald-500';
-		if ((score ?? 0) >= 75) return 'bg-green-500';
-		if ((score ?? 0) >= 60) return 'bg-amber-500';
-		if ((score ?? 0) >= 40) return 'bg-orange-500';
-		return 'bg-rose-500';
-	}
 
-	function getTrustScoreTextClass(tier?: string): string {
-		if (tier === 'excellent') return 'text-emerald-700';
-		if (tier === 'good') return 'text-pink-700';
-		if (tier === 'fair') return 'text-amber-700';
-		if (tier === 'poor') return 'text-orange-700';
-		if (tier === 'critical') return 'text-red-700';
-		return 'text-gray-900';
-	}
 
 	onMount(() => {
 		hasMounted = true;
 		// Load dropdown options asynchronously
 		void (async () => {
 			try {
+				if (isInstructor) {
+					// Their classes, and the students enrolled in them.
+					const res = await fetch('/api/class-codes/my-classes', { credentials: 'include' });
+					const mine = res.ok ? ((await res.json()).classCodes ?? []) : [];
+					classCodes = mine;
+					const enrolled = new Set<string>(mine.flatMap((c: { studentIds?: string[] }) => c.studentIds ?? []));
+					const studRes = await usersAPI.getAll({ role: 'student', limit: 1000 });
+					students = studRes.users.filter((u) => enrolled.has(String(u.id)));
+					return;
+				}
+
 				const classRes = await classCodesAPI.getAll({ limit: 1000 });
 				classCodes = classRes.classCodes;
 
@@ -783,14 +587,18 @@
 		})();
 
 		// Deep link: ?tab=<id> opens that tab (e.g. dashboard "Details" links).
-		const TABS: Tab[] = ['overview', 'borrowing', 'inventory', 'returns', 'students', 'processed', 'walk-in'];
-		const tabParam = get(page).url.searchParams.get('tab') as Tab | null;
-		if (tabParam && TABS.includes(tabParam)) activeTab = tabParam;
+		const tabParam = get(page).url.searchParams.get('tab');
+		if (tabParam) {
+			activeTab = toTab(tabParam);
+			if (tabParam === 'returns' || tabParam === 'processed' || tabParam === 'walk-in') borrowView = 'register';
+		}
 
 		// Inventory figures are compared against the shelf, so a deep link to it
 		// always revalidates; otherwise the cached report is fine until a change.
 		if (!initialReport || tabParam === 'inventory') {
 			void loadReport(tabParam === 'inventory');
+		} else if (initialFromServer) {
+			void loadReport(false, true);
 		}
 		unsubscribeSSE = subscribeToAnalyticsChanges(() => scheduleLoad(true));
 		return () => {
@@ -809,83 +617,28 @@
 		}
 	});
 
-	$effect(() => {
-		inventoryItemsQuery;
-		varianceItemsPage = 1;
-	});
-
-	$effect(() => {
-		inventoryVarianceFilter;
-		varianceItemsPage = 1;
-	});
-
-	$effect(() => {
-		relatedRequestsQuery;
-		relatedRequestsPage = 1;
-	});
-
-	$effect(() => {
-		borrowedItemsQuery;
-		borrowedView;
-		borrowedItemsPage = 1;
-	});
-
-	$effect(() => {
-		borrowersQuery;
-		borrowersPage = 1;
-	});
-
-	$effect(() => {
-		studentTrustQuery;
-		studentTrustPage = 1;
-	});
-
-	$effect(() => {
-		filteredInventoryVarianceRows.length;
-		if (varianceItemsPage > varianceItemsTotalPages) {
-			varianceItemsPage = varianceItemsTotalPages;
-		}
-	});
-
-	$effect(() => {
-		filteredRelatedRequestRows.length;
-		if (relatedRequestsPage > relatedRequestsTotalPages) {
-			relatedRequestsPage = relatedRequestsTotalPages;
-		}
-	});
-
-	$effect(() => {
-		borrowedRowCount;
-		if (borrowedItemsPage > borrowedItemsTotalPages) {
-			borrowedItemsPage = borrowedItemsTotalPages;
-		}
-	});
-
-	$effect(() => {
-		filteredBorrowers.length;
-		if (borrowersPage > borrowersTotalPages) {
-			borrowersPage = borrowersTotalPages;
-		}
-	});
-
-	$effect(() => {
-		filteredStudentTrustScores.length;
-		if (studentTrustPage > studentTrustTotalPages) {
-			studentTrustPage = studentTrustTotalPages;
-		}
-	});
+	rememberView(() => ({
+		activeTab,
+		borrowView,
+		equipView,
+		peopleView,
+		period,
+		datePreset,
+		customFrom,
+		customTo,
+		selectedMonth,
+		selectedClassCodeId,
+		selectedInstructorId,
+		selectedStudentId,
+		selectedCustodianId
+	}));
 
 	// ─── Export ───────────────────────────────────────────────────────────
 
 	let exporting = $state(false);
 
-	const EXPORT_SECTIONS: ExportSection[] = [
-		{ id: 'overview', label: 'Overview', description: 'Totals, top items, status count, overdue list' },
-		{ id: 'borrowing', label: 'Borrowing Analytics', description: 'Time charts, borrower metrics, individual transactions' },
-		{ id: 'inventory', label: 'Inventory', description: 'EOM Variance, damage rates, alert logs, required counts' },
-		{ id: 'students', label: 'Student Risk', description: 'Trust scores, risk tiers, repeat offender profiles' },
-		{ id: 'walk-in', label: 'Walk-in Transactions', description: 'Desk walk-in checkouts to students and guests' }
-	];
+	// What each section contains; the Excel and PDF files are built from the same list.
+	const EXPORT_SECTIONS: ExportSection[] = EXPORT_SECTION_LIST;
 
 	const classOptions = $derived(
 		classCodes.map((c) => ({ id: c.id, label: `${c.courseCode} - ${c.section} (${c.code})` }))
@@ -935,13 +688,25 @@
 					? `${cfg.customFrom} – ${cfg.customTo}`
 					: formatRangeLabel();
 			const u = get(user);
+			if (cfg.format === 'pdf') {
+				printAnalyticsPdf({
+					report: data,
+					rangeLabel,
+					filtersLabel: data?.meta?.filtersLabel ?? 'All',
+					userName: u ? `${u.firstName} ${u.lastName}`.trim() : '',
+					sections: cfg.sections
+				});
+				toastStore.success('Report ready. Choose "Save as PDF" in the print window.');
+				showExportModal = false;
+				return;
+			}
 			await downloadAnalyticsExcel({
 				report: data,
 				rangeLabel,
 				filtersLabel: data?.meta?.filtersLabel ?? 'All',
 				userName: u ? `${u.firstName} ${u.lastName}`.trim().toUpperCase() : '',
 				sections: cfg.sections,
-				fileName: `chtm-cooks-analytics-${new Date().toISOString().slice(0, 10)}.xlsx`
+				fileName: `chtm-cooks-analytics-${todayISO()}.xlsx`
 			});
 			toastStore.success('Report exported as Excel file');
 			showExportModal = false;
@@ -958,1283 +723,363 @@
 	{#if documentTitle}<title>{documentTitle}</title>{/if}
 </svelte:head>
 
-<div class="space-y-6">
-	<!-- Header -->
-	<div class="flex items-start justify-between gap-4" data-tour={tour('header')}>
-		<div>
+<div class="space-y-5">
+	<!-- Header: title, then period, filters and export in one row -->
+	<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between" data-tour={tour('header')}>
+		<div class="min-w-0">
 			<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">{title}</h1>
-			<p class="mt-1 text-sm text-gray-500">
-				{subtitle}
-			</p>
+			<p class="mt-1 text-sm text-gray-600">{formatRangeLabel()} · {scopeLabel}</p>
 		</div>
-		<button
-			onclick={() => {
-				if (report) openExportModal();
-			}}
-			disabled={!report || exporting}
-			class="flex shrink-0 items-center gap-2 rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-50"
-		>
-			<Download size={15} />
-			Export Excel
-		</button>
+		<div class="flex flex-wrap items-center gap-2" data-tour={tour('filters')}>
+			<div class="relative flex items-center gap-1.5" bind:this={periodMenuEl}>
+				<button type="button" onclick={() => shiftMonth(-1)} class="flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50" aria-label="Previous month">‹</button>
+				<button
+					type="button"
+					onclick={() => (showPeriodMenu = !showPeriodMenu)}
+					aria-expanded={showPeriodMenu}
+					aria-haspopup="true"
+					class="flex min-h-10 items-center gap-2 rounded-lg border border-gray-300 bg-white px-3.5 text-sm font-semibold text-gray-800 hover:bg-gray-50"
+				>
+					{formatRangeLabel()}
+					<ChevronDown size={14} class="text-gray-600" />
+				</button>
+				<button type="button" onclick={() => shiftMonth(1)} disabled={!canGoForward} class="flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-40" aria-label="Next month">›</button>
+
+				{#if showPeriodMenu}
+					<div class="absolute top-full left-0 z-30 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-gray-200 bg-white p-2 shadow-lg" role="menu">
+						{#each [{ id: 'today', label: 'Today' }, { id: 'last7', label: 'Last 7 days' }, { id: 'mtd', label: 'This month so far' }, { id: 'month', label: 'A whole month' }, { id: 'custom', label: 'Custom dates' }] as option}
+							<button
+								type="button"
+								role="menuitemradio"
+								aria-checked={datePreset === option.id}
+								onclick={() => {
+									applyPreset(option.id as DatePreset);
+									if (option.id !== 'month' && option.id !== 'custom') showPeriodMenu = false;
+								}}
+								class="flex min-h-10 w-full items-center justify-between rounded-lg px-3 text-left text-sm {datePreset === option.id ? 'bg-pink-50 font-semibold text-pink-700' : 'text-gray-700 hover:bg-gray-50'}"
+							>
+								{option.label}
+								{#if datePreset === option.id}<Check size={15} />{/if}
+							</button>
+						{/each}
+						{#if datePreset === 'month'}
+							<div class="mt-1 border-t border-gray-100 px-3 pt-3 pb-1">
+								<input type="month" value={selectedMonth} max={todayISO().slice(0, 7)} onchange={(e) => { applyMonth(e.currentTarget.value); showPeriodMenu = false; }} aria-label="Month" class="min-h-10 w-full rounded-lg border border-gray-300 px-3 text-sm" />
+							</div>
+						{:else if datePreset === 'custom'}
+							<div class="mt-1 grid grid-cols-2 gap-2 border-t border-gray-100 px-3 pt-3 pb-1">
+								<label class="text-xs font-semibold text-gray-600">From
+									<input type="date" bind:value={customFrom} onchange={() => scheduleLoad()} class="mt-1 min-h-10 w-full rounded-lg border border-gray-300 px-2 text-sm font-normal" />
+								</label>
+								<label class="text-xs font-semibold text-gray-600">To
+									<input type="date" bind:value={customTo} onchange={() => scheduleLoad()} class="mt-1 min-h-10 w-full rounded-lg border border-gray-300 px-2 text-sm font-normal" />
+								</label>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+			<button
+				type="button"
+				onclick={() => (showFilters = !showFilters)}
+				aria-expanded={showFilters}
+				class="flex min-h-10 items-center gap-2 rounded-lg border px-3.5 text-sm font-semibold transition-colors {showFilters || activeFilterCount > 0
+					? 'border-pink-300 bg-pink-50 text-pink-700'
+					: 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'}"
+			>
+				Filters{#if activeFilterCount > 0}<span class="rounded-full bg-pink-600 px-1.5 text-xs text-white">{activeFilterCount}</span>{/if}
+			</button>
+			<button
+				onclick={() => {
+					if (report) openExportModal();
+				}}
+				disabled={!report || exporting}
+				class="flex min-h-10 shrink-0 items-center gap-2 rounded-lg bg-pink-600 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-50"
+			>
+				Export
+			</button>
+		</div>
 	</div>
 
-	<div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm space-y-4" data-tour={tour('filters')}>
-		<div class="flex flex-wrap items-center gap-3">
-			<span class="text-sm font-semibold text-gray-700">Date Range:</span>
-			{#each [{ id: 'today', label: 'Today' }, { id: 'last7', label: 'Last 7 Days' }, { id: 'mtd', label: 'Month-to-Date' }, { id: 'month', label: 'By Month' }, { id: 'custom', label: 'Custom' }] as option}
-				<button
-					onclick={() => applyPreset(option.id as DatePreset)}
-					class="rounded-lg px-4 py-2 text-sm font-medium transition {datePreset === option.id
-						? 'bg-pink-600 text-white shadow-sm'
-						: 'bg-gray-100 text-gray-700 hover:bg-gray-200'}"
-				>
-					{option.label}
-				</button>
-			{/each}
-		</div>
-		{#if datePreset === 'month'}
-			<div class="flex flex-wrap items-center gap-2">
-				<button
-					type="button"
-					onclick={() => shiftMonth(-1)}
-					class="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
-					aria-label="Previous month"
-				>‹</button>
-				<input
-					type="month"
-					value={selectedMonth}
-					max={todayISO().slice(0, 7)}
-					onchange={(e) => applyMonth(e.currentTarget.value)}
-					aria-label="Month"
-					class="rounded-lg border border-gray-300 px-3 py-2 text-sm"
-				/>
-				<button
-					type="button"
-					onclick={() => shiftMonth(1)}
-					disabled={selectedMonth >= todayISO().slice(0, 7)}
-					class="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-40"
-					aria-label="Next month"
-				>›</button>
-				<span class="text-sm font-medium text-gray-700">{monthLabel(selectedMonth)}</span>
-			</div>
-		{/if}
-		{#if datePreset === 'custom'}
-			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-				<div>
-					<label for="custom-from" class="block text-xs font-medium text-gray-700">From</label>
-					<input
-						id="custom-from"
-						type="date"
-						bind:value={customFrom}
-						onchange={() => scheduleLoad()}
-						class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-					/>
-				</div>
-				<div>
-					<label for="custom-to" class="block text-xs font-medium text-gray-700">To</label>
-					<input
-						id="custom-to"
-						type="date"
-						bind:value={customTo}
-						onchange={() => scheduleLoad()}
-						class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-					/>
-				</div>
-			</div>
-		{/if}
-
-		<div class="border-t border-gray-100 pt-4">
-			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-				<div>
-					<label for="filter-class" class="block text-xs font-semibold uppercase tracking-wider text-gray-500">Class / Section</label>
-					<select id="filter-class" bind:value={selectedClassCodeId} class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 shadow-sm focus:border-pink-500 focus:outline-none focus:ring-1 focus:ring-pink-500">
-						<option value="">All Classes</option>
+	{#if showFilters}
+		<div class="rounded-xl border border-gray-200 bg-white p-4">
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 {isInstructor ? 'lg:grid-cols-2' : 'lg:grid-cols-4'}">
+				<label class="block">
+					<span class="text-xs font-semibold text-gray-600">Class</span>
+					<select bind:value={selectedClassCodeId} class="mt-1 min-h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-700 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none">
+						<option value="">{isInstructor ? 'All my classes' : 'All classes'}</option>
 						{#each classCodes as classCode}
 							<option value={classCode.id}>{classCode.courseCode} - {classCode.section} ({classCode.code})</option>
 						{/each}
 					</select>
-				</div>
-				<div>
-					<label for="filter-instructor" class="block text-xs font-semibold uppercase tracking-wider text-gray-500">Instructor</label>
-					<select id="filter-instructor" bind:value={selectedInstructorId} class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 shadow-sm focus:border-pink-500 focus:outline-none focus:ring-1 focus:ring-pink-500">
-						<option value="">All Instructors</option>
-						{#each instructors as instructor}
-							<option value={instructor.id}>{instructor.firstName} {instructor.lastName}</option>
-						{/each}
-					</select>
-				</div>
-				<div>
-					<label for="filter-student" class="block text-xs font-semibold uppercase tracking-wider text-gray-500">Student</label>
-					<select id="filter-student" bind:value={selectedStudentId} class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 shadow-sm focus:border-pink-500 focus:outline-none focus:ring-1 focus:ring-pink-500">
-						<option value="">All Students</option>
+				</label>
+				{#if !isInstructor}
+					<label class="block">
+						<span class="text-xs font-semibold text-gray-600">Instructor</span>
+						<select bind:value={selectedInstructorId} class="mt-1 min-h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-700 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none">
+							<option value="">All instructors</option>
+							{#each instructors as instructor}
+								<option value={instructor.id}>{instructor.firstName} {instructor.lastName}</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
+				<label class="block">
+					<span class="text-xs font-semibold text-gray-600">Student</span>
+					<select bind:value={selectedStudentId} class="mt-1 min-h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-700 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none">
+						<option value="">All students</option>
 						{#each students as student}
 							<option value={student.id}>{student.firstName} {student.lastName}</option>
 						{/each}
 					</select>
-				</div>
-				<div>
-					<label for="filter-custodian" class="block text-xs font-semibold uppercase tracking-wider text-gray-500">Custodian / Staff</label>
-					<select id="filter-custodian" bind:value={selectedCustodianId} class="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 shadow-sm focus:border-pink-500 focus:outline-none focus:ring-1 focus:ring-pink-500">
-						<option value="">All Custodians</option>
-						{#each custodians as custodian}
-							<option value={custodian.id}>{custodian.firstName} {custodian.lastName}</option>
-						{/each}
-					</select>
-				</div>
+				</label>
+				{#if !isInstructor}
+					<label class="block">
+						<span class="text-xs font-semibold text-gray-600">Custodian</span>
+						<select bind:value={selectedCustodianId} class="mt-1 min-h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-700 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none">
+							<option value="">All custodians</option>
+							{#each custodians as custodian}
+								<option value={custodian.id}>{custodian.firstName} {custodian.lastName}</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
 			</div>
+			{#if activeFilterCount > 0}
+				<button type="button" onclick={clearFilters} class="mt-3 text-sm font-semibold text-pink-700 hover:underline">Clear filters</button>
+			{/if}
 		</div>
+	{/if}
+
+	<!-- Tabs -->
+	<div data-tour={tour('tabs')}>
+		<nav class="flex gap-1 overflow-x-auto border-b border-gray-200 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Report tabs">
+			{#each TAB_LIST as tab (tab.id)}
+				<button
+					type="button"
+					onclick={() => (activeTab = tab.id)}
+					aria-current={activeTab === tab.id ? 'page' : undefined}
+					class="-mb-px flex min-h-11 shrink-0 items-center rounded-t-lg border-b-2 px-2.5 text-sm whitespace-nowrap transition sm:px-4 {activeTab === tab.id
+						? 'border-pink-600 font-semibold text-gray-900'
+						: 'border-transparent text-gray-600 hover:bg-gray-100 hover:text-gray-900'}"
+				>
+					{tab.label}
+				</button>
+			{/each}
+		</nav>
 	</div>
 
-	<div class="rounded-xl border border-gray-200 bg-white shadow-sm" data-tour={tour('tabs')}>
-		<div class="relative border-b border-gray-200 px-2 sm:px-4">
-			<!-- All tabs fit on a desktop. On narrower screens the row scrolls
-			     sideways without a scrollbar; a fade marks the side with more. -->
-			<nav
-				bind:this={tabsNav}
-				onscroll={updateTabOverflow}
-				class="-mb-px flex gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-				aria-label="Report tabs"
-			>
-				{#each [{ id: 'overview', label: 'Overview', icon: BarChart3 }, { id: 'borrowing', label: 'Borrowing Analytics', icon: Package }, { id: 'inventory', label: 'Inventory', icon: Package }, { id: 'returns', label: 'Returned Items', icon: Package }, { id: 'students', label: 'Student Risk', icon: Users }, { id: 'processed', label: 'Processed Transactions', icon: FileText }, { id: 'walk-in', label: 'Walk-in Transactions', icon: Users }] as tab}
-					<button
-						onclick={(e) => {
-							activeTab = tab.id as Tab;
-							e.currentTarget.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
-						}}
-						aria-current={activeTab === tab.id ? 'page' : undefined}
-						class="flex shrink-0 items-center gap-2 border-b-2 px-3 py-3 text-sm font-medium whitespace-nowrap transition {activeTab ===
-						tab.id
-							? 'border-pink-600 text-pink-600'
-							: 'border-transparent text-gray-600 hover:border-gray-300 hover:text-gray-900'}"
-					>
-						<!-- Laptop widths drop the icons so every tab still fits on one row. -->
-						<tab.icon size={16} class="lg:max-2xl:hidden" />
-						{tab.label}
-					</button>
-				{/each}
-			</nav>
-			{#if tabsOverflow.left}
-				<div class="pointer-events-none absolute inset-y-0 left-0 w-10 rounded-tl-xl bg-linear-to-r from-white to-transparent" aria-hidden="true"></div>
-			{/if}
-			{#if tabsOverflow.right}
-				<div class="pointer-events-none absolute inset-y-0 right-0 w-10 rounded-tr-xl bg-linear-to-l from-white to-transparent" aria-hidden="true"></div>
-			{/if}
-		</div>
+	{#if error && !report}
+		<div class="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">{error}</div>
+	{/if}
 
-		{#if (activeTab === 'overview' && overviewLoading) || (activeTab === 'borrowing' && borrowingLoading) || (activeTab === 'inventory' && inventoryLoading) || (activeTab === 'students' && studentRiskLoading)}
-			<div class="p-6">
-				<ReportsSkeletonLoader view={activeTab} />
+	{#if activeTab === 'overview'}
+		<div data-tab-panel="overview" class="space-y-4">
+			<div data-tour={tour('stats')}>
+				<StatBar class="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+					<StatCard
+						label="Requests in this period"
+						value={numberFmt.format(kpi?.requests ?? 0)}
+						hint={kpi?.walkIns ? `+ ${kpi.walkIns} desk walk-ins` : kpi?.requests ? 'Tap to see them' : 'none in this period'}
+						loading={!kpi}
+						onclick={() => openReportDetail(requestsDetail('Requests', formatRangeLabel(), detailEntries))}
+					/>
+					<StatCard label="Pieces borrowed" value={numberFmt.format(kpi?.unitsBorrowed ?? 0)} hint="pieces" loading={!kpi} />
+					<StatCard
+						label="Returned on time"
+						value={kpi?.onTimeRate == null ? '—' : `${kpi.onTimeRate}%`}
+						hint={kpi ? `${kpi.returnedOnTime} of ${kpi.returned} returns` : undefined}
+						tone={kpi?.onTimeRate != null && kpi.onTimeRate < 85 ? 'attention' : 'neutral'}
+						loading={!kpi}
+					/>
+					<StatCard
+						label="Overdue right now"
+						value={numberFmt.format(kpi?.overdueNow ?? 0)}
+						tone="critical"
+						hint="past the return date"
+						loading={!kpi}
+						onclick={() => openReportDetail(overdueDetail(report?.borrowRequests?.overdueRequests ?? []))}
+					/>
+					<StatCard label="Missing pieces" value={numberFmt.format(kpi?.missingUnits ?? 0)} tone="critical" hint={kpi?.missingUnits ? 'not returned' : 'none reported'} loading={!kpi} />
+				</StatBar>
 			</div>
-		{:else if activeTab === 'processed'}
-			<div class="p-6">
-				<ProcessedTransactionsTab />
-			</div>
-		{:else if activeTab === 'walk-in'}
-			<WalkInTransactionsTab data={walkInSource} />
-		{:else if activeTab === 'returns'}
-			<ReturnedItemsReport
-				range={selectedRange}
-				rangeLabel={formatRangeLabel()}
-				classCodeIds={selectedClassCodeId ? [selectedClassCodeId] : []}
-				studentIds={selectedStudentId ? [selectedStudentId] : []}
-				refreshKey={report?.meta?.generatedAt ?? null}
-				userName={exportUserName}
-			/>
-		{:else if error}
-			<div class="px-6 py-12">
-				<div class="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-					{error}
-				</div>
-			</div>
-		{:else if (activeTab === 'overview' && summaryReport) || report}
-			<div class="space-y-6 p-6">
-				{#if activeTab === 'overview'}
-					<div data-tab-panel="overview" class="space-y-6">
-						<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-tour={tour('stats')}>
-							<div
-								class="rounded-lg border border-gray-200 bg-white p-3 shadow-sm hover:shadow-md sm:p-5 {DETAIL_HOVER}"
-								{...opensDetail(() => requestsDetail('Total Requests', formatRangeLabel(), detailEntries), 'View details for Total Requests')}
-							>
-								<div class="flex items-start justify-between">
-									<div>
-										<p class="text-sm font-semibold text-gray-700">Total Requests</p>
-										<p class="mt-2 text-3xl font-bold text-gray-900">
-											{numberFmt.format(totalRequests)}
-										</p>
-										<p class="mt-1 text-xs text-gray-600">Period total</p>
-									</div>
-									<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 text-pink-600 sm:h-12 sm:w-12">
-										<BarChart3 size={20} class="text-pink-600" />
-									</div>
-								</div>
-							</div>
-							<div
-								class="rounded-lg border border-gray-200 bg-white p-3 shadow-sm hover:shadow-md sm:p-5 {DETAIL_HOVER}"
-								{...opensDetail(() => requestsDetail('Returned Requests', `${returnRate}% of requests in ${formatRangeLabel()}`, detailEntries, (e) => e.requestStatus === 'returned', statusBadge('returned')), 'View details for Return Rate')}
-							>
-								<div class="flex items-start justify-between">
-									<div>
-										<p class="text-sm font-semibold text-gray-700">Return Rate</p>
-										<p class="mt-2 text-3xl font-bold {totalRequests === 0 ? 'text-gray-900' : returnRate >= 85 ? 'text-emerald-600' : 'text-amber-600'}">
-											{returnRate}%
-										</p>
-										<p class="mt-1 text-xs text-gray-600">Target: 90%</p>
-									</div>
-									<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 text-pink-600 sm:h-12 sm:w-12">
-										<TrendingUp size={20} class="text-pink-600" />
-									</div>
-								</div>
-							</div>
-							<div
-								class="rounded-lg border border-gray-200 bg-white p-3 shadow-sm hover:shadow-md sm:p-5 {DETAIL_HOVER}"
-								{...opensDetail(() => overdueDetail(report?.borrowRequests?.overdueRequests ?? []), 'View details for Overdue Items')}
-							>
-								<div class="flex items-start justify-between">
-									<div>
-										<p class="text-sm font-semibold text-gray-700">Overdue Items</p>
-										<p class="mt-2 text-3xl font-bold {overdueCount > 0 ? 'text-rose-600' : 'text-gray-900'}">
-											{numberFmt.format(overdueCount)}
-										</p>
-										<p class="mt-1 text-xs text-gray-600">Requires attention</p>
-									</div>
-									<div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-pink-100 text-pink-600 sm:h-12 sm:w-12">
-										<AlertTriangle size={20} class="text-pink-600" />
-									</div>
-								</div>
-							</div>
-						</div>
 
-						<div class="grid gap-4 lg:grid-cols-2">
-							<div class="rounded-xl border border-gray-200 bg-white p-5">
-								<div class="flex items-center justify-between">
-									<h3 class="text-lg font-semibold text-gray-900">Borrowing Status Mix</h3>
-									<p class="text-xs text-gray-500">{numberFmt.format(totalRequests)} requests</p>
-								</div>
-								{#if statusChartSeries.length === 0}
-									<div
-										class="mt-4 flex min-h-55 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-									>
-										<div class="max-w-sm">
-											<div
-												class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-											>
-												<BarChart3 size={32} class="text-pink-600" />
-											</div>
-											<h4 class="mt-6 text-base font-semibold text-gray-900">No status data</h4>
-											<p class="mt-2 text-sm leading-6 text-gray-600">
-												Borrowing status distribution will appear here once requests are recorded in
-												the selected range.
-											</p>
-										</div>
-									</div>
-								{:else}
-									<div class="mt-4 grid gap-4 sm:grid-cols-[160px_1fr] sm:items-center">
-										<div
-											class="mx-auto h-40 w-40 rounded-full"
-											style={`background: ${statusDonutStyle}`}
-										>
-											<div
-												class="mx-auto mt-8 flex h-24 w-24 items-center justify-center rounded-full bg-white text-center"
-											>
-												<div>
-													<p class="text-xl font-bold text-gray-900">
-														{numberFmt.format(totalRequests)}
-													</p>
-													<p class="text-[11px] tracking-wide text-gray-500 uppercase">Total</p>
-												</div>
-											</div>
-										</div>
-										<div class="space-y-2">
-											{#each statusChartSeries as row}
-												<div
-													class="flex items-center justify-between rounded-lg bg-gray-50 px-3 py-2 {DETAIL_HOVER}"
-													{...opensDetail(
-														() =>
-															requestsDetail(
-																statusBadge(row.status).label,
-																`Requests with this status in ${formatRangeLabel()}`,
-																detailEntries,
-																(e) => e.requestStatus === row.status,
-																statusBadge(row.status)
-															),
-														`View ${row.status.replace(/_/g, ' ')} requests`
-													)}
-												>
-													<div class="flex items-center gap-2">
-														<span class="h-2.5 w-2.5 rounded-full" style={`background:${row.color}`}
-														></span>
-														<span class="text-sm font-medium text-gray-700 capitalize"
-															>{displayStatusKey(row.status).replace(/_/g, ' ')}</span
-														>
-													</div>
-													<span class="text-sm font-semibold text-gray-900"
-														>{row.count} ({row.pct.toFixed(0)}%)</span
-													>
-												</div>
-											{/each}
-										</div>
-									</div>
-								{/if}
-							</div>
-
-							<div class="rounded-xl border border-gray-200 bg-white p-5">
-								<div class="flex items-center justify-between">
-									<h3 class="text-lg font-semibold text-gray-900">Top Borrowed Items</h3>
-									<p class="text-xs text-gray-500">By quantity</p>
-								</div>
-								<div class="mt-4 space-y-3">
-									{#if topBorrowedOverview.length === 0}
-										<div
-											class="flex min-h-55 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-										>
-											<div class="max-w-sm">
-												<div
-													class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-												>
-													<Package size={32} class="text-pink-600" />
-												</div>
-												<h4 class="mt-6 text-base font-semibold text-gray-900">
-													No borrowed items
-												</h4>
-												<p class="mt-2 text-sm leading-6 text-gray-600">
-													Top borrowed item trends will appear here once requests are recorded in
-													the selected range.
-												</p>
-											</div>
-										</div>
-									{:else}
-										{#each topBorrowedOverview as item}
-											<div
-												class="-mx-2 rounded-lg px-2 py-1 {DETAIL_HOVER}"
-												{...opensDetail(() => borrowedItemDetail(item, detailEntries), `View who borrowed ${item.name}`)}
-											>
-												<div class="mb-1 flex items-center justify-between">
-													<p class="truncate text-sm font-medium text-gray-800">{item.name}</p>
-													<p class="text-xs font-semibold text-pink-700">{item.totalQuantity}</p>
-												</div>
-												<div class="h-2.5 rounded-full bg-gray-100">
-													<div
-														class="h-2.5 rounded-full bg-pink-500"
-														style={`width: ${(item.totalQuantity / topBorrowedMax) * 100}%`}
-													></div>
-												</div>
-											</div>
-										{/each}
-									{/if}
-								</div>
-							</div>
-						</div>
-
-						<div class="grid gap-4">
-
-							<div class="rounded-xl border border-gray-200 bg-white p-5">
-								<div class="flex items-center justify-between">
-									<h3 class="text-lg font-semibold text-gray-900">Inventory & Risk Signals</h3>
-									<p class="text-xs text-gray-500">Cross-tab snapshot</p>
-								</div>
-
-								<div class="mt-4 space-y-4">
-									<div>
-										<p class="mb-2 text-xs font-semibold tracking-wide text-gray-500 uppercase">
-											Inventory Compare
-										</p>
-										<div class="space-y-2">
-											{#each [{ label: 'Current', value: inventorySummary.currentCount, color: 'bg-gray-700' }, { label: 'EOM', value: inventorySummary.eomCount, color: 'bg-slate-500' }, { label: 'Over (+)', value: inventoryOverTotal, color: 'bg-emerald-500' }, { label: 'Variance (-)', value: Math.abs(inventoryShortTotal), color: 'bg-rose-500' }] as row}
-												<div
-													class="-mx-2 flex items-center gap-2 rounded-lg px-2 py-1 {DETAIL_HOVER}"
-													{...opensDetail(
-														() =>
-															row.label === 'Over (+)'
-																? varianceItemsDetail(true)
-																: row.label === 'Variance (-)'
-																	? varianceItemsDetail(false)
-																	: inventoryCountDetail(row.label),
-														`View details for ${row.label}`
-													)}
-												>
-													<p class="w-24 text-xs font-medium text-gray-600">{row.label}</p>
-													<div class="h-2.5 flex-1 rounded-full bg-gray-100">
-														<div
-															class={`h-2.5 rounded-full ${row.color}`}
-															style={`width: ${(row.value / inventoryCompareMax) * 100}%`}
-														></div>
-													</div>
-													<p class="w-16 text-right text-xs font-semibold text-gray-700">
-														{numberFmt.format(row.value)}
-													</p>
-												</div>
-											{/each}
-										</div>
-									</div>
-
-									<div>
-										<p class="mb-2 text-xs font-semibold tracking-wide text-gray-500 uppercase">
-											Student Trust Tiers
-										</p>
-										<div class="space-y-2">
-											{#each trustTierBreakdown as tier}
-												<div
-													class="-mx-2 flex items-center gap-2 rounded-lg px-2 py-1 {DETAIL_HOVER}"
-													{...opensDetail(
-														() =>
-															studentsDetail(
-																`${tier.label} trust`,
-																'Students in this trust tier',
-																studentTrustScores.filter((s) => s.trustTier === tier.key),
-																trustLine
-															),
-														`View ${tier.label} students`
-													)}
-												>
-													<p class="w-24 text-xs font-medium text-gray-600">{tier.label}</p>
-													<div class="h-2.5 flex-1 rounded-full bg-gray-100">
-														<div
-															class={`h-2.5 rounded-full ${tier.color}`}
-															style={`width: ${(tier.count / trustTierMax) * 100}%`}
-														></div>
-													</div>
-													<p class="w-8 text-right text-xs font-semibold text-gray-700">
-														{tier.count}
-													</p>
-												</div>
-											{/each}
-										</div>
-									</div>
-								</div>
-							</div>
-						</div>
+			<div class="grid gap-4 lg:grid-cols-2">
+				<section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+					<div class="flex items-baseline justify-between gap-3">
+						<h3 class="text-base font-semibold text-gray-900">Most borrowed equipment</h3>
+						<span class="text-xs text-gray-600">units</span>
 					</div>
-				{/if}
-
+					{#if topBorrowedOverview.length === 0}
+						<p class="mt-4 text-sm text-gray-600">No borrowing in this period.</p>
+					{:else}
+						<ul class="mt-4 space-y-2">
+							{#each topBorrowedOverview as item}
+								<li>
+									<button
+										type="button"
+										class="grid min-h-8 w-full grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 rounded-md px-1 text-left text-sm hover:bg-gray-50"
+										title="{titleCase(item.name)}: {item.totalQuantity} pieces. Click for who borrowed it."
+										onclick={() => openReportDetail(borrowedItemDetail(item, detailEntries))}
+									>
+										<span class="truncate">{titleCase(item.name)}</span>
+										<span class="h-2.5 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-pink-500" style="width:{(item.totalQuantity / topBorrowedMax) * 100}%"></span></span>
+										<span class="text-right font-semibold tabular-nums">{item.totalQuantity}</span>
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</section>
 				{#if report}
-					{#if activeTab === 'borrowing'}
-						<div data-tab-panel="borrowing">
-							<div class="space-y-6">
-								<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-									<div class="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-										<div>
-											<h3 class="text-lg font-semibold text-gray-900">Borrowing Analytics</h3>
-											<p class="mt-1 text-sm text-gray-600">Selected range: {formatRangeLabel()}</p>
-										</div>
-										<p class="text-xs text-gray-500">
-											All borrowed items and borrowers in the selected period
-										</p>
-									</div>
-
-									<div class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-										<div
-											class="rounded-xl border border-gray-200 bg-gray-50 p-4 {DETAIL_HOVER}"
-											{...opensDetail(() => requestsDetail('Total Requests', formatRangeLabel(), detailEntries), 'View all requests')}
-										>
-											<p class="text-sm text-gray-600">Total Requests</p>
-											<p class="mt-2 text-2xl font-bold text-gray-900">
-												{numberFmt.format(
-													summaryReport?.borrowRequests?.borrowingAverages?.totalRequests ??
-														borrowingAvg.totalRequests
-												)}
-											</p>
-										</div>
-										<div
-											class="rounded-xl border border-gray-200 bg-gray-50 p-4 {DETAIL_HOVER}"
-											{...opensDetail(
-												() => requestsDetail('Average Items per Request', `Every request line in ${formatRangeLabel()}`, detailEntries),
-												'View the requests behind the average items per request'
-											)}
-										>
-											<p class="text-sm text-gray-600">Avg Items / Request</p>
-											<p class="mt-2 text-2xl font-bold text-pink-700">
-												{(
-													summaryReport?.borrowRequests?.borrowingAverages?.avgItemsPerRequest ??
-													borrowingAvg.avgItemsPerRequest ??
-													0
-												).toFixed(1)}
-											</p>
-										</div>
-										<div
-											class="rounded-xl border border-gray-200 bg-gray-50 p-4 {DETAIL_HOVER}"
-											{...opensDetail(
-												() => requestsDetail('Average Quantity per Request', `Every request line in ${formatRangeLabel()}`, detailEntries),
-												'View the requests behind the average quantity per request'
-											)}
-										>
-											<p class="text-sm text-gray-600">Avg Quantity / Request</p>
-											<p class="mt-2 text-2xl font-bold text-purple-700">
-												{(
-													summaryReport?.borrowRequests?.borrowingAverages?.avgQuantityPerRequest ??
-													borrowingAvg.avgQuantityPerRequest ??
-													0
-												).toFixed(1)}
-											</p>
-										</div>
-									</div>
-								</div>
-
-								<div class="grid gap-4 lg:grid-cols-2">
-									<div class="rounded-xl border border-gray-200 bg-white p-5">
-										<div class="flex flex-wrap items-center justify-between gap-2">
-											<h3 class="text-lg font-semibold text-gray-900">Borrowed Items</h3>
-											<div class="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5" role="group" aria-label="Borrowed items view">
-												{#each [{ id: 'entry', label: 'By request' }, { id: 'item', label: 'By item' }] as opt (opt.id)}
-													<button
-														type="button"
-														onclick={() => (borrowedView = opt.id as 'entry' | 'item')}
-														aria-pressed={borrowedView === opt.id}
-														class="rounded-md px-2.5 py-1 text-xs font-medium transition {borrowedView === opt.id
-															? 'bg-white text-pink-700 shadow-sm'
-															: 'text-gray-600 hover:text-gray-900'}"
-													>
-														{opt.label}
-													</button>
-												{/each}
-											</div>
-										</div>
-										<p class="mt-1 text-xs text-gray-600">
-											{#if borrowedView === 'item'}
-												{filteredBorrowedItemTotals.length} of {report.borrowRequests.itemsBorrowed.length} unique items in the selected range
-											{:else}
-												{filteredBorrowedItems.length} of {report.borrowRequests.itemEntries.length} borrowed
-												item entries (including currently borrowed items in student possession)
-											{/if}
-										</p>
-										<div class="mt-3">
-											<label
-												for="borrowed-items-search"
-												class="mb-1 block text-xs font-medium text-gray-600"
-												>Search borrowed items</label
-											>
-											<div class="relative">
-												<Search
-													size={16}
-													class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-gray-400"
-												/>
-												<input
-													id="borrowed-items-search"
-													type="text"
-													bind:value={borrowedItemsQuery}
-													placeholder="Search by item name or category"
-													class="w-full rounded-lg border border-gray-300 bg-white py-2 pr-9 pl-9 text-sm text-gray-900 placeholder:text-gray-400 focus:border-pink-500 focus:ring-2 focus:ring-pink-200 focus:outline-none"
-												/>
-												{#if borrowedItemsQuery}
-													<button
-														type="button"
-														onclick={() => (borrowedItemsQuery = '')}
-														class="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700"
-														aria-label="Clear borrowed items search"
-													>
-														<X size={14} />
-													</button>
-												{/if}
-											</div>
-										</div>
-										<div class="mt-4 flex min-h-80 flex-col rounded-lg border border-gray-200">
-											{#if report.borrowRequests.itemEntries.length === 0}
-												<div
-													class="flex min-h-80 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-												>
-													<div class="max-w-sm">
-														<div
-															class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-														>
-															<FileText size={32} class="text-pink-600" />
-														</div>
-														<h4 class="mt-6 text-base font-semibold text-gray-900">
-															No borrowed items
-														</h4>
-														<p class="mt-2 text-sm leading-6 text-gray-600">
-															Borrowed items for the selected range will appear here once requests
-															are recorded.
-														</p>
-													</div>
-												</div>
-											{:else if borrowedRowCount === 0}
-												<div
-													class="flex min-h-80 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-												>
-													<div class="max-w-sm">
-														<div
-															class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-														>
-															<Search size={32} class="text-pink-600" />
-														</div>
-														<h4 class="mt-6 text-base font-semibold text-gray-900">
-															No matches found
-														</h4>
-														<p class="mt-2 text-sm leading-6 text-gray-600">
-															Try a different item name or category.
-														</p>
-													</div>
-												</div>
-											{:else}
-												<div class="space-y-2 overflow-y-auto p-3">
-													{#if borrowedView === 'item'}
-														{#each paginatedBorrowedItemTotals as item (item.id)}
-															<button type="button" onclick={() => (borrowDetail = { kind: 'item', subject: item })} class="w-full cursor-pointer rounded-lg border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-pink-300 hover:bg-pink-50/40">
-																<div class="flex items-center justify-between gap-3">
-																	{#if item.picture}
-																		<img src={item.picture} alt={item.name} loading="lazy" class="h-10 w-10 shrink-0 rounded-lg border border-gray-200 object-cover" />
-																	{:else}
-																		<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-gray-100 text-gray-400" aria-hidden="true">
-																			<Package class="h-4 w-4" />
-																		</div>
-																	{/if}
-																	<div class="min-w-0 flex-1">
-																		<p class="truncate text-sm font-medium text-gray-900">{item.name}</p>
-																		<p class="text-xs text-gray-600">{item.category}</p>
-																	</div>
-																	<div class="ml-3 text-right">
-																		<p class="text-sm font-bold text-pink-600">{item.totalQuantity}</p>
-																		<p class="text-xs text-gray-500">{item.borrowCount} request{item.borrowCount === 1 ? '' : 's'}</p>
-																	</div>
-																</div>
-															</button>
-														{/each}
-													{:else}
-													{#each paginatedBorrowedItems as item}
-														<button type="button" onclick={() => (borrowDetail = { kind: 'entry', subject: item })} class="w-full cursor-pointer rounded-lg border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-pink-300 hover:bg-pink-50/40">
-															<div class="flex items-center justify-between gap-3">
-																{#if item.picture}
-																	<img src={item.picture} alt={item.name} loading="lazy" class="h-10 w-10 shrink-0 rounded-lg border border-gray-200 object-cover" />
-																{:else}
-																	<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-gray-100 text-gray-400" aria-hidden="true">
-																		<Package class="h-4 w-4" />
-																	</div>
-																{/if}
-																<div class="min-w-0 flex-1">
-																	<p class="truncate text-sm font-medium text-gray-900">
-																		{item.name}
-																	</p>
-																	<p class="text-xs text-gray-600">
-																		{item.category} · {item.studentName || 'Unknown Student'}
-																	</p>
-																</div>
-																<div class="ml-3 text-right">
-																	<p class="text-sm font-bold text-pink-600">{item.quantity}</p>
-																	<p class="text-xs text-gray-500">
-																		Qty · #{item.requestId.slice(-6).toUpperCase()}
-																	</p>
-																</div>
-															</div>
-														</button>
-													{/each}
-													{/if}
-												</div>
-												{#if borrowedItemsTotalPages > 1}
-													<div
-														class="mt-auto flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2"
-													>
-														<p class="text-xs text-gray-600">
-															Showing {(borrowedItemsPage - 1) * INVENTORY_PAGE_SIZE + 1}-{Math.min(
-																borrowedItemsPage * INVENTORY_PAGE_SIZE,
-																borrowedRowCount
-															)} of {borrowedRowCount} {borrowedView === 'item' ? 'items' : 'borrowed entries (active included)'}
-														</p>
-														<div class="flex items-center gap-1.5">
-															<button
-																type="button"
-																onclick={() =>
-																	(borrowedItemsPage = Math.max(1, borrowedItemsPage - 1))}
-																disabled={borrowedItemsPage === 1}
-																class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
-																aria-label="Previous borrowed items page"
-															>
-																<svg
-																	class="h-4 w-4"
-																	viewBox="0 0 20 20"
-																	fill="currentColor"
-																	aria-hidden="true"
-																>
-																	<path
-																		fill-rule="evenodd"
-																		d="M12.79 5.23a.75.75 0 01-.02 1.06L8.832 10l3.938 3.71a.75.75 0 11-1.04 1.08l-4.5-4.25a.75.75 0 010-1.08l4.5-4.25a.75.75 0 011.06.02z"
-																		clip-rule="evenodd"
-																	/>
-																</svg>
-															</button>
-															<nav
-																class="isolate inline-flex items-center gap-1"
-																aria-label="Borrowed items pagination"
-															>
-																{#each borrowedItemsPageTokens as token}
-																	{#if token === 'ellipsis'}
-																		<span
-																			class="inline-flex h-8 min-w-8 items-center justify-center px-1 text-xs font-medium text-gray-500"
-																			>...</span
-																		>
-																	{:else}
-																		<button
-																			type="button"
-																			onclick={() => (borrowedItemsPage = token)}
-																			class="inline-flex h-8 min-w-8 items-center justify-center rounded-lg px-2 text-xs font-semibold {borrowedItemsPage ===
-																			token
-																				? 'bg-pink-600 text-white shadow-sm'
-																				: 'border border-gray-300 bg-white text-gray-700 hover:bg-gray-100'}"
-																		>
-																			{token}
-																		</button>
-																	{/if}
-																{/each}
-															</nav>
-															<button
-																type="button"
-																onclick={() =>
-																	(borrowedItemsPage = Math.min(
-																		borrowedItemsTotalPages,
-																		borrowedItemsPage + 1
-																	))}
-																disabled={borrowedItemsPage === borrowedItemsTotalPages}
-																class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
-																aria-label="Next borrowed items page"
-															>
-																<svg
-																	class="h-4 w-4"
-																	viewBox="0 0 20 20"
-																	fill="currentColor"
-																	aria-hidden="true"
-																>
-																	<path
-																		fill-rule="evenodd"
-																		d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z"
-																		clip-rule="evenodd"
-																	/>
-																</svg>
-															</button>
-														</div>
-													</div>
-												{/if}
-											{/if}
-										</div>
-									</div>
-
-									<div class="rounded-xl border border-gray-200 bg-white p-5">
-										<h3 class="text-lg font-semibold text-gray-900">Borrowers</h3>
-										<p class="mt-1 text-xs text-gray-600">
-											{filteredBorrowers.length} of {report.borrowRequests.borrowers.length} students
-											in the selected range
-										</p>
-										<div class="mt-3">
-											<label
-												for="borrowers-search"
-												class="mb-1 block text-xs font-medium text-gray-600">Search borrowers</label
-											>
-											<div class="relative">
-												<Search
-													size={16}
-													class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-gray-400"
-												/>
-												<input
-													id="borrowers-search"
-													type="text"
-													bind:value={borrowersQuery}
-													placeholder="Search by student name or email"
-													class="w-full rounded-lg border border-gray-300 bg-white py-2 pr-9 pl-9 text-sm text-gray-900 placeholder:text-gray-400 focus:border-pink-500 focus:ring-2 focus:ring-pink-200 focus:outline-none"
-												/>
-												{#if borrowersQuery}
-													<button
-														type="button"
-														onclick={() => (borrowersQuery = '')}
-														class="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700"
-														aria-label="Clear borrowers search"
-													>
-														<X size={14} />
-													</button>
-												{/if}
-											</div>
-										</div>
-										<div class="mt-4 flex min-h-80 flex-col rounded-lg border border-gray-200">
-											{#if report.borrowRequests.borrowers.length === 0}
-												<div
-													class="flex min-h-80 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-												>
-													<div class="max-w-sm">
-														<div
-															class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-														>
-															<FileText size={32} class="text-pink-600" />
-														</div>
-														<h4 class="mt-6 text-base font-semibold text-gray-900">No borrowers</h4>
-														<p class="mt-2 text-sm leading-6 text-gray-600">
-															Borrower records for the selected range will appear here once requests
-															are logged.
-														</p>
-													</div>
-												</div>
-											{:else if filteredBorrowers.length === 0}
-												<div
-													class="flex min-h-80 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-												>
-													<div class="max-w-sm">
-														<div
-															class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-														>
-															<Search size={32} class="text-pink-600" />
-														</div>
-														<h4 class="mt-6 text-base font-semibold text-gray-900">
-															No matches found
-														</h4>
-														<p class="mt-2 text-sm leading-6 text-gray-600">
-															Try a different student name or email.
-														</p>
-													</div>
-												</div>
-											{:else}
-												<div class="space-y-2 overflow-y-auto p-3">
-													{#each paginatedBorrowers as borrower}
-														<button type="button" onclick={() => (borrowDetail = { kind: 'borrower', subject: borrower })} class="w-full cursor-pointer rounded-lg border border-gray-200 bg-gray-50 p-3 text-left transition hover:border-pink-300 hover:bg-pink-50/40">
-															<p class="text-sm font-medium text-gray-900">
-																{borrower.studentName}
-															</p>
-															<p class="text-xs text-gray-600">{borrower.studentEmail}</p>
-															<div class="mt-1 flex items-center gap-3 text-xs text-gray-500">
-																<span>{borrower.requestCount} requests</span>
-																<span>&middot;</span>
-																<span>{borrower.totalItems} items</span>
-															</div>
-														</button>
-													{/each}
-												</div>
-												{#if borrowersTotalPages > 1}
-													<div
-														class="mt-auto flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2"
-													>
-														<p class="text-xs text-gray-600">
-															Showing {(borrowersPage - 1) * INVENTORY_PAGE_SIZE + 1}-{Math.min(
-																borrowersPage * INVENTORY_PAGE_SIZE,
-																filteredBorrowers.length
-															)} of {filteredBorrowers.length} borrowers
-														</p>
-														<div class="flex items-center gap-1.5">
-															<button
-																type="button"
-																onclick={() => (borrowersPage = Math.max(1, borrowersPage - 1))}
-																disabled={borrowersPage === 1}
-																class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
-																aria-label="Previous borrowers page"
-															>
-																<svg
-																	class="h-4 w-4"
-																	viewBox="0 0 20 20"
-																	fill="currentColor"
-																	aria-hidden="true"
-																>
-																	<path
-																		fill-rule="evenodd"
-																		d="M12.79 5.23a.75.75 0 01-.02 1.06L8.832 10l3.938 3.71a.75.75 0 11-1.04 1.08l-4.5-4.25a.75.75 0 010-1.08l4.5-4.25a.75.75 0 011.06.02z"
-																		clip-rule="evenodd"
-																	/>
-																</svg>
-															</button>
-															<nav
-																class="isolate inline-flex items-center gap-1"
-																aria-label="Borrowers pagination"
-															>
-																{#each borrowersPageTokens as token}
-																	{#if token === 'ellipsis'}
-																		<span
-																			class="inline-flex h-8 min-w-8 items-center justify-center px-1 text-xs font-medium text-gray-500"
-																			>...</span
-																		>
-																	{:else}
-																		<button
-																			type="button"
-																			onclick={() => (borrowersPage = token)}
-																			class="inline-flex h-8 min-w-8 items-center justify-center rounded-lg px-2 text-xs font-semibold {borrowersPage ===
-																			token
-																				? 'bg-pink-600 text-white shadow-sm'
-																				: 'border border-gray-300 bg-white text-gray-700 hover:bg-gray-100'}"
-																		>
-																			{token}
-																		</button>
-																	{/if}
-																{/each}
-															</nav>
-															<button
-																type="button"
-																onclick={() =>
-																	(borrowersPage = Math.min(
-																		borrowersTotalPages,
-																		borrowersPage + 1
-																	))}
-																disabled={borrowersPage === borrowersTotalPages}
-																class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
-																aria-label="Next borrowers page"
-															>
-																<svg
-																	class="h-4 w-4"
-																	viewBox="0 0 20 20"
-																	fill="currentColor"
-																	aria-hidden="true"
-																>
-																	<path
-																		fill-rule="evenodd"
-																		d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z"
-																		clip-rule="evenodd"
-																	/>
-																</svg>
-															</button>
-														</div>
-													</div>
-												{/if}
-											{/if}
-										</div>
-									</div>
-								</div>
-							</div>
-						</div>
-					{/if}
-
-					{#if activeTab === 'inventory'}
-						<div data-tab-panel="inventory">
-							<InventoryVarianceReport refreshKey={report?.meta?.generatedAt ?? null} userName={exportUserName} />
-
-							<div class="mt-6 space-y-6">
-								<StockAdjustmentsTable adjustments={report.inventory.stockAdjustments} />
-								<DonorContributionsTable donations={report.inventory.donationRecords} />
-							</div>
-						</div>
-					{/if}
-
-					{#if activeTab === 'students'}
-						<div data-tab-panel="students">
-							<div class="space-y-6">
-								<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-									<div class="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-										<div>
-											<h3 class="text-lg font-semibold text-gray-900">Student Risk Overview</h3>
-											<p class="mt-1 text-sm text-gray-600">Selected range: {formatRangeLabel()}</p>
-										</div>
-										<p class="text-xs text-gray-500">
-											Trust score visibility for all tracked students
-										</p>
-									</div>
-
-									{#if studentTrustScores.length === 0}
-										<div
-											class="mt-4 flex min-h-55 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-										>
-											<div class="max-w-sm">
-												<div
-													class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-												>
-													<Users size={32} class="text-pink-600" />
-												</div>
-												<h4 class="mt-6 text-base font-semibold text-gray-900">
-													No student risk data
-												</h4>
-												<p class="mt-2 text-sm leading-6 text-gray-600">
-													Summary metrics will appear here once student activity exists in the
-													selected range.
-												</p>
-											</div>
-										</div>
-									{:else}
-										<div class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-											<div
-												class="rounded-xl border border-gray-200 bg-gray-50 p-4 {DETAIL_HOVER}"
-												{...opensDetail(
-													() => studentsDetail('Students', 'Every student with a trust score in this period', studentTrustScores, trustLine),
-													'View all students'
-												)}
-											>
-												<p class="text-sm text-gray-600">Students</p>
-												<p class="mt-2 text-2xl font-bold text-gray-900">
-													{numberFmt.format(studentTrustScores.length)}
-												</p>
-											</div>
-											<div
-												class="rounded-xl border border-gray-200 bg-gray-50 p-4 {DETAIL_HOVER}"
-												{...opensDetail(
-													() =>
-														studentsDetail(
-															'Average Trust Score',
-															'Every student score that makes up the average, highest first',
-															[...studentTrustScores].sort((a, b) => (b.trustScore ?? 0) - (a.trustScore ?? 0)),
-															(s) => ({ right: String(Math.round(s.trustScore ?? 0)), ...trustLine(s) })
-														),
-													'View the scores behind the average trust score'
-												)}
-											>
-												<p class="text-sm text-gray-600">Average Trust Score</p>
-												<p class="mt-2 text-2xl font-bold text-pink-700">{averageTrustScore}</p>
-											</div>
-											<div
-												class="rounded-xl border border-gray-200 bg-gray-50 p-4 {DETAIL_HOVER}"
-												{...opensDetail(
-													() =>
-														studentsDetail(
-															'High Incident Students',
-															'Students with the most damaged or missing items',
-															report?.studentRisk.highIncidentStudents ?? [],
-															(s) => ({
-																right: String(s.incidents ?? 0),
-																meta: `${s.damagedCount ?? 0} damaged · ${s.missingCount ?? 0} missing`
-															})
-														),
-													'View high incident students'
-												)}
-											>
-												<p class="text-sm text-gray-600">High Incident Students</p>
-												<p class="mt-2 text-2xl font-bold text-amber-700">
-													{numberFmt.format(report.studentRisk.highIncidentStudents.length)}
-												</p>
-											</div>
-										</div>
-									{/if}
-								</div>
-
-								<StudentIncidentHistory
-									classCodeIds={selectedClassCodeId ? [selectedClassCodeId] : []}
-									range={selectedRange}
-									rangeLabel={formatRangeLabel()}
-									refreshKey={report?.meta?.generatedAt ?? null}
-									userName={exportUserName}
-								/>
-								<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-									<div class="flex items-center justify-between gap-4">
-										<div>
-											<h3 class="text-lg font-semibold text-gray-900">Student Trust Scores</h3>
-											<p class="mt-1 text-xs text-gray-600">
-												Sorted from highest risk to strongest standing
-											</p>
-										</div>
-										<p class="text-xs text-gray-500">
-											{filteredStudentTrustScores.length} of {studentTrustScores.length} students
-										</p>
-									</div>
-
-									<div class="mt-3">
-										<label
-											for="student-trust-search"
-											class="mb-1 block text-xs font-medium text-gray-600">Search students</label
-										>
-										<div class="relative max-w-md">
-											<Search
-												size={16}
-												class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-gray-400"
-											/>
-											<input
-												id="student-trust-search"
-												type="text"
-												bind:value={studentTrustQuery}
-												placeholder="Search by student name, email, or trust tier"
-												class="w-full rounded-lg border border-gray-300 bg-white py-2 pr-9 pl-9 text-sm text-gray-900 placeholder:text-gray-400 focus:border-pink-500 focus:ring-2 focus:ring-pink-200 focus:outline-none"
-											/>
-											{#if studentTrustQuery}
-												<button
-													type="button"
-													onclick={() => (studentTrustQuery = '')}
-													class="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-gray-500 transition hover:bg-gray-100 hover:text-gray-700"
-													aria-label="Clear student trust search"
-												>
-													<X size={14} />
-												</button>
-											{/if}
-										</div>
-									</div>
-
-									<div class="mt-4 flex min-h-80 flex-col rounded-lg border border-gray-200">
-										{#if studentTrustScores.length === 0}
-											<div
-												class="flex min-h-80 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-											>
-												<div class="max-w-sm">
-													<div
-														class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-													>
-														<Users size={32} class="text-pink-600" />
-													</div>
-													<h4 class="mt-6 text-base font-semibold text-gray-900">
-														No trust score data
-													</h4>
-													<p class="mt-2 text-sm leading-6 text-gray-600">
-														Student trust scores will appear here once activity exists in the
-														selected date range.
-													</p>
-												</div>
-											</div>
-										{:else if filteredStudentTrustScores.length === 0}
-											<div
-												class="flex min-h-80 items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-10 text-center"
-											>
-												<div class="max-w-sm">
-													<div
-														class="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-gray-100"
-													>
-														<Search size={32} class="text-pink-600" />
-													</div>
-													<h4 class="mt-6 text-base font-semibold text-gray-900">
-														No matches found
-													</h4>
-													<p class="mt-2 text-sm leading-6 text-gray-600">
-														Try a different student name, email, or trust tier keyword.
-													</p>
-												</div>
-											</div>
-										{:else}
-											<div class="space-y-2 overflow-y-auto p-3">
-												{#each paginatedStudentTrustScores as student}
-													<button type="button" onclick={() => (studentDetail = student)} class="w-full cursor-pointer rounded-lg border border-gray-200 bg-gray-50 p-4 text-left transition hover:border-pink-300 hover:bg-pink-50/40">
-														<div class="flex items-start justify-between gap-4">
-															<div class="min-w-0 flex-1">
-																<div class="flex flex-wrap items-center gap-2">
-																	<p class="truncate text-sm font-semibold text-gray-900">
-																		{student.studentName || 'Unknown Student'}
-																	</p>
-																	<span
-																		class="inline-flex rounded-full px-2 py-1 text-xs font-medium {getTrustTierClasses(
-																			student.trustTier
-																		)}">{student.trustTierLabel || 'Unrated'}</span
-																	>
-																</div>
-																<p class="text-xs text-gray-600">{student.studentEmail || 'N/A'}</p>
-																<div class="mt-2 flex flex-wrap gap-2 text-xs text-gray-500">
-																	<span class="rounded-full bg-white px-2 py-1 ring-1 ring-gray-200"
-																		>Requests {student.requestsTotal ?? 0}</span
-																	>
-																	<span class="rounded-full bg-white px-2 py-1 ring-1 ring-gray-200"
-																		>Returned {student.requestsReturned ?? 0}</span
-																	>
-																	<span class="rounded-full bg-white px-2 py-1 ring-1 ring-gray-200"
-																		>Obligations {student.activeObligations ?? 0}</span
-																	>
-																</div>
-															</div>
-															<div class="w-28 shrink-0 text-right">
-																<p
-																	class="text-2xl font-bold {getTrustScoreTextClass(
-																		student.trustTier
-																	)}"
-																>
-																	{Math.round(student.trustScore ?? 0)}
-																</p>
-																<p
-																	class="text-[11px] font-medium tracking-wide text-gray-500 uppercase"
-																>
-																	Trust Score
-																</p>
-															</div>
-														</div>
-														<div class="mt-3 h-2 rounded-full bg-gray-200">
-															<div
-																class="h-2 rounded-full {getTrustBarClasses(student.trustScore)}"
-																style={`width: ${Math.max(0, Math.min(100, student.trustScore ?? 0))}%`}
-															></div>
-														</div>
-													</button>
-												{/each}
-											</div>
-											{#if studentTrustTotalPages > 1}
-												<div
-													class="mt-auto flex items-center justify-between rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2"
-												>
-													<p class="text-xs text-gray-600">
-														Showing {(studentTrustPage - 1) * INVENTORY_PAGE_SIZE + 1}-{Math.min(
-															studentTrustPage * INVENTORY_PAGE_SIZE,
-															filteredStudentTrustScores.length
-														)} of {filteredStudentTrustScores.length} students
-													</p>
-													<div class="flex items-center gap-1.5">
-														<button
-															type="button"
-															onclick={() => (studentTrustPage = Math.max(1, studentTrustPage - 1))}
-															disabled={studentTrustPage === 1}
-															class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
-															aria-label="Previous student trust page"
-														>
-															<svg
-																class="h-4 w-4"
-																viewBox="0 0 20 20"
-																fill="currentColor"
-																aria-hidden="true"
-															>
-																<path
-																	fill-rule="evenodd"
-																	d="M12.79 5.23a.75.75 0 01-.02 1.06L8.832 10l3.938 3.71a.75.75 0 11-1.04 1.08l-4.5-4.25a.75.75 0 010-1.08l4.5-4.25a.75.75 0 011.06.02z"
-																	clip-rule="evenodd"
-																/>
-															</svg>
-														</button>
-														<nav
-															class="isolate inline-flex items-center gap-1"
-															aria-label="Student trust pagination"
-														>
-															{#each studentTrustPageTokens as token}
-																{#if token === 'ellipsis'}
-																	<span
-																		class="inline-flex h-8 min-w-8 items-center justify-center px-1 text-xs font-medium text-gray-500"
-																		>...</span
-																	>
-																{:else}
-																	<button
-																		type="button"
-																		onclick={() => (studentTrustPage = token)}
-																		class="inline-flex h-8 min-w-8 items-center justify-center rounded-lg px-2 text-xs font-semibold {studentTrustPage ===
-																		token
-																			? 'bg-pink-600 text-white shadow-sm'
-																			: 'border border-gray-300 bg-white text-gray-700 hover:bg-gray-100'}"
-																	>
-																		{token}
-																	</button>
-																{/if}
-															{/each}
-														</nav>
-														<button
-															type="button"
-															onclick={() =>
-																(studentTrustPage = Math.min(
-																	studentTrustTotalPages,
-																	studentTrustPage + 1
-																))}
-															disabled={studentTrustPage === studentTrustTotalPages}
-															class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-500 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
-															aria-label="Next student trust page"
-														>
-															<svg
-																class="h-4 w-4"
-																viewBox="0 0 20 20"
-																fill="currentColor"
-																aria-hidden="true"
-															>
-																<path
-																	fill-rule="evenodd"
-																	d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z"
-																	clip-rule="evenodd"
-																/>
-															</svg>
-														</button>
-													</div>
-												</div>
-											{/if}
-										{/if}
-									</div>
-								</div>
-							</div>
-						</div>
-					{/if}
+					<OverviewCards data={report.borrowRequests} part="steps" rangeLabel={formatRangeLabel()} />
+				{:else}
+					<div class="h-56 animate-pulse rounded-xl bg-gray-100"></div>
 				{/if}
 			</div>
-		{/if}
-	</div>
 
-	<BorrowingDetailModal
-		open={!!borrowDetail}
-		kind={borrowDetail?.kind}
-		subject={borrowDetail?.subject ?? null}
-		entries={report?.borrowRequests?.itemEntries ?? []}
-		onClose={() => (borrowDetail = null)}
-	/>
-	<StudentRiskDetailModal
-		open={!!studentDetail}
-		student={studentDetail}
-		entries={report?.borrowRequests?.itemEntries ?? []}
-		onClose={() => (studentDetail = null)}
-	/>
+			<div class="grid gap-4 lg:grid-cols-2">
+				{#if report}
+					<OverviewCards data={report.borrowRequests} part="days" rangeLabel={formatRangeLabel()} />
+					<OverviewCards data={report.borrowRequests} part="heat" rangeLabel={formatRangeLabel()} />
+				{:else}
+					<div class="h-56 animate-pulse rounded-xl bg-gray-100"></div>
+					<div class="h-56 animate-pulse rounded-xl bg-gray-100"></div>
+				{/if}
+			</div>
+
+			<section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm lg:w-[calc(50%-0.5rem)]">
+				<div class="flex items-baseline justify-between gap-3">
+					<h3 class="text-base font-semibold text-gray-900">Requests by status</h3>
+					<span class="text-xs text-gray-600">{numberFmt.format(totalRequests)} requests</span>
+				</div>
+				{#if statusChartSeries.length === 0}
+					<p class="mt-4 text-sm text-gray-600">No requests in this period.</p>
+				{:else}
+					<ul class="mt-4 space-y-2">
+						{#each statusChartSeries as row}
+							<li class="grid min-h-8 grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 px-1 text-sm" title="{statusLabel(row.status)}: {row.count}">
+								<span class="truncate">{statusLabel(row.status)}</span>
+								<span class="h-2.5 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-pink-500" style="width:{row.pct}%"></span></span>
+								<span class="text-right font-semibold tabular-nums">{row.count}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</section>
+		</div>
+	{:else if activeTab === 'borrowing'}
+		<div data-tab-panel="borrowing" class="space-y-4">
+			<ReportSwitch
+				label="Borrowing reports"
+				options={[{ id: 'register', label: 'All borrowing' }, { id: 'out', label: 'Out and overdue' }, { id: 'damage', label: 'Damage and replacements' }]}
+				value={borrowView}
+				onchange={(v) => (borrowView = v as BorrowView)}
+			/>
+			{#if borrowView === 'register'}
+				<BorrowingRegister {scope} {refreshKey} {rangeSlug} />
+			{:else if borrowView === 'out'}
+				<OutAndOverdue {scope} {refreshKey} {rangeSlug} />
+			{:else}
+				<DamageReplacements {scope} {refreshKey} {rangeSlug} />
+			{/if}
+		</div>
+	{:else if activeTab === 'people'}
+		<div data-tab-panel="people">
+			<PeopleReport
+				{scope}
+				{refreshKey}
+				{rangeSlug}
+				{isInstructor}
+				view={peopleView}
+				onViewChange={(v) => (peopleView = v)}
+				onStudent={(id) => {
+					selectedStudentId = id;
+					borrowView = 'register';
+					activeTab = 'borrowing';
+					window.scrollTo({ top: 0, behavior: 'smooth' });
+				}}
+			/>
+		</div>
+	{:else if activeTab === 'equipment'}
+		<div data-tab-panel="equipment" class="space-y-4">
+			<ReportSwitch
+				label="Equipment reports"
+				options={[{ id: 'list', label: 'Equipment list' }, { id: 'changes', label: 'Changes and monthly count' }, { id: 'donations', label: 'Donations' }]}
+				value={equipView}
+				onchange={(v) => (equipView = v as EquipView)}
+			/>
+			{#if equipView === 'donations'}
+				<DonationsReport {scope} {refreshKey} {rangeSlug} basePath={roleBase} />
+			{:else if !report}
+				<ReportsSkeletonLoader view="inventory" />
+			{:else if equipView === 'list'}
+				<StatBar class="grid-cols-2 lg:grid-cols-4">
+					<StatCard label="Equipment in the catalog" value={numberFmt.format(report.inventory.valuation?.totals?.items ?? 0)} hint="kinds of equipment" />
+					<StatCard label="None available" value={numberFmt.format(inventorySummary.outOfStockCount ?? 0)} tone="critical" hint="nothing on the shelf" />
+					<StatCard label="Running low" value={numberFmt.format(inventorySummary.lowStockCount ?? 0)} tone="attention" hint="few pieces left" />
+					<StatCard label="Equipment value" value={pesoFmt.format(report.inventory.valuation?.totals?.value ?? 0)} hint="{report.inventory.valuation?.totals?.priced ?? 0} of {report.inventory.valuation?.totals?.items ?? 0} priced" />
+				</StatBar>
+
+				<section class="space-y-2 pt-2">
+					<div class="flex items-end justify-between gap-3">
+						<div>
+							<h3 class="text-base font-semibold text-gray-900">Equipment running out</h3>
+							<p class="text-sm text-gray-600">Right now, not limited to the period.</p>
+						</div>
+						<button type="button" onclick={downloadReorder} disabled={!reorderRows.length} class="flex min-h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40"><Download size={15} />Download</button>
+					</div>
+					<div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+						{#if reorderRows.length === 0}
+							<p class="p-8 text-center text-sm text-gray-600">Nothing is running out. Equipment is listed here when none is left on the shelf or only a few pieces are.</p>
+						{:else}
+							<table class="rtable">
+								<colgroup><col style="width:46%" /><col style="width:22%" /><col style="width:32%" /><col style="width:2.25rem" /></colgroup>
+								<thead><tr><th>Equipment</th><th>On the shelf</th><th>Status</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
+								<tbody>
+									{#each reorderRows.slice((reorderPage - 1) * 10, reorderPage * 10) as a (a._id)}
+										<tr class="rrow" class:ropen={reorderOpen === String(a._id)} tabindex="0" onclick={() => showReorder(a)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showReorder(a); } }}>
+											<td data-label="Equipment"><span class="font-semibold">{titleCase(a.itemName ?? a.name)}</span><span class="rsub">{[a.specification, a.category].filter(Boolean).join(' · ')}</span></td>
+											<td data-label="On the shelf" class="tabular-nums">{a.onShelf ?? a.quantity}</td>
+											<td data-label="Status" class="font-semibold {a.status === 'out' ? 'text-red-700' : 'text-amber-700'}">{a.status === 'out' ? 'None available' : 'Running low'}</td>
+											<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+							<div class="rfoot">
+								<span>None available first, then running low · click a row for the details</span>
+								{#if reorderRows.length > 10}<Pagination class="rpager" currentPage={reorderPage} totalPages={Math.ceil(reorderRows.length / 10)} totalItems={reorderRows.length} itemsPerPage={10} onPageChange={(p) => (reorderPage = p)} />{/if}
+							</div>
+						{/if}
+					</div>
+				</section>
+
+				<div class="grid gap-4 lg:grid-cols-2">
+					<section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+						<h3 class="text-lg font-semibold text-gray-900">What the equipment is worth</h3>
+						<dl class="mt-3 divide-y divide-gray-100 text-sm">
+							<div class="flex justify-between py-2.5"><dt class="text-gray-700">Total value</dt><dd class="font-semibold tabular-nums">{pesoFmt.format(report.inventory.valuation?.totals?.value ?? 0)}</dd></div>
+							<div class="flex justify-between py-2.5"><dt class="text-gray-700">Equipment with a price</dt><dd class="font-semibold tabular-nums">{report.inventory.valuation?.totals?.priced ?? 0} of {report.inventory.valuation?.totals?.items ?? 0}</dd></div>
+							<div class="flex justify-between gap-3 py-2.5"><dt class="text-gray-700">Highest value category</dt><dd class="text-right font-semibold">{topCategory ? `${topCategory.category} · ${pesoFmt.format(topCategory.value)}` : '—'}</dd></div>
+						</dl>
+					</section>
+					<section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+						<h3 class="text-lg font-semibold text-gray-900">Equipment nobody borrowed</h3>
+						<dl class="mt-3 divide-y divide-gray-100 text-sm">
+							<div class="flex justify-between py-2.5"><dt class="text-gray-700">In this period</dt><dd class="font-semibold tabular-nums">{numberFmt.format(report.inventory.unusedItems?.length ?? 0)} equipment</dd></div>
+						</dl>
+						<p class="mt-2 text-xs text-gray-600">Full list in the export. Helps decide what to stop keeping.</p>
+					</section>
+				</div>
+			{:else}
+				<EquipmentChanges from={reportFrom} to={reportTo} {refreshKey} {rangeSlug} eomVariance={report.inventory.eomVariance ?? []} adjustments={report.inventory.stockAdjustments ?? []} donations={report.inventory.donationRecords ?? []} currentlyOut={report.inventory.itemsCurrentlyOut ?? []} />
+			{/if}
+		</div>
+	{/if}
+
 	<ReportDetailModal />
-	<StockAdjustmentDetailModal
-		open={!!adjDetail}
-		adj={adjDetail}
-		onClose={() => (adjDetail = null)}
-	/>
+	<ReportPanel detail={reorderDetail} onclose={() => { reorderDetail = null; reorderOpen = null; }} />
 	<AnalyticsExportModal
 		open={showExportModal}
 		onClose={() => (showExportModal = false)}

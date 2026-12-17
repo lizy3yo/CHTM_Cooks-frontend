@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { statusLabel, statusBadge } from '$lib/utils/statusDisplay';
 	import type { InventoryItem } from '$lib/api/inventory';
 	import { inventoryItemsAPI } from '$lib/api/inventory';
 	import { onMount } from 'svelte';
@@ -52,33 +53,11 @@
 	}
 
 	function getStatusColor(status: string): string {
-		switch (status) {
-			case 'borrowed':
-				return 'bg-blue-50 text-blue-700 ring-blue-600/10';
-			case 'pending_return':
-				return 'bg-amber-50 text-amber-700 ring-amber-600/10';
-			case 'pending_appeal':
-				return 'bg-purple-50 text-purple-700 ring-purple-600/10';
-			case 'missing':
-				return 'bg-rose-50 text-rose-700 ring-rose-600/10';
-			default:
-				return 'bg-gray-50 text-gray-700 ring-gray-600/10';
-		}
+		return statusBadge(status);
 	}
 
 	function formatStatus(status: string): string {
-		switch (status) {
-			case 'borrowed':
-				return 'Checked Out';
-			case 'pending_return':
-				return 'Pending Return';
-			case 'pending_appeal':
-				return 'In Appeal';
-			case 'missing':
-				return 'Missing';
-			default:
-				return status.replace(/_/g, ' ');
-		}
+		return statusLabel(status);
 	}
 </script>
 
@@ -120,7 +99,7 @@
 			<div class="bg-gray-50 px-4 py-4 sm:px-6 lg:px-8 border-b border-gray-200">
 				<div class="grid grid-cols-3 gap-3">
 					<div class="rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
-						<div class="text-[10px] font-bold text-gray-500 uppercase tracking-wide">Total Stock</div>
+						<div class="text-[10px] font-bold text-gray-500 uppercase tracking-wide">Total Pieces</div>
 						<div class="mt-1 text-lg font-bold text-gray-900 sm:text-xl">{item.currentCount ?? (item.quantity + (item.donations ?? 0))}</div>
 					</div>
 					<div class="rounded-xl border border-gray-200 bg-white p-3 shadow-sm">

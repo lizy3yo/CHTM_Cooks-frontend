@@ -152,8 +152,10 @@
 		<!-- How long the items have been out, against the due date -->
 		<dl class="mb-4 grid grid-cols-3 gap-2 border-b border-gray-200 pb-4 text-center sm:gap-3">
 			<div class="rounded-xl bg-gray-50 px-2 py-2">
-				<dt class="text-[10px] font-semibold tracking-wide text-gray-500 uppercase">{days.out ? 'Borrowed for' : 'Kept for'}</dt>
-				<dd class="mt-0.5 text-sm font-bold text-gray-900 sm:text-base">{plural(days.daysBorrowed, 'day')}</dd>
+				<!-- The date first: "Borrowed for 65 days" on a 3-day borrowing reads like a mistake. -->
+				<dt class="text-[10px] font-semibold tracking-wide text-gray-500 uppercase">Borrowed</dt>
+				<dd class="mt-0.5 text-sm font-bold text-gray-900 sm:text-base">{shortDay(record?.pickedUpAt ?? null)}</dd>
+				<dd class="text-[11px] text-gray-500">{plural(days.daysBorrowed, 'day')} {days.out ? 'so far' : 'in total'}</dd>
 			</div>
 			<div class="rounded-xl bg-gray-50 px-2 py-2">
 				<dt class="text-[10px] font-semibold tracking-wide text-gray-500 uppercase">Due</dt>
@@ -161,8 +163,8 @@
 			</div>
 			{#if days.out && days.daysLate > 0}
 				<div class="rounded-xl bg-red-50 px-2 py-2">
-					<dt class="text-[10px] font-semibold tracking-wide text-red-600 uppercase">Overdue by</dt>
-					<dd class="mt-0.5 text-sm font-bold text-red-700 sm:text-base">{plural(days.daysLate, 'day')}</dd>
+					<dt class="text-[10px] font-semibold tracking-wide text-red-600 uppercase">Late</dt>
+					<dd class="mt-0.5 text-sm font-bold text-red-700 sm:text-base">{plural(days.daysLate, 'day')} late</dd>
 				</div>
 			{:else if days.out}
 				<div class="rounded-xl bg-pink-50 px-2 py-2">

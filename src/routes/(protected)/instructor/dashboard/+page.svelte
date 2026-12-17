@@ -1,172 +1,77 @@
 <script lang="ts">
+	/**
+	 * Instructor dashboard (approved preview `in_dash`): the custodian
+	 * dashboard's parts with numbers only from the instructor's own classes.
+	 * Students and requests from other classes never appear; the server scopes
+	 * every figure (`/api/dashboard/instructor`, same rule as the request list).
+	 */
+	import '$lib/styles/redesign.css';
+	import { openEquipment, openRequest, openPerson } from '$lib/stores/details.svelte';
+	import '$lib/components/dashboard/parts/dash.css';
 	import { onMount } from 'svelte';
-	import { browser } from '$app/environment';
-	import { goto } from '$app/navigation';
 	import { user, authStore, justLoggedIn } from '$lib/stores/auth';
 	import { toastStore } from '$lib/stores/toast';
-	import { fetchAnalytics, peekCachedAnalytics, type AnalyticsReport } from '$lib/api/analyticsReports';
-	import { borrowRequestsAPI, type BorrowRequestRecord } from '$lib/api/borrowRequests';
-	import Skeleton from '$lib/components/ui/Skeleton.svelte';
+	import { borrowRequestsAPI } from '$lib/api/borrowRequests';
+	import { subscribeToTopics } from '$lib/api/realtime';
+	import { formatDate } from '$lib/utils/dates';
+	import PersonAvatar from '$lib/components/ui/PersonAvatar.svelte';
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
+	import KpiStrip from '$lib/components/dashboard/parts/KpiStrip.svelte';
+	import TrendChart from '$lib/components/dashboard/parts/TrendChart.svelte';
+	import DonutChart from '$lib/components/dashboard/parts/DonutChart.svelte';
+	import DashCard from '$lib/components/dashboard/parts/DashCard.svelte';
+	import FilterChips from '$lib/components/dashboard/parts/FilterChips.svelte';
+	import TaskRow from '$lib/components/dashboard/parts/TaskRow.svelte';
+	import EntityRow from '$lib/components/dashboard/parts/EntityRow.svelte';
 	import {
-		ClipboardList, Clock, TriangleAlert, CheckCircle2,
-		ArrowRight, PackageOpen,
-		Activity, TrendingUp, Package, AlertCircle,
-		ChevronRight
-	} from 'lucide-svelte';
+		fetchRoleDashboard,
+		peekRoleDashboard,
+		greetingFor,
+		shortDay,
+		pctChange,
+		reqCode,
+		plural,
+		type Kpi,
+		type InstructorDashboard,
+		type InTaskRow,
+		type InWatchRow
+	} from '$lib/components/dashboard/parts/roleDashboards';
+	import { RefreshCw, ClipboardList, TriangleAlert, CircleCheck, List } from 'lucide-svelte';
 
-	// ── state ─────────────────────────────────────────────────────────────────
-	let loading = $state(true);
-	let cardsLoading = $state(true);
-	let requestsNeedingActionLoading = $state(true);
-	let mostBorrowedAlertsLoading = $state(true);
-	let report = $state<AnalyticsReport | null>(null);
-	let liveRequests = $state<BorrowRequestRecord[]>([]);
-	let requestsLoading = $state(true);
-	let currentTime = $state(new Date());
+	// ── State: from the cache or the server seed, so the first screen has data ──
+	const initial = peekRoleDashboard('instructor');
+	let data = $state<InstructorDashboard | null>(initial);
+	let loading = $state(!initial);
+	let refreshing = $state(false);
+	let failed = $state(false);
+	let now = $state(new Date());
+	let taskFilter = $state<'all' | InTaskRow['kind']>('all');
 
-	// ── greeting ──────────────────────────────────────────────────────────────
-	const greeting = $derived.by(() => {
-		const h = currentTime.getHours();
-		if (h < 12) return 'Good morning';
-		if (h < 18) return 'Good afternoon';
-		return 'Good evening';
-	});
-
-	// ── derived KPIs ──────────────────────────────────────────────────────────
-	const pendingApprovalCount = $derived(
-		liveRequests.filter(r => r.status === 'pending_instructor').length
-	);
-	const currentlyBorrowedCount = $derived(
-		liveRequests.filter(r => r.status === 'borrowed' || r.status === 'pending_return').length
-	);
-	const overdueCount = $derived(
-		liveRequests.filter(r =>
-			(r.status === 'borrowed' || r.status === 'pending_return') &&
-			new Date(r.returnDate) < new Date()
-		).length
-	);
-	const fulfillmentCount = $derived(
-		liveRequests.filter(r => r.status === 'approved_instructor' || r.status === 'ready_for_pickup').length
-	);
-
-	// request groups
-	const requestsPending = $derived(liveRequests.filter(r => r.status === 'pending_instructor'));
-	const requestsFulfillment = $derived(
-		liveRequests.filter(r => r.status === 'approved_instructor' || r.status === 'ready_for_pickup')
-	);
-	const requestsActive = $derived(
-		liveRequests.filter(r => r.status === 'borrowed' || r.status === 'pending_return')
-	);
-	const requestsOverdue = $derived(
-		requestsActive.filter(r => new Date(r.returnDate) < new Date())
-	);
-
-	// analytics-derived
-	const topBorrowedItems = $derived((report?.borrowRequests?.itemsBorrowed ?? []).slice(0, 5));
-	const topBorrowedMax = $derived(
-		topBorrowedItems.length > 0
-			? Math.max(...topBorrowedItems.map((item) => item.totalQuantity), 1)
-			: 1
-	);
-	const stockAlerts = $derived(report?.inventory.stockAlerts ?? []);
-	const stockAlertCount = $derived(report?.inventory.summary.lowStockCount ?? stockAlerts.length);
-
-	// ── helpers ───────────────────────────────────────────────────────────────
-	function getInitials(name: string): string {
-		const parts = name.trim().split(/\s+/).filter(Boolean);
-		if (!parts.length) return '??';
-		if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-		return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-	}
-
-	function studentName(r: BorrowRequestRecord): string {
-		return r.student?.fullName ?? `Student ${r.studentId.slice(-6).toUpperCase()}`;
-	}
-
-	function studentInitials(r: BorrowRequestRecord): string {
-		return getInitials(studentName(r));
-	}
-
-	function formatDate(d: string): string {
-		return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-	}
-
-	function getRequestDeepLink(req: BorrowRequestRecord): string {
-		const tab =
-			req.status === 'pending_instructor'
-				? 'pending'
-				: req.status === 'approved_instructor' || req.status === 'ready_for_pickup'
-					? 'fulfillment'
-					: 'borrowed';
-
-		const params = new URLSearchParams({ tab, requestId: req.id });
-		if (req.status === 'borrowed' || req.status === 'pending_return') {
-			params.set('filter', 'overdue');
-		}
-
-		return `/instructor/requests?${params.toString()}`;
-	}
-
-	function daysOverdue(r: BorrowRequestRecord): number {
-		return Math.ceil((Date.now() - new Date(r.returnDate).getTime()) / 86_400_000);
-	}
-
-	function daysUntilDue(r: BorrowRequestRecord): number {
-		return Math.ceil((new Date(r.returnDate).getTime() - Date.now()) / 86_400_000);
-	}
-
-	// ── lifecycle ─────────────────────────────────────────────────────────────
-	async function loadDashboard(force = false, background = false) {
-		const hasCache = !!report && liveRequests.length > 0;
-
+	async function load(force = false) {
 		try {
-			// 1. cards (loaded from fetchAnalytics)
-			if (!background && (force || !hasCache)) {
-				cardsLoading = true;
-			}
-			const cardsResult = await Promise.allSettled([
-				fetchAnalytics({ period: 'semester', forceRefresh: force })
-			]);
-			if (cardsResult[0].status === 'fulfilled') {
-				report = cardsResult[0].value;
-			}
-			if (!background) cardsLoading = false;
-
-			// 2. Requests Needing Action (loaded from borrowRequestsAPI.list)
-			if (!background && (force || !hasCache)) {
-				requestsNeedingActionLoading = true;
-			}
-			const requestsResult = await Promise.allSettled([
-				borrowRequestsAPI.list(
-					{ statuses: ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return'], limit: 50 },
-					{ forceRefresh: force }
-				)
-			]);
-			if (requestsResult[0].status === 'fulfilled') {
-				liveRequests = requestsResult[0].value.requests;
-			}
-			if (!background) requestsNeedingActionLoading = false;
-
-			// 3. Most Borrowed and Equipment Availability Alerts (same analytics payload)
-			if (!background && (force || !hasCache)) {
-				mostBorrowedAlertsLoading = true;
-			}
-			if (!background) mostBorrowedAlertsLoading = false;
-
+			data = await fetchRoleDashboard('instructor', { forceRefresh: force });
+			failed = false;
 		} catch (err) {
 			console.error('[Instructor Dashboard] Failed to load:', err);
-			toastStore.error('Failed to load dashboard data.', 'Error');
+			if (!data) failed = true;
 		} finally {
-			cardsLoading = false;
-			requestsNeedingActionLoading = false;
-			mostBorrowedAlertsLoading = false;
 			loading = false;
-			requestsLoading = false;
 		}
 	}
-
-	async function loadRequests(force = false) {
-		await loadDashboard(force);
+	async function refresh() {
+		if (refreshing) return;
+		refreshing = true;
+		await load(true);
+		refreshing = false;
+		if (failed) toastStore.error('Failed to load dashboard data.', 'Error');
+	}
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	function scheduleRefresh() {
+		if (timer) clearTimeout(timer);
+		timer = setTimeout(() => {
+			timer = null;
+			void load();
+		}, 400);
 	}
 
 	onMount(() => {
@@ -174,368 +79,256 @@
 			toastStore.success('Welcome back! You have successfully logged in.', 'Login Successful', 5000);
 			authStore.clearJustLoggedIn();
 		}
-
-		// Cache-first: render instantly from cache if available, then revalidate in background.
-		const cachedAnalytics = peekCachedAnalytics({ period: 'semester' });
-		if (cachedAnalytics) {
-			report = cachedAnalytics;
-			cardsLoading = false;
-			mostBorrowedAlertsLoading = false;
-		}
-
-		const cachedRequests = borrowRequestsAPI.peekCachedList({
-			statuses: ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return'],
-			limit: 50
-		});
-		if (cachedRequests) {
-			liveRequests = cachedRequests.requests;
-			requestsNeedingActionLoading = false;
-			requestsLoading = false;
-			loading = false;
-		}
-
-		// Reads resolve from cache unless the realtime hub has flagged a change.
-		void loadDashboard();
-
+		// Cache-first: the state above already holds cached or seeded data.
+		void load();
 		// Live: new requests and status changes update the dashboard as they happen.
-		const unsubscribe = borrowRequestsAPI.subscribeToChanges(
-			() => void loadDashboard(false, true)
-		);
-
-		const id = setInterval(() => {
-			currentTime = new Date();
-		}, 60_000);
-
+		const offRequests = borrowRequestsAPI.subscribeToChanges(scheduleRefresh);
+		const offOther = subscribeToTopics(['class_code_change', 'replacement_obligation_change'], scheduleRefresh);
+		const onVisible = () => {
+			if (!document.hidden) void load();
+		};
+		document.addEventListener('visibilitychange', onVisible);
+		const clock = setInterval(() => (now = new Date()), 60_000);
 		return () => {
-			unsubscribe();
-			clearInterval(id);
+			offRequests();
+			offOther();
+			document.removeEventListener('visibilitychange', onVisible);
+			clearInterval(clock);
+			if (timer) clearTimeout(timer);
 		};
 	});
+
+	const R = '/instructor/requests';
+	const updated = $derived(data ? new Date(data.generatedAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : null);
+	const p = $derived(data?.pipeline);
+	const outCount = $derived((p?.borrowed ?? 0) + (p?.pendingReturn ?? 0));
+
+	// ── Number strip ──
+	const kpis = $derived.by<Kpi[]>(() => [
+		{ key: 'waiting', label: 'Waiting for you', value: p?.waiting ?? 0, hint: p?.appeals ? `incl. ${plural(p.appeals, 'appeal')}` : 'requests to approve', tone: 'attention', spark: data?.kpiHistory?.waiting, color: '#d97706', href: `${R}?tab=review`, title: 'Requests from your students that you have not decided yet' },
+		{ key: 'preparing', label: 'Being prepared', value: (p?.approved ?? 0) + (p?.ready ?? 0), hint: p?.ready ? `${p.ready} ready for pickup` : 'custodian is packing', spark: data?.kpiHistory?.preparing, href: `${R}?tab=todo`, title: 'Approved requests the custodian is getting ready' },
+		{ key: 'out', label: 'Currently borrowed', value: outCount, hint: `${plural(p?.piecesOut ?? 0, 'piece')} out`, spark: data?.kpiHistory?.out, href: `${R}?tab=out`, title: 'Equipment your students have right now' },
+		{ key: 'overdue', label: 'Overdue returns', value: p?.overdue ?? 0, hint: 'past the return date', tone: 'critical', spark: data?.kpiHistory?.overdue, color: '#dc2626', goodUp: false, href: `${R}?filter=overdue`, title: 'Your students still holding equipment after the due date' },
+		{ key: 'students', label: 'Students in your classes', value: data?.students.total ?? 0, hint: `in ${plural(data?.students.classes ?? 0, 'class', 'classes')}`, spark: data?.kpiHistory?.students, href: '/instructor/reports', title: 'Students enrolled in the classes you teach' }
+	]);
+
+	// ── Chart ──
+	const points = $derived((data?.trend?.current ?? []).map((d, i) => ({ tick: shortDay(d.date), label: shortDay(d.date, true), value: d.value, prev: data?.trend?.previous[i]?.value ?? 0 })));
+	const total = $derived(points.reduce((a, d) => a + d.value, 0));
+	const prevTotal = $derived(points.reduce((a, d) => a + (d.prev ?? 0), 0));
+	const pct = $derived(pctChange(total, prevTotal));
+
+	// ── Requests by stage ──
+	const stages = $derived([
+		{ label: 'Waiting for you', value: p?.waiting ?? 0, href: `${R}?tab=review` },
+		{ label: 'Being prepared', value: p?.approved ?? 0, href: `${R}?tab=todo` },
+		{ label: 'Ready for pickup', value: p?.ready ?? 0, href: `${R}?tab=ready` },
+		{ label: 'Borrowed', value: p?.borrowed ?? 0, href: `${R}?tab=out` },
+		{ label: 'Return being checked', value: p?.pendingReturn ?? 0, href: `${R}?tab=out` }
+	]);
+
+	// ── Waiting for you ──
+	const counts = $derived(data?.tasks?.counts ?? { approve: 0, appeal: 0, overdue: 0 });
+	const taskTotal = $derived(counts.approve + counts.appeal + counts.overdue);
+	const tasks = $derived.by(() => {
+		const rows = data?.tasks?.rows;
+		if (!rows) return [];
+		return (taskFilter === 'all' ? [...rows.approve, ...rows.appeal, ...rows.overdue] : rows[taskFilter]).slice(0, 6);
+	});
+	const taskOf = $derived(taskFilter === 'all' ? taskTotal : counts[taskFilter]);
+	function taskView(t: InTaskRow) {
+		const href = `${R}?requestId=${t.id}`;
+		if (t.kind === 'appeal') return { what: 'Appeal after decline', whatSub: t.appealReason ? `“${t.appealReason}”` : 'Reason in the request', action: { label: 'Review appeal', href }, late: false };
+		if (t.kind === 'overdue') return { what: `${plural(t.daysOverdue, 'day')} overdue`, whatSub: `${plural(t.pieces, 'piece')} not returned`, action: { label: 'Remind', href }, late: true };
+		return { what: plural(t.pieces, 'piece'), whatSub: t.borrowDate ? `for ${formatDate(t.borrowDate)}` : '', action: { label: 'Approve', href, primary: true }, late: false };
+	}
+
+	// ── Students to watch ──
+	function watchBadge(s: InWatchRow): { text: string; sub: string; tone: string } {
+		if (s.overdueDays > 0) return { text: `${plural(s.overdueDays, 'day')} overdue`, sub: `${plural(s.overduePieces, 'piece')} out`, tone: 't-red' };
+		if (s.owes > 0) return { text: `Must replace ${s.owes}`, sub: s.owesItem ?? 'Equipment', tone: 't-amber' };
+		return { text: `Late ${s.lateTimes} times`, sub: 'This semester', tone: 't-gray' };
+	}
+
+	// ── Equipment cards ──
+	const top = $derived(data?.mostBorrowed ?? []);
+	const topMax = $derived(Math.max(1, ...top.map((r) => r.pieces)));
+	const classes = $derived([...(data?.classes ?? [])].sort((a, b) => (b.out ?? 0) - (a.out ?? 0) || b.enrolled - a.enrolled).slice(0, 5));
+	const itemHref = (id: string | null) => (id ? `/instructor/catalog?item=${id}` : '/instructor/catalog');
 </script>
 
 <svelte:head><title>Dashboard - Instructor</title></svelte:head>
 
-<div class="space-y-6">
+{#snippet person(name: string | null | undefined, photo: string | null | undefined)}
+	<PersonAvatar {name} photoUrl={photo ?? null} size={30} />
+{/snippet}
 
-	<!-- ── Header ─────────────────────────────────────────────────────────── -->
-	<div class="flex items-start justify-between gap-3" data-tour="instructor-dash-header">
+<div class="rd dash w-full min-w-0">
+	<div class="top" data-tour="instructor-dash-header">
 		<div class="min-w-0">
-			<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">{greeting}, {$user?.firstName}</h1>
-			<p class="mt-0.5 text-sm text-gray-500">Instructor Portal — Equipment & Request Overview</p>
+			<h1>{greetingFor(now)}, {$user?.firstName ?? 'Instructor'}</h1>
+			<p class="sub">
+				Your classes only
+				{#if updated}· <span class="live" aria-live="polite"><i aria-hidden="true"></i>Live, updated {updated}</span>{/if}
+			</p>
 		</div>
-		<a
-			href="/instructor/requests"
-			class="hidden shrink-0 items-center gap-1.5 rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-pink-700 transition-colors sm:flex"
-		>
-			<ClipboardList size={15} /> Review Requests
-		</a>
+		<div class="acts">
+			<button type="button" class="btn" onclick={refresh} disabled={refreshing}><RefreshCw size={16} class={refreshing ? 'animate-spin' : ''} />Refresh</button>
+			<a class="btn primary" href="{R}?tab=review"><ClipboardList size={16} />Review requests</a>
+		</div>
 	</div>
 
-	{#if cardsLoading}
-		<div class="grid grid-cols-2 gap-3 sm:grid-cols-4 animate-pulse">
-			{#each Array(4) as _}
-				<div class="rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 space-y-3">
-					<Skeleton class="h-3 w-24" /><Skeleton class="h-8 w-14" /><Skeleton class="h-3 w-20" />
-				</div>
-			{/each}
-		</div>
-	{:else}
-		<!-- ── KPI Strip ───────────────────────────────────────────────────── -->
-		<div class="grid grid-cols-2 gap-3 sm:grid-cols-4" data-tour="instructor-dash-kpis">
-
-			<button
-				type="button"
-				onclick={() => goto('/instructor/requests?tab=pending')}
-				class="w-full text-left rounded-xl border border-yellow-200 bg-yellow-50 p-4 shadow-sm hover:shadow-md hover:bg-yellow-100/50 hover:border-yellow-300 transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-yellow-500/20 cursor-pointer"
-			>
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-yellow-800">
-					<Clock size={12} /> Under Review
-				</div>
-				<p class="mt-2 text-3xl font-bold text-yellow-700">{pendingApprovalCount}</p>
-				<p class="mt-0.5 text-xs text-yellow-600">Awaiting your review</p>
-			</button>
-
-			<button
-				type="button"
-				onclick={() => goto('/instructor/requests?tab=fulfillment')}
-				class="w-full text-left rounded-xl border border-blue-200 bg-blue-50 p-4 shadow-sm hover:shadow-md hover:bg-blue-100/50 hover:border-blue-300 transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
-			>
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-blue-800">
-					<PackageOpen size={12} /> In Fulfillment
-				</div>
-				<p class="mt-2 text-3xl font-bold text-blue-700">{fulfillmentCount}</p>
-				<p class="mt-0.5 text-xs text-blue-600">Approved / ready for pickup</p>
-			</button>
-
-			<button
-				type="button"
-				onclick={() => goto('/instructor/requests?tab=borrowed')}
-				class="w-full text-left rounded-xl border border-violet-200 bg-violet-50 p-4 shadow-sm hover:shadow-md hover:bg-violet-100/50 hover:border-violet-300 transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-violet-500/20 cursor-pointer"
-			>
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-violet-700">
-					<Package size={12} /> Currently Borrowed
-				</div>
-				<p class="mt-2 text-3xl font-bold text-violet-700">{currentlyBorrowedCount}</p>
-				<p class="mt-0.5 text-xs text-violet-500">Currently borrowed</p>
-			</button>
-
-			<button
-				type="button"
-				onclick={() => goto('/instructor/requests?tab=borrowed&filter=overdue')}
-				class="w-full text-left rounded-xl border border-red-200 bg-red-50 p-4 shadow-sm hover:shadow-md hover:bg-red-100/50 hover:border-red-300 transition-all duration-200 active:scale-98 focus:outline-none focus:ring-2 focus:ring-red-500/20 cursor-pointer"
-			>
-				<div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-red-800">
-					<TriangleAlert size={12} /> Overdue Returns
-				</div>
-				<p class="mt-2 text-3xl font-bold text-red-700">{overdueCount}</p>
-				<p class="mt-0.5 text-xs text-red-600">Past return date</p>
-			</button>
+	{#if failed}
+		<div class="callout" role="alert">
+			<TriangleAlert size={18} /><span>Your dashboard figures could not be loaded. They will appear as soon as the server responds.</span>
+			<button type="button" class="btn sm" onclick={refresh}>Retry</button>
 		</div>
 	{/if}
 
-		<!-- ── Requests Needing Action ────────────────────────────────────── -->
-		<div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-gray-100" data-tour="instructor-dash-actions">
-			<div class="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-				<div class="flex items-center gap-2">
-					<ClipboardList size={16} class="text-pink-500" />
-					<h2 class="text-sm font-semibold text-gray-900">Requests Needing Action</h2>
-					{#if !requestsNeedingActionLoading && pendingApprovalCount + fulfillmentCount + currentlyBorrowedCount > 0}
-						<span class="rounded-full bg-pink-100 px-2 py-0.5 text-xs font-semibold text-pink-700">{pendingApprovalCount + fulfillmentCount + currentlyBorrowedCount}</span>
-					{/if}
-				</div>
-				<a href="/instructor/requests" class="flex items-center gap-1 text-xs font-medium text-pink-600 hover:text-pink-700">
-					View all <ArrowRight size={13} />
-				</a>
-			</div>
+	<KpiStrip items={kpis} {loading} data-tour="instructor-dash-kpis" />
 
-			{#if requestsNeedingActionLoading}
-				<div class="grid grid-cols-1 gap-4 p-5 sm:grid-cols-3 animate-pulse">
-					{#each Array(3) as _}
-						<div class="space-y-3 rounded-xl border border-gray-100 p-4">
-							<Skeleton class="h-4 w-32" />
-							{#each Array(2) as _}
-								<div class="flex items-center gap-3">
-									<Skeleton variant="circle" class="h-8 w-8" />
-									<div class="flex-1 space-y-1.5"><Skeleton class="h-3.5 w-28" /><Skeleton class="h-3 w-20" /></div>
-								</div>
-							{/each}
-						</div>
-					{/each}
+	<div class="dgrid dg-a">
+		<section class="card">
+			<div class="ch">
+				<div>
+					<h3>Borrowing by your classes</h3>
+					<p class="s" style="margin:2px 0 0">Pieces your students borrowed per school day</p>
 				</div>
+				<div class="legend"><span><i class="sw sw-this"></i>Last 30 school days</span><span><i class="sw sw-prev"></i>The 30 before</span></div>
+			</div>
+			<div class="headline">
+				<b>{total}</b><span>pieces borrowed</span>
+				{#if pct !== null}<span class="delta">{pct >= 0 ? '▲' : '▼'} {Math.abs(pct)}% vs the 30 school days before</span>{/if}
+			</div>
+			{#if points.length}
+				<TrendChart {points} names={['Last 30 school days', 'The 30 before']} aria="Pieces borrowed per school day by your classes: {total} in the last 30 school days, {prevTotal} in the 30 before" />
 			{:else}
-				<div class="grid grid-cols-1 divide-y divide-gray-100 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+				<p class="qempty">{loading ? 'Loading…' : 'No borrowing yet.'}</p>
+			{/if}
+		</section>
 
-				<!-- Under Review -->
-				<div class="p-4">
-					<div class="mb-3 flex items-center justify-between">
-						<span class="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
-							<Clock size={11} /> Under Review
-						</span>
-						<span class="text-xs font-bold text-amber-700">{requestsPending.length}</span>
-					</div>
-					{#if requestsPending.length === 0}
-						<div class="flex min-h-29 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-3 py-4 text-center">
-							<Clock size={18} class="text-pink-600" />
-							<p class="mt-2 text-xs font-medium text-gray-500">No pending requests</p>
-						</div>
+		<section class="card">
+			<div class="ch"><h3>Your requests by stage</h3><a class="link" href={R}>Manage</a></div>
+			<DonutChart segments={stages} center="open requests">
+				{#snippet note()}
+					{#if (p?.overdue ?? 0) > 0}
+						<a class="dnote" href="{R}?filter=overdue"><TriangleAlert size={15} />{p?.overdue} of the {outCount} borrowed {outCount === 1 ? 'is' : 'are'} overdue</a>
 					{:else}
-						<ul class="space-y-2">
-							{#each requestsPending.slice(0, 5) as req}
-									<li>
-										<a
-											href={getRequestDeepLink(req)}
-											class="group flex items-center gap-3 rounded-lg border border-amber-100 bg-amber-50/50 px-3 py-2.5 transition-colors hover:border-amber-200 hover:bg-amber-50 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
-										>
-									<div class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-amber-200 text-xs font-semibold text-amber-800">
-										{#if req.student?.profilePhotoUrl}
-											<img src={req.student.profilePhotoUrl} alt={studentName(req)} class="h-full w-full object-cover" />
-										{:else}
-											{studentInitials(req)}
-										{/if}
-									</div>
-									<div class="min-w-0 flex-1">
-										<p class="truncate text-xs font-semibold text-gray-900">{studentName(req)}</p>
-										<p class="text-xs text-gray-400">{req.items.length} item{req.items.length !== 1 ? 's' : ''} · Due {formatDate(req.returnDate)}</p>
-									</div>
-										<div class="shrink-0 text-gray-300 transition-transform group-hover:translate-x-0.5 group-hover:text-pink-500">
-											<ChevronRight size={14} />
-										</div>
-										</a>
-									</li>
-							{/each}
-							{#if requestsPending.length > 5}
-								<p class="pt-1 text-center text-xs text-gray-400">+{requestsPending.length - 5} more</p>
-							{/if}
-						</ul>
+						<p class="dnote ok"><CircleCheck size={15} />Nothing your students have is overdue</p>
 					{/if}
-				</div>
-
-				<!-- In Fulfillment -->
-				<div class="p-4">
-					<div class="mb-3 flex items-center justify-between">
-						<span class="inline-flex items-center gap-1.5 rounded-full bg-blue-100 px-2.5 py-1 text-xs font-semibold text-blue-800">
-							<PackageOpen size={11} /> In Fulfillment
-						</span>
-						<span class="text-xs font-bold text-blue-700">{requestsFulfillment.length}</span>
-					</div>
-					{#if requestsFulfillment.length === 0}
-						<div class="flex min-h-29 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-3 py-4 text-center">
-							<PackageOpen size={18} class="text-pink-600" />
-							<p class="mt-2 text-xs font-medium text-gray-500">All clear</p>
-						</div>
-					{:else}
-						<ul class="space-y-2">
-							{#each requestsFulfillment.slice(0, 5) as req}
-									<li>
-										<a
-											href={getRequestDeepLink(req)}
-											class="group flex items-center gap-3 rounded-lg border border-blue-100 bg-blue-50/50 px-3 py-2.5 transition-colors hover:border-blue-200 hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-										>
-									<div class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-blue-200 text-xs font-semibold text-blue-800">
-										{#if req.student?.profilePhotoUrl}
-											<img src={req.student.profilePhotoUrl} alt={studentName(req)} class="h-full w-full object-cover" />
-										{:else}
-											{studentInitials(req)}
-										{/if}
-									</div>
-									<div class="min-w-0 flex-1">
-										<p class="truncate text-xs font-semibold text-gray-900">{studentName(req)}</p>
-										<p class="text-xs text-gray-400">{req.items.length} item{req.items.length !== 1 ? 's' : ''} · {req.status === 'ready_for_pickup' ? 'Ready for pickup' : 'Approved'}</p>
-									</div>
-										<div class="shrink-0 text-gray-300 transition-transform group-hover:translate-x-0.5 group-hover:text-pink-500">
-											<ChevronRight size={14} />
-										</div>
-										</a>
-									</li>
-							{/each}
-							{#if requestsFulfillment.length > 5}
-								<p class="pt-1 text-center text-xs text-gray-400">+{requestsFulfillment.length - 5} more</p>
-							{/if}
-						</ul>
-					{/if}
-				</div>
-
-				<!-- Currently Borrowed (overdue highlighted) -->
-				<div class="p-4">
-					<div class="mb-3 flex items-center justify-between">
-						<span class="inline-flex items-center gap-1.5 rounded-full bg-violet-100 px-2.5 py-1 text-xs font-semibold text-violet-800">
-							<Package size={11} /> Currently Borrowed
-						</span>
-						<span class="text-xs font-bold text-violet-700">{requestsActive.length}</span>
-					</div>
-					{#if requestsActive.length === 0}
-						<div class="flex min-h-29 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 bg-gray-50/60 px-3 py-4 text-center">
-							<Package size={18} class="text-pink-600" />
-							<p class="mt-2 text-xs font-medium text-gray-500">No currently borrowed items</p>
-						</div>
-					{:else}
-						<ul class="space-y-2">
-							{#each requestsActive.slice(0, 5) as req}
-								{@const overdue = new Date(req.returnDate) < new Date()}
-								{@const days = overdue ? daysOverdue(req) : daysUntilDue(req)}
-									<li>
-										<a
-											href={getRequestDeepLink(req)}
-											class="group flex items-center gap-3 rounded-lg border {overdue ? 'border-red-200 bg-red-50/50 hover:border-red-300 hover:bg-red-50' : 'border-violet-100 bg-violet-50/50 hover:border-violet-200 hover:bg-violet-50'} px-3 py-2.5 transition-colors focus:outline-none focus:ring-2 focus:ring-violet-500/20"
-										>
-									<div class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full {overdue ? 'bg-red-200 text-red-800' : 'bg-violet-200 text-violet-800'} text-xs font-semibold">
-										{#if req.student?.profilePhotoUrl}
-											<img src={req.student.profilePhotoUrl} alt={studentName(req)} class="h-full w-full object-cover" />
-										{:else}
-											{studentInitials(req)}
-										{/if}
-									</div>
-									<div class="min-w-0 flex-1">
-										<p class="truncate text-xs font-semibold text-gray-900">{studentName(req)}</p>
-										<p class="text-xs {overdue ? 'text-red-500 font-medium' : 'text-gray-400'}">
-											{overdue ? `${days}d overdue` : `Due in ${days}d`}
-										</p>
-									</div>
-									{#if overdue}
-										<span class="shrink-0 rounded-full bg-red-100 px-1.5 py-0.5 text-xs font-bold text-red-700">!</span>
-									{/if}
-										<div class="shrink-0 text-gray-300 transition-transform group-hover:translate-x-0.5 group-hover:text-pink-500">
-											<ChevronRight size={14} />
-										</div>
-										</a>
-									</li>
-							{/each}
-							{#if requestsActive.length > 5}
-								<p class="pt-1 text-center text-xs text-gray-400">+{requestsActive.length - 5} more</p>
-							{/if}
-						</ul>
-					{/if}
-				</div>
-			</div>
-		{/if}
+				{/snippet}
+			</DonutChart>
+		</section>
 	</div>
 
-		<!-- ── 2-col: Most Borrowed + Stock Alerts ─────────────────────────── -->
-		{#if mostBorrowedAlertsLoading}
-			<div class="grid grid-cols-1 gap-6 lg:grid-cols-2 animate-pulse">
-				{#each Array(2) as _}
-					<div class="rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 space-y-4">
-						<div class="flex justify-between">
-							<Skeleton class="h-5 w-40" />
-							<Skeleton class="h-4 w-16" />
-						</div>
-						<div class="space-y-3">
-							{#each Array(4) as _}
-								<div class="flex items-center gap-4">
-									<div class="flex-1 space-y-2">
-										<Skeleton class="h-4 w-3/4" />
-										<Skeleton class="h-3 w-1/2" />
-									</div>
-									<Skeleton class="h-4 w-12" />
-								</div>
-							{/each}
-						</div>
-					</div>
+	<div class="dgrid dg-b">
+		<DashCard
+			title="Waiting for you"
+			sub="Oldest first"
+			link={{ text: 'Open requests', href: R }}
+			foot={loading ? '' : `${tasks.length} of ${taskOf} shown`}
+			footLink={{ text: 'See all in Requests', href: R }}
+			data-tour="instructor-dash-actions"
+		>
+			{#snippet filters()}
+				<FilterChips
+					label="Show"
+					current={taskFilter}
+					onpick={(id) => (taskFilter = id as typeof taskFilter)}
+					options={[
+						{ id: 'all', label: 'All', count: taskTotal },
+						{ id: 'approve', label: 'To approve', count: counts.approve },
+						{ id: 'appeal', label: 'Appeals', count: counts.appeal },
+						{ id: 'overdue', label: 'Overdue', count: counts.overdue }
+					]}
+				/>
+			{/snippet}
+			<div class="tasks">
+				{#each tasks as t (t.kind + t.id)}
+					{@const v = taskView(t)}
+					<TaskRow href="{R}?requestId={t.id}" onopen={() => openRequest(t.id)} name={t.studentName ?? 'Student'} what={v.what} whatSub={v.whatSub} late={v.late} action={v.action} label="Open {reqCode(t.id)} for {t.studentName ?? 'the student'}">
+						{#snippet lead()}{@render person(t.studentName, t.studentPhotoUrl)}{/snippet}
+						{#snippet subline()}{t.classLabel ? `${t.classLabel} · ` : ''}<b class="mono" style="display:inline;font-size:12px">{reqCode(t.id)}</b>{/snippet}
+					</TaskRow>
+				{:else}
+					<p class="qempty"><CircleCheck size={18} />{loading ? 'Loading…' : 'Nothing here. You are all caught up.'}</p>
 				{/each}
 			</div>
-		{:else}
-			<div class="grid grid-cols-1 gap-6">
+		</DashCard>
 
-			<!-- Most Borrowed Items -->
-			<div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-gray-100">
-				<div class="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-					<div class="flex items-center gap-2">
-						<TrendingUp size={16} class="text-pink-500" />
-						<h2 class="text-sm font-semibold text-gray-900">Most Borrowed</h2>
-					</div>
-					<a href="/instructor/reports" class="flex items-center gap-1 text-xs font-medium text-pink-600 hover:text-pink-700">
-						Reports & Analytics <ArrowRight size={13} />
-					</a>
-				</div>
-				{#if topBorrowedItems.length === 0}
-					<div class="flex h-72 items-center justify-center">
-						<div class="text-center">
-							<TrendingUp size={28} class="mx-auto text-pink-600" />
-							<p class="mt-3 text-sm text-gray-500">No borrow data for this period.</p>
-						</div>
-					</div>
+		<DashCard
+			title="Students to watch"
+			sub="From your classes"
+			link={{ text: 'Full report', href: '/instructor/reports' }}
+			foot="Click a student to see why"
+			footRight={data?.watch ? `${data.watch.counts.all} of ${data.students.total} students` : ''}
+		>
+			<div class="erows">
+				{#each (data?.watch?.rows ?? []).slice(0, 6) as s (s.studentId)}
+					{@const b = watchBadge(s)}
+					<EntityRow onclick={() => openPerson(s.studentId)} name={s.studentName} sub={s.classLabel ?? 'Student'} valueSub={b.sub} label="Open {s.studentName}">
+						{#snippet lead()}{@render person(s.studentName, s.studentPhotoUrl)}{/snippet}
+						{#snippet val()}<span class="badge {b.tone}">{b.text}</span>{/snippet}
+					</EntityRow>
 				{:else}
-					<div class="divide-y divide-gray-50 px-5 py-2">
-						{#each topBorrowedItems as item, idx}
-							<div class="flex items-center gap-3 py-3">
-								<span class="w-5 shrink-0 text-right text-xs font-bold text-gray-300">#{idx + 1}</span>
-								<div class="flex-1 min-w-0">
-									<div class="flex items-center justify-between mb-1">
-										<p class="truncate text-sm font-medium text-gray-900">{item.name}</p>
-										<span class="ml-2 shrink-0 text-xs text-gray-500">{item.totalQuantity}</span>
-									</div>
-									<div class="h-1.5 w-full rounded-full bg-gray-100">
-										<div class="h-1.5 rounded-full bg-pink-400 transition-all" style="width:{Math.round((item.totalQuantity / topBorrowedMax) * 100)}%"></div>
-									</div>
-									<p class="mt-0.5 text-xs text-gray-400">{item.category}</p>
-								</div>
-							</div>
-						{/each}
-					</div>
-				{/if}
+					<p class="qempty"><CircleCheck size={18} />{loading ? 'Loading…' : 'No students to watch right now.'}</p>
+				{/each}
 			</div>
+		</DashCard>
+	</div>
 
+	<div class="dgrid dg-c">
+		<DashCard title="Most borrowed" sub="By your classes this semester" link={{ text: 'Catalog', href: '/instructor/catalog' }} foot={data?.semester.label ?? ''} footLink={{ text: 'Reports', href: '/instructor/reports' }}>
+			<div class="erows">
+				{#each top as r, i (r.id ?? r.name)}
+					<EntityRow href={itemHref(r.id)} onclick={r.id ? () => openEquipment(r.id) : null} rank={i + 1} name={r.name} sub={r.category ?? 'Equipment'} bar={{ pct: (r.pieces / topMax) * 100 }} label="Open {r.name}">
+						{#snippet lead()}<EquipmentPhoto name={r.name} picture={r.picture} size={40} />{/snippet}
+						{#snippet val()}<b>{r.pieces} pcs</b>{/snippet}
+						{#snippet valSub()}<span class={r.change > 0 ? 'up' : r.change < 0 ? 'down' : ''} title="This month compared with last month">{r.change > 0 ? `▲ ${r.change}` : r.change < 0 ? `▼ ${-r.change}` : 'no change'}</span>{/snippet}
+					</EntityRow>
+				{:else}
+					<p class="qempty">{loading ? 'Loading…' : 'Nothing borrowed this semester yet.'}</p>
+				{/each}
+			</div>
+		</DashCard>
 
-		</div>
-	{/if}
+		<DashCard
+			title="Your classes"
+			sub="Students and equipment out"
+			foot={data ? `${plural(data.students.total, 'student')}${(data.classes?.length ?? 0) > 5 ? ` · 5 of ${data.classes?.length} classes` : ''}` : ''}
+			footRight={data?.semester.label.replace(/ \d{4}-\d{4}$/, '') ?? ''}
+		>
+			<div class="erows">
+				{#each classes as c (c.id)}
+					<EntityRow href="{R}?tab=out" name="{c.courseCode} · {c.section}" sub="{c.courseName} · {plural(c.enrolled, 'student')}" valueSub={c.out ? 'requests' : 'nothing out'} bar={{ pct: c.max ? (c.enrolled / c.max) * 100 : 0 }} label="Open {c.label}">
+						{#snippet lead()}<span class="picon sm"><List size={15} /></span>{/snippet}
+						{#snippet val()}<b>{c.out ?? 0} out</b>{/snippet}
+					</EntityRow>
+				{:else}
+					<p class="qempty">{loading ? 'Loading…' : 'You are not assigned to a class yet.'}</p>
+				{/each}
+			</div>
+		</DashCard>
+
+		<DashCard
+			title="Equipment your students have"
+			sub="Right now"
+			link={{ text: 'View all', href: `${R}?tab=out` }}
+			foot={data?.equipmentOut ? `${plural(data.equipmentOut.pieces, 'piece')} out with ${plural(data.equipmentOut.students, 'student')}` : ''}
+			footLink={{ text: 'Catalog', href: '/instructor/catalog' }}
+		>
+			<div class="erows">
+				{#each (data?.equipmentOut?.rows ?? []).slice(0, 5) as r (r.id ?? r.name)}
+					{@const share = r.owned ? Math.round((r.out / r.owned) * 100) : 100}
+					<EntityRow href={itemHref(r.id)} onclick={r.id ? () => openEquipment(r.id) : null} name={r.name} sub={r.category ?? 'Equipment'} bar={{ pct: share, tone: r.overdue ? 'red' : '' }} label="Open {r.name}">
+						{#snippet lead()}<EquipmentPhoto name={r.name} picture={r.picture} size={40} />{/snippet}
+						{#snippet val()}<b>{r.out} of {r.owned}</b>{/snippet}
+						{#snippet valSub()}{#if r.overdue}<span class="down">{r.overdue} overdue</span>{:else}{share}% out{/if}{/snippet}
+					</EntityRow>
+				{:else}
+					<p class="qempty"><CircleCheck size={18} />{loading ? 'Loading…' : 'Your students have no equipment out.'}</p>
+				{/each}
+			</div>
+		</DashCard>
+	</div>
 </div>

@@ -40,6 +40,7 @@ export interface NotificationListResponse {
 import { getApiErrorMessage } from './session';
 import { subscribeToTopic } from './realtime';
 import { QueryCache } from './queryCache';
+import { seeded } from '$lib/ssr/pageSeed';
 
 interface ApiError {
 	error?: string;
@@ -67,13 +68,23 @@ function buildListCacheKey(limit: number, skip: number): string {
 	return `${limit}:${skip}`;
 }
 
+/** Query of the list read, without `_t` (added on top when forcing a refresh). */
+function notificationsListQuery(limit = 25, skip = 0): URLSearchParams {
+	return new URLSearchParams({ limit: String(limit), skip: String(skip) });
+}
+
+/** URL of the notifications list read (no `_t` cache-buster). */
+export function notificationsListUrl(limit = 25, skip = 0): string {
+	return `/api/notifications?${notificationsListQuery(limit, skip).toString()}`;
+}
+
 function invalidateListCache(): void {
 	listCache.markStale();
 }
 
 export const notificationsAPI = {
 	async list(limit = 25, skip = 0, options: RequestOptions = {}): Promise<NotificationListResponse> {
-		const query = new URLSearchParams({ limit: String(limit), skip: String(skip) });
+		const query = notificationsListQuery(limit, skip);
 		if (options.forceRefresh) {
 			query.set('_t', Date.now().toString());
 			// Other page sizes (the full notifications page) are stale too.
@@ -112,8 +123,13 @@ export const notificationsAPI = {
 	},
 
 	peekCachedList(limit = 25, skip = 0): NotificationListResponse | null {
-		return listCache.peek(buildListCacheKey(limit, skip));
+		return (
+			listCache.peek(buildListCacheKey(limit, skip)) ??
+			seeded<NotificationListResponse>(notificationsListUrl(limit, skip))
+		);
 	},
+
+	listUrl: notificationsListUrl,
 
 	invalidateCache(): void {
 		invalidateListCache();

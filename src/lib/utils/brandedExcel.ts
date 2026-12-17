@@ -25,6 +25,9 @@ const LOGO_URLS = [
 	'https://res.cloudinary.com/dqvhbvqnw/image/upload/v1779339673/CHTM-COOKS_LOGO_rgmfs4.png'
 ];
 
+/** The three header seals (college, CHTM, CHTM Cooks), also used by printed reports. */
+export const BRAND_LOGO_URLS = LOGO_URLS;
+
 const thin = { style: 'thin' as const, color: { argb: BORDER } };
 const boxBorder = { top: thin, left: thin, bottom: thin, right: thin };
 

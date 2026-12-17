@@ -7,51 +7,16 @@
  * @see https://web.dev/offline-cookbook/
  */
 
-import { writable, derived, get } from 'svelte/store';
+import { get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { db, type QueuedAction } from '$lib/db/schema';
+import { syncStatus, type SyncResult } from './syncStatus';
 
 // ────────────────────────────────────────────────────────────────────────────────
-// Types
+// Types & Stores (defined in ./syncStatus so status-only UI stays Dexie-free)
 // ────────────────────────────────────────────────────────────────────────────────
 
-export interface SyncStatus {
-	online: boolean;
-	syncing: boolean;
-	lastSync: number | null;
-	pendingActions: number;
-	error: string | null;
-}
-
-export interface SyncResult {
-	success: boolean;
-	syncedActions: number;
-	failedActions: number;
-	errors: string[];
-}
-
-// ────────────────────────────────────────────────────────────────────────────────
-// Stores
-// ────────────────────────────────────────────────────────────────────────────────
-
-/**
- * Sync status store
- * Industry Standard: Reactive state management for sync operations
- */
-export const syncStatus = writable<SyncStatus>({
-	online: browser ? navigator.onLine : true,
-	syncing: false,
-	lastSync: null,
-	pendingActions: 0,
-	error: null
-});
-
-/**
- * Derived store: Is app ready for offline use?
- */
-export const isOfflineReady = derived(syncStatus, ($status) => {
-	return $status.lastSync !== null;
-});
+export { syncStatus, isOfflineReady, type SyncStatus, type SyncResult } from './syncStatus';
 
 // ────────────────────────────────────────────────────────────────────────────────
 // Network Detection

@@ -8,5 +8,7 @@
 	basePath="/custodian"
 	analyticsHref="/custodian/reports"
 	tourPrefix="custodian"
-	replacementHref="/custodian/replacement?tab=replacements"
+	replacementHref="/custodian/requests?tab=unresolved"
+	walkInHref="/custodian/transactions?new=walkin"
+	historyHref="/custodian/history"
 />

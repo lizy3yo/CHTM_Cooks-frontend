@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import logo from '$lib/assets/CHTM_LOGO.png';
+	import logo from '$lib/assets/CHTM_LOGO-192.webp';
     
 	interface Props {
 		title: string;

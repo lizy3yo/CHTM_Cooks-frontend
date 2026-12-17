@@ -8,14 +8,47 @@
 import { subscribeToTopic, type RealtimeTopic } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 export type ObligationType = 'missing' | 'damaged';
 export type ObligationStatus = 'pending' | 'replaced';
 export type ResolutionType = 'replacement';
 
+/** One step in a case, naming who took it. */
+export interface ReplacementCaseEvent {
+	id: string;
+	type: 'opened' | 'ratio' | 'price' | 'ping' | 'received' | 'due_date';
+	actorName: string | null;
+	actorRole: string | null;
+	quantity: number | null;
+	unitPrice: number | null;
+	totalValue: number | null;
+	oldValue: string | null;
+	newValue: string | null;
+	note: string | null;
+	reference: string | null;
+	photoUrl: string | null;
+	createdAt: string;
+}
+
 export interface ReplacementObligation {
 	id: string;
 	borrowRequestId: string;
+	requestCode?: string;
+	studentNumber?: string | null;
+	className?: string | null;
+	classTitle?: string | null;
+	instructorName?: string | null;
+	itemPicture?: string | null;
+	itemSpecification?: string | null;
+	/** Pieces brought back for each piece lost or broken (3 means 1:3). */
+	ratio?: number;
+	/** The equipment's price a piece, kept from when the case opened. */
+	unitPrice?: number | null;
+	totalValue?: number | null;
+	pingCount?: number;
+	lastPingAt?: string | null;
+	events?: ReplacementCaseEvent[];
 	studentId: string;
 	studentName?: string;
 	studentEmail?: string;
@@ -23,6 +56,7 @@ export interface ReplacementObligation {
 	itemId: string;
 	itemName: string;
 	itemCategory?: string;
+	/** Pieces lost or broken. */
 	quantity: number;
 	type: ObligationType;
 	status: ObligationStatus;
@@ -53,6 +87,7 @@ export interface ResolveReplacementObligationRequest {
 	amountPaid?: number; // Quantity of items being replaced
 	resolutionNotes?: string;
 	paymentReference?: string; // Replacement tracking reference
+	photoUrl?: string;
 }
 
 // ─── Internal types ──────────────────────────────────────────────────────────
@@ -126,6 +161,24 @@ function buildListCacheKey(
 	].join(':');
 }
 
+/** URL of the replacement obligations list read (no `_t` cache-buster). */
+export function replacementObligationsListUrl(
+	params: { status?: ObligationStatus; studentId?: string; page?: number; limit?: number } = {}
+): string {
+	const searchParams = new URLSearchParams();
+	if (params.status) searchParams.set('status', params.status);
+	if (params.studentId) searchParams.set('studentId', params.studentId);
+	if (params.page) searchParams.set('page', String(params.page));
+	if (params.limit) searchParams.set('limit', String(params.limit));
+	const query = searchParams.toString();
+	return `/api/replacement-obligations${query ? `?${query}` : ''}`;
+}
+
+/** URL of the single replacement obligation read (no `_t` cache-buster). */
+export function replacementObligationDetailUrl(id: string): string {
+	return `/api/replacement-obligations/${id}`;
+}
+
 function invalidateAllCaches(): void {
 	listCache.markStale();
 	detailCache.markStale();
@@ -146,15 +199,8 @@ export const replacementObligationsAPI = {
 		} = {},
 		options: RequestOptions = {}
 	): Promise<ReplacementObligationsListResponse> {
-		const searchParams = new URLSearchParams();
-		if (params.status) searchParams.set('status', params.status);
-		if (params.studentId) searchParams.set('studentId', params.studentId);
-		if (params.page) searchParams.set('page', String(params.page));
-		if (params.limit) searchParams.set('limit', String(params.limit));
-		if (options.forceRefresh) searchParams.set('_t', String(Date.now()));
-
-		const query = searchParams.toString();
-		const url = `/api/replacement-obligations${query ? `?${query}` : ''}`;
+		let url = replacementObligationsListUrl(params);
+		if (options.forceRefresh) url += `${url.includes('?') ? '&' : '?'}_t=${Date.now()}`;
 		const cacheKey = buildListCacheKey(params);
 		const inFlightKey = `list:${cacheKey}`;
 
@@ -203,8 +249,8 @@ export const replacementObligationsAPI = {
 		}
 
 		const url = options.forceRefresh
-			? `/api/replacement-obligations/${id}?_t=${Date.now()}`
-			: `/api/replacement-obligations/${id}`;
+			? `${replacementObligationDetailUrl(id)}?_t=${Date.now()}`
+			: replacementObligationDetailUrl(id);
 
 		const req = (async () => {
 			const res = await fetch(url, getFetchOptions('GET'));
@@ -228,12 +274,36 @@ export const replacementObligationsAPI = {
 	async resolveObligation(
 		id: string,
 		resolution: ResolveReplacementObligationRequest
-	): Promise<{ success: boolean; message: string; settled?: number; surplus?: number }> {
+	): Promise<{ success: boolean; message: string; settled?: number; surplus?: number; reference?: string | null }> {
 		const res = await fetch(
 			`/api/replacement-obligations/${id}`,
 			getFetchOptions('PATCH', resolution)
 		);
-		const data = await handleResponse<{ success: boolean; message: string; settled?: number; surplus?: number }>(res);
+		const data = await handleResponse<{ success: boolean; message: string; settled?: number; surplus?: number; reference?: string | null }>(res);
+		invalidateAllCaches();
+		return data;
+	},
+
+	/** Change the ratio (pieces back for each one lost); saved with who and why. */
+	async changeRatio(id: string, ratio: number, reason: string): Promise<{ obligation: ReplacementObligation }> {
+		const res = await fetch(`/api/replacement-obligations/${id}/ratio`, getFetchOptions('PATCH', { ratio, reason }));
+		const data = await handleResponse<{ obligation: ReplacementObligation }>(res);
+		invalidateAllCaches();
+		return data;
+	},
+
+	/** Change the price a piece on this case only; saved with who and why. */
+	async changePrice(id: string, unitPrice: number, reason: string): Promise<{ obligation: ReplacementObligation }> {
+		const res = await fetch(`/api/replacement-obligations/${id}/price`, getFetchOptions('PATCH', { unitPrice, reason }));
+		const data = await handleResponse<{ obligation: ReplacementObligation }>(res);
+		invalidateAllCaches();
+		return data;
+	},
+
+	/** Ping the student: a notification and a school email. */
+	async ping(id: string, message: string): Promise<{ obligation: ReplacementObligation }> {
+		const res = await fetch(`/api/replacement-obligations/${id}/ping`, getFetchOptions('POST', { message }));
+		const data = await handleResponse<{ obligation: ReplacementObligation }>(res);
 		invalidateAllCaches();
 		return data;
 	},
@@ -274,12 +344,21 @@ export const replacementObligationsAPI = {
 			limit?: number;
 		} = {}
 	): ReplacementObligationsListResponse | null {
-		return listCache.peek(buildListCacheKey(params));
+		return (
+			listCache.peek(buildListCacheKey(params)) ??
+			seeded<ReplacementObligationsListResponse>(replacementObligationsListUrl(params))
+		);
 	},
 
 	peekCachedObligation(id: string): { obligation: ReplacementObligation } | null {
-		return detailCache.peek(id);
+		return (
+			detailCache.peek(id) ??
+			seeded<{ obligation: ReplacementObligation }>(replacementObligationDetailUrl(id))
+		);
 	},
+
+	listUrl: replacementObligationsListUrl,
+	detailUrl: replacementObligationDetailUrl,
 
 	invalidateCache(): void {
 		invalidateAllCaches();

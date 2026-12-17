@@ -1,5 +1,6 @@
 import { browser } from '$app/environment';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 export interface RequestAuditEvent {
 	requestId: string;
@@ -37,10 +38,31 @@ async function handleResponse<T>(res: Response): Promise<T> {
 	return payload;
 }
 
+export interface RequestAuditEventsParams {
+	limit?: number;
+	page?: number;
+	userId?: string;
+}
+
+/** URL of the request audit events read (no `_t` cache-buster). */
+export function requestAuditEventsUrl(params: RequestAuditEventsParams = {}): string {
+	const q = new URLSearchParams();
+	if (params.limit)  q.set('limit', String(params.limit));
+	if (params.page)   q.set('page', String(params.page));
+	if (params.userId) q.set('userId', params.userId);
+	return `/api/audit/request-events${q.toString() ? `?${q}` : ''}`;
+}
+
+function deserialiseEvents(data: RequestAuditEventsResponse): RequestAuditEventsResponse {
+	return { ...data, events: (data.events ?? []).map(e => ({ ...e, timestamp: new Date(e.timestamp) })) };
+}
+
 const CACHE_TTL_MS = 2 * 60 * 1000;
 let cache: { data: RequestAuditEventsResponse; expiresAt: number } | null = null;
 
 export const requestAuditEventsAPI = {
+	eventsUrl: requestAuditEventsUrl,
+
 	async getEvents(
 		params: { limit?: number; page?: number; userId?: string; forceRefresh?: boolean } = {}
 	): Promise<RequestAuditEventsResponse> {
@@ -50,16 +72,10 @@ export const requestAuditEventsAPI = {
 			return cache.data;
 		}
 
-		const q = new URLSearchParams();
-		if (params.limit)  q.set('limit', String(params.limit));
-		if (params.page)   q.set('page', String(params.page));
-		if (params.userId) q.set('userId', params.userId);
-		if (params.forceRefresh) q.set('_t', String(Date.now()));
+		let url = requestAuditEventsUrl(params);
+		if (params.forceRefresh) url += `${url.includes('?') ? '&' : '?'}_t=${Date.now()}`;
 
-		const res = await fetch(
-			`/api/audit/request-events${q.toString() ? `?${q}` : ''}`,
-			getFetchOptions()
-		);
+		const res = await fetch(url, getFetchOptions());
 		const data = await handleResponse<RequestAuditEventsResponse>(res);
 
 		data.events = data.events.map(e => ({ ...e, timestamp: new Date(e.timestamp) }));
@@ -72,8 +88,13 @@ export const requestAuditEventsAPI = {
 		cache = null;
 	},
 
-	peekCache(): RequestAuditEventsResponse | null {
-		if (!browser || !cache || Date.now() >= cache.expiresAt) return null;
-		return cache.data;
+	/**
+	 * The cached events, or — before anything is cached — the server-rendered
+	 * seed for `params` (pass the same params the page reads with).
+	 */
+	peekCache(params: RequestAuditEventsParams = {}): RequestAuditEventsResponse | null {
+		if (browser && cache && Date.now() < cache.expiresAt) return cache.data;
+		const seed = seeded<RequestAuditEventsResponse>(requestAuditEventsUrl(params));
+		return seed ? deserialiseEvents(seed) : null;
 	}
 };

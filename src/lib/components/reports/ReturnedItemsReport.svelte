@@ -7,6 +7,7 @@
 	 * note and photos.
 	 */
 	import { untrack } from 'svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import { Search, Download, AlertCircle, PackageCheck, Camera, ChevronDown } from 'lucide-svelte';
 	import { inventoryReportsAPI, type ReturnedItemRow, type ReturnedItemsReport } from '$lib/api/inventoryReports';
 	import { downloadReturnedItemsExcel } from '$lib/utils/inventoryReportsExcel';
@@ -35,9 +36,11 @@
 	let report = $state.raw<ReturnedItemsReport | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
-	let search = $state('');
-	let condition = $state<ConditionFilter>('all');
-	let page = $state(1);
+	// Own scope: the host ReportsAnalytics remembers its view under 'page'.
+	const saved = recallView<{ search: string; condition: ConditionFilter; page: number }>('returns');
+	let search = $state(saved.search ?? '');
+	let condition = $state<ConditionFilter>(saved.condition ?? 'all');
+	let page = $state(saved.page ?? 1);
 	let exporting = $state(false);
 	/** Row whose note and photos are expanded. */
 	let openRow = $state<string | null>(null);
@@ -63,11 +66,11 @@
 	$effect(() => {
 		void query;
 		void refreshKey;
-		untrack(() => {
-			page = 1;
-			void load();
-		});
+		untrack(() => void load());
 	});
+	// A new range or filter starts at page 1; a refresh of the same one (and
+	// the first load on a return visit) keeps the page, pulled back into range.
+	onViewChange(() => [JSON.stringify(query)], () => (page = 1));
 
 	const filtered = $derived.by(() => {
 		let rows = report?.rows ?? [];
@@ -84,11 +87,13 @@
 	const totalPages = $derived(Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)));
 	const pageRows = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
+	onViewChange(() => [search, condition], () => (page = 1));
 	$effect(() => {
-		void search;
-		void condition;
-		untrack(() => (page = 1));
+		if (!report) return;
+		if (page > totalPages) page = totalPages;
 	});
+
+	rememberView(() => ({ search, condition, page }), 'returns');
 
 	function fmtDate(iso: string | null): string {
 		if (!iso) return '—';
@@ -120,7 +125,7 @@
 				<PackageCheck size={18} class="text-pink-600" /> Returned Items
 			</h3>
 			<p class="mt-1 text-sm text-gray-600">
-				What came back from each loan in <span class="font-medium text-gray-800">{rangeLabel}</span>: condition, days kept and the custodian's report.
+				What came back from each borrowing in <span class="font-medium text-gray-800">{rangeLabel}</span>: condition, days kept and the custodian's report.
 			</p>
 		</div>
 		<button

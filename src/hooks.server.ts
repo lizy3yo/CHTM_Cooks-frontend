@@ -19,6 +19,20 @@ import {
 import type { AppError } from '$lib/server/errors/AppError';
 import { securityHeadersMiddleware } from '$lib/server/middleware/security';
 import { encrypt, decrypt } from '$lib/server/utils/crypto';
+
+// Signed-in pages are rendered on the server with their data, so dates the
+// server formats must read the way users see them: Philippine time, UTC+8
+// (Asia/Manila has no daylight saving), not the host's UTC.
+process.env.TZ = 'Asia/Manila';
+
+/** The browser's IP address, or null where the platform cannot tell. */
+function clientAddress(event: { getClientAddress(): string }): string | null {
+	try {
+		return event.getClientAddress() || null;
+	} catch {
+		return null;
+	}
+}
 import {
 	setAuthTokens,
 	clearAuthCookies,
@@ -78,11 +92,16 @@ const laravelProxyHandler: Handle = async ({ event, resolve }) => {
 
 		// Copy incoming headers, omitting specific connection/host headers
 		for (const [key, value] of event.request.headers.entries()) {
-			if (['host', 'connection', 'content-length'].includes(key.toLowerCase())) {
+			if (['host', 'connection', 'content-length', 'x-client-ip'].includes(key.toLowerCase())) {
 				continue;
 			}
 			headers.set(key, value);
 		}
+
+		// The browser's address, for the API's audit trail and blocked-address
+		// list. Set here only, so a browser cannot choose its own.
+		const clientIp = clientAddress(event);
+		if (clientIp) headers.set('X-Client-IP', clientIp);
 
 		// Forward authentication cookie as Bearer token if available
 		const accessToken = event.cookies.get('access_token');
@@ -199,7 +218,7 @@ const laravelProxyHandler: Handle = async ({ event, resolve }) => {
 			if (isAuthRoute && responseData) {
 				try {
 					const jsonResponse = JSON.parse(responseData);
-					const isLogin = event.url.pathname === '/api/auth/login' || event.url.pathname === '/api/auth/shortcut-login';
+					const isLogin = event.url.pathname === '/api/auth/login' || event.url.pathname === '/api/auth/shortcut-login' || event.url.pathname === '/api/auth/2fa/verify';
 					const isRefresh = event.url.pathname === '/api/auth/refresh';
 					const isLogout = event.url.pathname === '/api/auth/logout';
 					const isAutoLogin = event.url.pathname === '/api/auth/auto-login';
@@ -330,7 +349,10 @@ const authHandler: Handle = async ({ event, resolve }) => {
 				const meResponse = await fetch(`${laravelBaseUrl}/api/auth/me`, {
 					headers: {
 						'Authorization': `Bearer ${accessToken}`,
-						'Accept': 'application/json'
+						'Accept': 'application/json',
+						// A page load is the person using the app (idle timeout).
+						'X-User-Active': '1',
+						...(clientAddress(event) ? { 'X-Client-IP': clientAddress(event)! } : {})
 					}
 				});
 
@@ -360,6 +382,10 @@ const authHandler: Handle = async ({ event, resolve }) => {
 						};
 						event.locals.userId = data.user.id;
 						event.locals.userRole = data.user.role;
+						// Same object the browser gets from /api/auth/me; handed to the
+						// page so signed-in pages render on the server without a second
+						// round trip.
+						event.locals.sessionUser = data.user;
 					}
 				} else if (meResponse.status === 401) {
 					// Access token is invalid/expired, clear cookies

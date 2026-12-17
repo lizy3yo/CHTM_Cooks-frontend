@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { navigating } from '$app/stores';
 	import { authStore, isAuthenticated, user } from '$lib/stores/auth';
 	import { loadingStore } from '$lib/stores/loading';
@@ -8,13 +8,17 @@
 	import ToastContainer from '$lib/components/ui/ToastContainer.svelte';
 	import ConfirmDialogContainer from '$lib/components/ui/ConfirmDialogContainer.svelte';
 	import LoadingBar from '$lib/components/ui/LoadingBar.svelte';
-	import PWAInstallPrompt from '$lib/components/pwa/PWAInstallPrompt.svelte';
 	import OfflineStatusBanner from '$lib/components/offline/OfflineStatusBanner.svelte';
 	import { initScrollCollapse } from '$lib/stores/scrollCollapse';
-	import { initializeDatabase } from '$lib/db/schema';
-	import { initializeSyncService } from '$lib/services/syncService';
 	import './layout.css';
-	import favicon from '$lib/assets/CHTM_LOGO.png';
+	import favicon from '$lib/assets/CHTM_LOGO-64.png';
+
+	let { children, data } = $props();
+
+	// Apply the server-resolved session before anything renders: signed-in pages
+	// are rendered on the server, and the browser hydrates the same markup without
+	// waiting for /api/auth/me. Runs once per render (deliberately not reactive).
+	authStore.syncFromServer(untrack(() => data.sessionUser));
 
 	// Subscribe to user settings to apply them globally
 	let settings = $state($userSettingsStore);
@@ -31,7 +35,6 @@
 		}
 	});
 
-	let { children } = $props();
 	let isLoading = $state(false);
 	let AIChatbotComponent = $state<null | typeof import('$lib/components/ui/AIChatbot.svelte').default>(null);
 	
@@ -139,6 +142,11 @@
 		// Initialize offline-first infrastructure (async, non-blocking)
 		void (async () => {
 			try {
+				// Loaded on demand so IndexedDB/Dexie stays out of every page's initial bundle.
+				const [{ initializeDatabase }, { initializeSyncService }] = await Promise.all([
+					import('$lib/db/schema'),
+					import('$lib/services/syncService')
+				]);
 				await initializeDatabase();
 				await initializeSyncService();
 				console.log('[App] Offline-first system initialized');
@@ -182,9 +190,6 @@
 
 <!-- Global Confirm/Alert Dialogs -->
 <ConfirmDialogContainer />
-
-<!-- PWA Install Prompt -->
-<PWAInstallPrompt />
 
 <!-- Global AI Chatbot -->
 {#if AIChatbotComponent}

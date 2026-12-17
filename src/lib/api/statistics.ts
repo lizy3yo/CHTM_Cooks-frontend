@@ -14,6 +14,7 @@
 
 import { getApiErrorMessage } from './session';
 import { QueryCache } from './queryCache';
+import { seeded } from '$lib/ssr/pageSeed';
 
 // ─── Re-export shared types so consumers import from one place ─────────────────
 
@@ -139,10 +140,15 @@ interface ApiError {
 	message?: string;
 }
 
+/** URL of the student statistics read (no `_t` cache-buster). */
+export function studentStatisticsUrl(period: StatisticsPeriod = '180d'): string {
+	return `/api/student-statistics?period=${period}`;
+}
+
 async function doFetch(period: StatisticsPeriod, forceRefresh: boolean): Promise<StudentStatisticsData> {
 	const url = forceRefresh
-		? `/api/student-statistics?period=${period}&_t=${Date.now()}`
-		: `/api/student-statistics?period=${period}`;
+		? `${studentStatisticsUrl(period)}&_t=${Date.now()}`
+		: studentStatisticsUrl(period);
 
 	const response = await fetch(url, {
 		method: 'GET',
@@ -193,8 +199,10 @@ export const statisticsAPI = {
 	 * Returns `null` if the cache is empty or stale.
 	 */
 	peek(period: StatisticsPeriod = '180d'): StudentStatisticsData | null {
-		return cacheByPeriod.peek(period);
+		return cacheByPeriod.peek(period) ?? seeded<StudentStatisticsData>(studentStatisticsUrl(period));
 	},
+
+	url: studentStatisticsUrl,
 
 	/**
 	 * Evict the in-memory cache so the next `get()` call goes to the network.

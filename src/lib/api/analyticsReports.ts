@@ -7,6 +7,7 @@ import { browser } from '$app/environment';
 import { getApiErrorMessage } from './session';
 import { subscribeToTopics, type RealtimeTopic } from './realtime';
 import { QueryCache } from './queryCache';
+import { seeded } from '$lib/ssr/pageSeed';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -96,6 +97,59 @@ export interface LossAndDamageSummary {
 	periodTotal: number;
 	periodMissing: number;
 	periodDamaged: number;
+	/** Units the period's cases ask to replace, and how many were replaced. */
+	periodUnits?: number;
+	periodUnitsReplaced?: number;
+	/** Units to replace × unit price (items without a price count as 0). */
+	periodValue?: number;
+	periodReplaced?: number;
+	periodPending?: number;
+	/** Units written off (disposed) in the period, and their value. */
+	writtenOffUnits?: number;
+	writtenOffValue?: number;
+}
+
+/** Requests in the period grouped by class or by instructor. */
+export interface GroupBreakdownRow {
+	id: string;
+	label: string;
+	requests: number;
+	units: number;
+	late: number;
+	damaged: number;
+	missing: number;
+}
+
+export interface ValuationCategory {
+	category: string;
+	items: number;
+	/** Items with a unit price entered */
+	priced: number;
+	units: number;
+	value: number;
+}
+
+export interface InventoryValuation {
+	totals: { items: number; priced: number; units: number; value: number };
+	categories: ValuationCategory[];
+}
+
+export interface UnusedItem {
+	itemId: string;
+	name: string;
+	specification?: string | null;
+	category: string;
+	location?: string | null;
+	owned: number;
+	lastBorrowedAt: string | null;
+}
+
+export interface MovementSummaryRow {
+	type: string;
+	label: string;
+	entries: number;
+	unitsIn: number;
+	unitsOut: number;
 }
 
 export interface LossAndDamageTrackingItem {
@@ -123,6 +177,8 @@ export interface MostBorrowedItem {
 	category: string;
 	totalBorrows: number;
 	totalQuantity: number;
+	/** What the server actually sends: times the item appeared on a request. */
+	borrowCount?: number;
 }
 
 export interface ItemCurrentlyOut {
@@ -175,6 +231,8 @@ export interface InventorySummary {
 	requiredCount: number;
 	lowStockCount: number;
 	outOfStockCount?: number;
+	/** Pieces at the repair shop right now. */
+	underRepairUnits?: number;
 	stockAdjustmentsAdded?: number;
 	stockAdjustmentsDeducted?: number;
 	stockAdjustmentsCount?: number;
@@ -196,8 +254,22 @@ export interface StockAlert {
 	name: string;
 	category: string;
 	picture?: string;
+	/** On the shelf now */
 	quantity: number;
+	/** low: at or below the reorder level · out: none on the shelf */
 	status: string;
+	itemId?: string;
+	itemName?: string;
+	specification?: string | null;
+	location?: string | null;
+	unit?: string | null;
+	onShelf?: number;
+	onLoan?: number;
+	owned?: number;
+	underRepair?: number;
+	reorderLevel?: number | null;
+	/** Units to buy to get back above the reorder level */
+	suggestedOrder?: number | null;
 }
 
 export interface StockAdjustmentEntry {
@@ -362,6 +434,8 @@ export interface AnalyticsReport {
 		itemsBorrowed: ItemBorrowed[];
 		itemEntries: BorrowedItemEntry[];
 		borrowers: BorrowerEntry[];
+		byClass?: GroupBreakdownRow[];
+		byInstructor?: GroupBreakdownRow[];
 	};
 	lossAndDamage: {
 		summary: LossAndDamageSummary;
@@ -378,6 +452,9 @@ export interface AnalyticsReport {
 		stockAlerts: StockAlert[];
 		stockAdjustments: StockAdjustmentEntry[];
 		donationRecords: DonationRecord[];
+		valuation?: InventoryValuation;
+		unusedItems?: UnusedItem[];
+		movementSummary?: MovementSummaryRow[];
 	};
 	replacement: {
 		summary: ReplacementSummary;
@@ -425,10 +502,35 @@ export function clearAnalyticsCache(): void {
 	summaryCache.markStale();
 }
 
+function analyticsQuery(opts: FetchAnalyticsOptions): URLSearchParams {
+	const { period = 'month', from, to, classCodeId, instructorId, studentId, custodianId } = opts;
+	const params = new URLSearchParams({ period });
+	if (from) params.set('from', from);
+	if (to) params.set('to', to);
+	if (classCodeId) params.set('class_code_id', classCodeId);
+	if (instructorId) params.set('instructor_id', instructorId);
+	if (studentId) params.set('student_id', studentId);
+	if (custodianId) params.set('custodian_id', custodianId);
+	return params;
+}
+
+/** URL of the full analytics report read (no `_t` cache-buster). */
+export function analyticsReportUrl(opts: FetchAnalyticsOptions = {}): string {
+	return `/api/reports/analytics?${analyticsQuery(opts)}`;
+}
+
+/** URL of the lightweight analytics summary read (no `_t` cache-buster). */
+export function analyticsSummaryUrl(opts: FetchAnalyticsOptions = {}): string {
+	return `/api/reports/analytics/summary?${analyticsQuery(opts)}`;
+}
+
 export function peekCachedAnalytics(opts: FetchAnalyticsOptions = {}): AnalyticsReport | null {
 	const { period = 'month', from, to, classCodeId, instructorId, studentId, custodianId } = opts;
 	const cacheKey = buildAnalyticsCacheKey(period, from, to, classCodeId, instructorId, studentId, custodianId);
-	return cache.peek(cacheKey);
+	const cached = cache.peek(cacheKey);
+	if (cached) return cached;
+	const seed = seeded<AnalyticsReport>(analyticsReportUrl(opts));
+	return seed ? normalizeAnalyticsReport(seed) : null;
 }
 
 // Lightweight summary cache (stale-while-revalidate friendly)
@@ -445,26 +547,20 @@ function buildAnalyticsSummaryCacheKey(period: AnalyticsPeriod, from?: string, t
 export function peekCachedAnalyticsSummary(opts: FetchAnalyticsOptions = {}): Partial<AnalyticsReport> | null {
 	const { period = 'month', from, to, classCodeId, instructorId, studentId, custodianId } = opts;
 	const cacheKey = buildAnalyticsSummaryCacheKey(period, from, to, classCodeId, instructorId, studentId, custodianId);
-	return summaryCache.peek(cacheKey);
+	return summaryCache.peek(cacheKey) ?? seeded<Partial<AnalyticsReport>>(analyticsSummaryUrl(opts));
 }
 
 export async function fetchAnalyticsSummary(opts: FetchAnalyticsOptions = {}): Promise<Partial<AnalyticsReport>> {
 	const { period = 'month', from, to, classCodeId, instructorId, studentId, custodianId, forceRefresh = false } = opts;
 	const cacheKey = buildAnalyticsSummaryCacheKey(period, from, to, classCodeId, instructorId, studentId, custodianId);
 
-	const params = new URLSearchParams({ period });
-	if (from) params.set('from', from);
-	if (to) params.set('to', to);
-	if (classCodeId) params.set('class_code_id', classCodeId);
-	if (instructorId) params.set('instructor_id', instructorId);
-	if (studentId) params.set('student_id', studentId);
-	if (custodianId) params.set('custodian_id', custodianId);
-	if (forceRefresh) params.set('_t', String(Date.now()));
+	let url = analyticsSummaryUrl(opts);
+	if (forceRefresh) url += `&_t=${Date.now()}`;
 
 	return summaryCache.fetch(
 		cacheKey,
 		async () => {
-			const res = await fetch(`/api/reports/analytics/summary?${params}`, {
+			const res = await fetch(url, {
 				credentials: 'include',
 				signal: AbortSignal.timeout(15000)
 			});
@@ -512,7 +608,9 @@ function normalizeAnalyticsReport(raw: AnalyticsReport): AnalyticsReport {
 			borrowingAverages: borrowRequests.borrowingAverages ?? { avgItemsPerRequest: 0, avgQuantityPerRequest: 0, totalRequests: 0 },
 			itemsBorrowed: borrowRequests.itemsBorrowed ?? [],
 			itemEntries: borrowRequests.itemEntries ?? [],
-			borrowers: borrowRequests.borrowers ?? []
+			borrowers: borrowRequests.borrowers ?? [],
+			byClass: borrowRequests.byClass ?? [],
+			byInstructor: borrowRequests.byInstructor ?? []
 		},
 		lossAndDamage: {
 			summary: lossAndDamage.summary ?? {
@@ -553,7 +651,10 @@ function normalizeAnalyticsReport(raw: AnalyticsReport): AnalyticsReport {
 			varianceDrivers: inventory.varianceDrivers ?? [],
 			stockAlerts: inventory.stockAlerts ?? [],
 			stockAdjustments: inventory.stockAdjustments ?? [],
-			donationRecords: inventory.donationRecords ?? []
+			donationRecords: inventory.donationRecords ?? [],
+			valuation: inventory.valuation ?? { totals: { items: 0, priced: 0, units: 0, value: 0 }, categories: [] },
+			unusedItems: inventory.unusedItems ?? [],
+			movementSummary: inventory.movementSummary ?? []
 		},
 		replacement: {
 			...replacement,
@@ -595,14 +696,8 @@ export async function fetchAnalytics(opts: FetchAnalyticsOptions = {}): Promise<
 
 	console.log('[Analytics API] Fetching analytics...', { period, from, to, classCodeId, instructorId, studentId, custodianId, forceRefresh });
 
-	const params = new URLSearchParams({ period });
-	if (from) params.set('from', from);
-	if (to) params.set('to', to);
-	if (classCodeId) params.set('class_code_id', classCodeId);
-	if (instructorId) params.set('instructor_id', instructorId);
-	if (studentId) params.set('student_id', studentId);
-	if (custodianId) params.set('custodian_id', custodianId);
-	if (forceRefresh) params.set('_t', String(Date.now()));
+	let url = analyticsReportUrl(opts);
+	if (forceRefresh) url += `&_t=${Date.now()}`;
 
 	const load = async (): Promise<AnalyticsReport> => {
 		// Retry logic for transient failures
@@ -613,7 +708,7 @@ export async function fetchAnalytics(opts: FetchAnalyticsOptions = {}): Promise<
 			try {
 				console.log('[Analytics API] Fetching from server, attempt', attempt + 1);
 				const fetchStart = Date.now();
-				const res = await fetch(`/api/reports/analytics?${params}`, {
+				const res = await fetch(url, {
 					credentials: 'include',
 					signal: AbortSignal.timeout(60000) // Increased to 60 seconds
 				});

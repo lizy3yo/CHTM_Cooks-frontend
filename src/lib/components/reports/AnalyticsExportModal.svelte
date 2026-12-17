@@ -12,6 +12,8 @@
 		/** Walk-in borrower names (students or guests) — scopes the walk-in worksheet. */
 		walkInPersons: string[];
 		sections: string[];
+		/** Excel workbook, or a printable PDF of the same sections. */
+		format: 'excel' | 'pdf';
 	}
 </script>
 
@@ -164,9 +166,10 @@
 	function toggleAll(v: boolean) {
 		selected = Object.fromEntries(sections.map((s) => [s.id, v]));
 	}
-	function generate() {
+	function generate(format: 'excel' | 'pdf' = 'excel') {
 		if (!canGenerate || !customValid || exporting) return;
 		onGenerate({
+			format,
 			timeframeMode,
 			customFrom,
 			customTo,
@@ -183,7 +186,7 @@
 	const genMessages = [
 		'Preparing your data…',
 		'Building the selected sections…',
-		'Formatting the spreadsheet…',
+		'Formatting the report…',
 		'Finalizing your report…'
 	];
 	let genMsgIdx = $state(0);
@@ -219,13 +222,13 @@
 				<div class="flex items-start justify-between border-b border-gray-100 px-5 py-4 sm:px-7 sm:py-5">
 					<div>
 						<h2 class="text-lg font-bold text-gray-900">Export Analytics Report</h2>
-						<p class="mt-0.5 text-xs text-gray-500">Configure your spreadsheet export in a few steps.</p>
+						<p class="mt-0.5 text-xs text-gray-600">Choose what goes in the report, then download it as Excel or PDF.</p>
 					</div>
 					<button
 						type="button"
 						onclick={() => !exporting && onClose()}
 						disabled={exporting}
-						class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 disabled:opacity-40"
+						class="rounded-lg p-1.5 text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-600 disabled:opacity-40"
 						aria-label="Close"
 					>
 						<X class="h-5 w-5" />
@@ -244,7 +247,7 @@
 											? 'bg-pink-600 text-white'
 											: i === step
 												? 'bg-pink-600 text-white ring-4 ring-pink-100'
-												: 'bg-gray-100 text-gray-400'}"
+												: 'bg-gray-100 text-gray-600'}"
 									>
 										{#if i < step}
 											<Check class="h-4 w-4" />
@@ -256,7 +259,7 @@
 										class="text-[10px] font-semibold uppercase tracking-wide transition-colors {i <=
 										step
 											? 'text-pink-600'
-											: 'text-gray-400'}">{s.label}</span
+											: 'text-gray-600'}">{s.label}</span
 									>
 								</div>
 								{#if i < steps.length - 1}
@@ -285,7 +288,7 @@
 							<div>
 								<p class="text-sm font-semibold text-gray-900">Generating your report</p>
 								{#key genMsgIdx}
-									<p class="mt-1 text-xs text-gray-500" in:fly={{ y: 6, duration: 250 }}>
+									<p class="mt-1 text-xs text-gray-600" in:fly={{ y: 6, duration: 250 }}>
 										{genMessages[genMsgIdx]}
 									</p>
 								{/key}
@@ -309,7 +312,7 @@
 												? 'border-pink-600 bg-pink-50/40 ring-1 ring-pink-600'
 												: 'border-gray-200 bg-white hover:bg-gray-50'}"
 										>
-											<span class="text-xs font-semibold uppercase tracking-wider text-gray-500">Current View</span>
+											<span class="text-xs font-semibold uppercase tracking-wider text-gray-600">Current View</span>
 											<span class="text-sm font-medium text-gray-800">{currentRangeLabel}</span>
 										</button>
 										<button
@@ -320,7 +323,7 @@
 												? 'border-pink-600 bg-pink-50/40 ring-1 ring-pink-600'
 												: 'border-gray-200 bg-white hover:bg-gray-50'}"
 										>
-											<span class="text-xs font-semibold uppercase tracking-wider text-gray-500">Custom Range</span>
+											<span class="text-xs font-semibold uppercase tracking-wider text-gray-600">Custom Range</span>
 											<span class="text-sm font-medium text-gray-800">Pick specific dates</span>
 										</button>
 									</div>
@@ -342,7 +345,7 @@
 								{:else if step === 1}
 									<!-- Scope -->
 									<p class="text-sm font-semibold text-gray-700">Whose data should be included?</p>
-									<p class="text-xs text-gray-500">Switch any filter off to ignore it. Enabled filters narrow the export; a disabled one counts as “All”.</p>
+									<p class="text-xs text-gray-600">Switch any filter off to ignore it. Enabled filters narrow the export; a disabled one counts as “All”.</p>
 									<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 										{#each [
 											{ key: 'class', label: 'Class', opts: classes, all: 'All Classes', ph: 'Search classes…' },
@@ -359,7 +362,7 @@
 												: walkInEnabled}
 											<div class="{f.key === 'walkin' ? 'sm:col-span-2' : ''}">
 												<div class="flex items-center justify-between">
-													<span class="text-xs font-semibold uppercase tracking-wider {on ? 'text-gray-500' : 'text-gray-400'}">{f.label}</span>
+													<span class="text-xs font-semibold uppercase tracking-wider {on ? 'text-gray-600' : 'text-gray-600'}">{f.label}</span>
 													<button
 														type="button"
 														role="switch"
@@ -409,7 +412,7 @@
 												<input type="checkbox" bind:checked={selected[sec.id]} class="mt-0.5 h-4 w-4 rounded border-gray-300 text-pink-600 focus:ring-pink-500" />
 												<span class="flex flex-col">
 													<span class="text-sm font-semibold text-gray-800">{sec.label}</span>
-													<span class="text-xs text-gray-500">{sec.description}</span>
+													<span class="text-xs text-gray-600">{sec.description}</span>
 												</span>
 											</label>
 										{/each}
@@ -421,13 +424,13 @@
 									<!-- Review -->
 									<p class="text-sm font-semibold text-gray-700">Review &amp; generate</p>
 									<div class="space-y-2 rounded-xl border border-gray-100 bg-gray-50 p-4 text-sm">
-										<div class="flex justify-between gap-3"><span class="text-gray-500">Timeframe</span><span class="text-right font-medium text-gray-800">{timeframeLabel}</span></div>
-										<div class="flex justify-between gap-3"><span class="text-gray-500">Class</span><span class="text-right font-medium text-gray-800">{classLabel}</span></div>
-										<div class="flex justify-between gap-3"><span class="text-gray-500">Student</span><span class="text-right font-medium text-gray-800">{studentLabel}</span></div>
-										<div class="flex justify-between gap-3"><span class="text-gray-500">Instructor</span><span class="text-right font-medium text-gray-800">{instructorLabel}</span></div>
-										<div class="flex justify-between gap-3"><span class="text-gray-500">Custodian</span><span class="text-right font-medium text-gray-800">{custodianLabel}</span></div>
-										<div class="flex justify-between gap-3"><span class="text-gray-500">Walk-in Borrower</span><span class="text-right font-medium text-gray-800">{walkInPersonLabel}</span></div>
-										<div class="flex justify-between gap-3 border-t border-gray-200 pt-2"><span class="text-gray-500">Sections</span><span class="text-right font-medium text-gray-800">{selectedCount} of {sections.length}</span></div>
+										<div class="flex justify-between gap-3"><span class="text-gray-600">Timeframe</span><span class="text-right font-medium text-gray-800">{timeframeLabel}</span></div>
+										<div class="flex justify-between gap-3"><span class="text-gray-600">Class</span><span class="text-right font-medium text-gray-800">{classLabel}</span></div>
+										<div class="flex justify-between gap-3"><span class="text-gray-600">Student</span><span class="text-right font-medium text-gray-800">{studentLabel}</span></div>
+										<div class="flex justify-between gap-3"><span class="text-gray-600">Instructor</span><span class="text-right font-medium text-gray-800">{instructorLabel}</span></div>
+										<div class="flex justify-between gap-3"><span class="text-gray-600">Custodian</span><span class="text-right font-medium text-gray-800">{custodianLabel}</span></div>
+										<div class="flex justify-between gap-3"><span class="text-gray-600">Walk-in Borrower</span><span class="text-right font-medium text-gray-800">{walkInPersonLabel}</span></div>
+										<div class="flex justify-between gap-3 border-t border-gray-200 pt-2"><span class="text-gray-600">Sections</span><span class="text-right font-medium text-gray-800">{selectedCount} of {sections.length}</span></div>
 									</div>
 									<div class="flex flex-wrap gap-1.5">
 										{#each sections.filter((s) => selected[s.id]) as sec}
@@ -458,15 +461,25 @@
 					</button>
 
 					{#if isLast}
+						<div class="flex flex-wrap justify-end gap-2">
 						<button
 							type="button"
-							onclick={generate}
+							onclick={() => generate('pdf')}
+							disabled={!canGenerate || !customValid || exporting}
+							class="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+						>
+							Save as PDF
+						</button>
+						<button
+							type="button"
+							onclick={() => generate('excel')}
 							disabled={!canGenerate || !customValid || exporting}
 							class="inline-flex items-center gap-2 rounded-lg bg-pink-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-50"
 						>
 							<Download class="h-4 w-4" />
-							{exporting ? 'Generating…' : 'Generate Excel'}
+							{exporting ? 'Generating…' : 'Download Excel'}
 						</button>
+						</div>
 					{:else}
 						<button
 							type="button"

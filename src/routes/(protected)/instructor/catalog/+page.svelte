@@ -1,922 +1,890 @@
+<!--
+  Instructor · Equipment catalog (approved preview `PAGES.in_catalog`).
+  Every piece of lab equipment as photo cards or a list, how many are on the
+  shelf, and, for each piece, which students from the instructor's own classes
+  have it. Click a card for the details panel; "See who has it" and "Edit
+  equipment" open dialogs from there.
+-->
 <script lang="ts">
+	import '$lib/styles/redesign.css';
 	import { onMount } from 'svelte';
+	import { Search, ChevronRight, Users, Pencil, Check, CircleAlert } from 'lucide-svelte';
+	import { sizedItemImage, EAGER_IMAGE_COUNT } from '$lib/utils/itemImage';
+	import { formatDate } from '$lib/utils/dates';
 	import SearchWithHistory from '$lib/components/ui/SearchWithHistory.svelte';
+	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
+	import SidePanel from '$lib/components/ui/SidePanel.svelte';
+	import Dialog from '$lib/components/ui/Dialog.svelte';
+	import ListFoot from '$lib/components/superadmin/ListFoot.svelte';
+	import { statusTone, statusText, initials } from '$lib/components/requests/requestModel';
 	import { user } from '$lib/stores/auth';
+	import { toastStore } from '$lib/stores/toast';
 	import { catalogAPI, type CatalogResponse, type CatalogFilters, type CatalogItem } from '$lib/api/catalog';
 	import { inventoryActivityLogsAPI } from '$lib/api/inventoryActivityLogs';
-	import { subscribeToInventoryChanges } from '$lib/api/inventory';
-	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
-	import CatalogItemModal from '$lib/components/ui/CatalogItemModal.svelte';
-	import Pagination from '$lib/components/ui/Pagination.svelte';
-	import ItemBorrowersModal from '$lib/components/ui/ItemBorrowersModal.svelte';
+	import { inventoryItemsAPI, subscribeToInventoryChanges } from '$lib/api/inventory';
+	import { replacementObligationsAPI, type ReplacementObligation } from '$lib/api/replacementObligations';
+	import { subscribeToTopics } from '$lib/api/realtime';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 
-	// UI State
-	let viewMode = $state<'grid' | 'list'>('grid');
-	let isLoading = $state(true);
+	type Availability = 'all' | 'available' | 'low' | 'none' | 'out';
+	type Sort = 'name' | 'category' | 'most' | 'recent';
+	type Borrower = Awaited<ReturnType<typeof inventoryItemsAPI.getAllBorrowers>>['borrowers'][number];
+	type MyClass = { id: string; code: string; courseCode: string; section: string; courseName?: string };
+
+	// Where the instructor was on this page last time; empty on a fresh load and on the server.
+	const saved = recallView<{
+		viewMode: 'grid' | 'list';
+		searchQuery: string;
+		selectedCategory: string;
+		availability: Availability;
+		sortBy: Sort;
+		requiredOnly: boolean;
+		currentPage: number;
+	}>();
+
+	let viewMode = $state<'grid' | 'list'>(saved.viewMode ?? 'grid');
+	let searchQuery = $state(saved.searchQuery ?? '');
+	let selectedCategory = $state(saved.selectedCategory ?? 'all');
+	let availability = $state<Availability>(saved.availability ?? 'all');
+	let sortBy = $state<Sort>(saved.sortBy ?? 'name');
+	let requiredOnly = $state(saved.requiredOnly ?? false);
+	let currentPage = $state(saved.currentPage ?? 1);
+
+	// ── The catalog ─────────────────────────────────────────────────────────
+	// Every item is needed for the counts at the top, so the whole catalog is
+	// read (all pages). The first render uses it when cached, otherwise the
+	// server seed of the first page, so the page never starts empty.
+	const FULL: Omit<CatalogFilters, 'page' | 'limit'> = { availability: 'all', sortBy: 'name' };
+	const SEED: CatalogFilters = { availability: 'all', sortBy: 'name', page: 1, limit: 20 };
+	const initialCatalog = catalogAPI.peekFullCatalog(FULL) ?? catalogAPI.peekCachedCatalog(SEED);
+
+	let catalogData = $state<CatalogResponse | null>(initialCatalog);
+	let isLoading = $state(!initialCatalog);
 	let error = $state<string | null>(null);
-	let selectedItem = $state<CatalogItem | null>(null);
-	let showFullImage = $state(false);
-	let showBorrowersModal = $state(false);
-	let selectedBorrowersItem = $state<CatalogItem | null>(null);
+	const items = $derived(catalogData?.items ?? []);
+	const categories = $derived(catalogData?.categories ?? []);
+	/** False while only the first page is known (counts at the top wait for the rest). */
+	const complete = $derived(!!catalogData && catalogData.items.length >= catalogData.total);
 
-	function openBorrowersModal(item: CatalogItem) {
-		selectedBorrowersItem = {
-			...item,
-			category: item.category || getCategoryName(item.categoryId)
-		};
-		showBorrowersModal = true;
-	}
-	let isEditMode = $state(false);
-	let isSaving = $state(false);
-	let saveError = $state<string | null>(null);
-	let saveSuccess = $state(false);
+	let inFlight: Promise<void> | null = null;
+	let again: { forceRefresh?: boolean } | null = null;
 
-	// Filter State
-	let searchQuery = $state('');
-	let selectedCategory = $state('all');
-	let selectedAvailability = $state('all');
-	let selectedCondition = $state('all');
-	let sortBy = $state('name');
-	let currentPage = $state(1);
-
-	// Data State & Progressive Loading Controls
-	let catalogData = $state<CatalogResponse | null>(null);
-	let allItems = $derived.by(() => {
-		if (!catalogData) return [];
-		const items = [...catalogData.items];
-		const total = catalogData.total;
-		while (items.length < total) {
-			items.push({
-				id: 'placeholder-' + items.length,
-				isPlaceholder: true,
-				name: '',
-				categoryId: '',
-				status: 'In Stock',
-				quantity: 0
-			} as any);
-		}
-		return items;
-	});
-	let categories = $derived.by(() => catalogData?.categories ?? []);
-	let inFlightLoadId = 0;
-	const progressivePageSize = 20;
-	
-	// Edit form state
-	let editForm = $state({
-		name: '',
-		categoryId: '',
-		specification: '',
-		description: '',
-		quantity: 0,
-		eomCount: 0
-	});
-	
 	/**
-	 * Condition → status mapping.
-	 * The data model stores availability as `status` (In Stock / Low Stock / Out of Stock).
-	 * We map the UI condition labels to those status values so the filter has real effect.
+	 * One read at a time: the full catalog is a large, slow read, and a newer
+	 * call must never throw away an older one that is about to land. A call made
+	 * while one runs is folded into a single follow-up read.
 	 */
-	const conditionStatusMap: Record<string, string[]> = {
-		Excellent: ['In Stock'],
-		Good:      ['In Stock'],
-		Fair:      ['In Stock'],
-		Poor:      ['Out of Stock'],
-		Damaged:   ['Out of Stock']
-	};
-
-	// Client-side condition filter applied before pagination
-	const conditionFilteredItems = $derived.by(() => {
-		if (selectedCondition === 'all') return allItems;
-		const allowedStatuses = conditionStatusMap[selectedCondition];
-		if (!allowedStatuses) return allItems;
-		return allItems.filter((item) => item.isPlaceholder || allowedStatuses.includes(item.status));
-	});
-
-	// Client-side pagination
-	const itemsPerPageGrid = 20;
-	const itemsPerPageList = 10;
-	const itemsPerPage = $derived(viewMode === 'grid' ? itemsPerPageGrid : itemsPerPageList);
-	const totalPages = $derived(Math.max(1, Math.ceil(conditionFilteredItems.length / itemsPerPage)));
-	const filteredItems = $derived(conditionFilteredItems.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage));
-	const totalItems = $derived(conditionFilteredItems.length);
-	let selectedItemStockHealth = $derived.by(() => {
-		// minStock property not available on CatalogItem
-		return null;
-	});
-
-	const availabilityOptions = [
-		{ value: 'all', label: 'All Statuses' },
-		{ value: 'available', label: 'Available' },
-		{ value: 'borrowed', label: 'Borrowed' },
-		{ value: 'maintenance', label: 'In Maintenance' },
-		{ value: 'outofstock', label: 'Out of Stock' }
-	];
-
-	const conditionOptions = [
-		{ value: 'all', label: 'All Conditions' },
-		{ value: 'Excellent', label: 'Excellent' },
-		{ value: 'Good', label: 'Good' },
-		{ value: 'Fair', label: 'Fair' },
-		{ value: 'Poor', label: 'Poor' },
-		{ value: 'Damaged', label: 'Damaged' }
-	];
-
-	const sortOptions = [
-		{ value: 'name', label: 'Name (A-Z)' },
-		{ value: 'category', label: 'Category' },
-		{ value: 'availability', label: 'Availability' },
-		{ value: 'recent', label: 'Recently Added' },
-		{ value: 'updated', label: 'Recently Updated' }
-	];
-
-
-
-	function getConditionColor(condition: string): string {
-		switch (condition) {
-			case 'Excellent': return 'bg-blue-100 text-blue-800';
-			case 'Good': return 'bg-green-100 text-green-800';
-			case 'Fair': return 'bg-yellow-100 text-yellow-800';
-			case 'Poor': return 'bg-orange-100 text-orange-800';
-			case 'Damaged': return 'bg-red-100 text-red-800';
-			default: return 'bg-gray-100 text-gray-800';
+	function fetchCatalog(opts: { background?: boolean; forceRefresh?: boolean } = {}): Promise<void> {
+		if (inFlight) {
+			again = { forceRefresh: (again?.forceRefresh ?? false) || !!opts.forceRefresh };
+			return inFlight;
 		}
-	}
-
-	function getCategoryName(categoryId: string | undefined): string {
-		if (!categoryId) return 'Uncategorized';
-		const cat = categories.find((c) => c.id === categoryId);
-		return cat?.name ?? 'Uncategorized';
-	}
-
-	function getStockHealth(quantity: number, minStock: number) {
-		const ratio = quantity / minStock;
-		return {
-			pct: Math.min(Math.round((quantity / (minStock * 2)) * 100), 100),
-			barColor: ratio >= 1.5 ? 'bg-green-500' : ratio >= 1 ? 'bg-yellow-500' : 'bg-red-500',
-			label: ratio >= 1.5 ? 'Healthy' : ratio >= 1 ? 'Adequate' : 'Below Minimum',
-			labelColor: ratio >= 1.5 ? 'text-green-600' : ratio >= 1 ? 'text-yellow-600' : 'text-red-600'
-		};
-	}
-
-	async function fetchCatalog(options: { background?: boolean; forceRefresh?: boolean } = {}): Promise<void> {
-		const background = options.background === true;
-		const loadId = ++inFlightLoadId;
-
-		try {
-			if (!background) {
-				isLoading = true;
-			}
-			error = null;
-
-			const baseFilters: CatalogFilters = {
-				search: searchQuery || undefined,
-				category: selectedCategory !== 'all' ? selectedCategory : undefined,
-				availability: (selectedAvailability as CatalogFilters['availability']) || 'all',
-				sortBy: (sortBy as CatalogFilters['sortBy']) || 'name',
-				limit: progressivePageSize
-			};
-
-			// Step 1: Fetch first page
-			const firstPageRes = await catalogAPI.getCatalog(
-				{ ...baseFilters, page: 1 },
-				{ forceRefresh: options.forceRefresh }
-			);
-
-			if (loadId !== inFlightLoadId) return;
-			catalogData = firstPageRes;
-
-			if (!background) {
+		if (!opts.background && !catalogData) isLoading = true;
+		inFlight = (async () => {
+			try {
+				catalogData = await catalogAPI.getFullCatalog(FULL, { forceRefresh: opts.forceRefresh });
+				error = null;
+			} catch (err) {
+				if (!opts.background || !catalogData) error = err instanceof Error ? err.message : 'The equipment could not be loaded.';
+			} finally {
 				isLoading = false;
-			}
-
-			// Step 2: Offload remaining pages in the background
-			const totalPagesCount = firstPageRes.pages;
-			if (totalPagesCount > 1) {
-				const remainingPromises = [];
-				for (let p = 2; p <= totalPagesCount; p++) {
-					const pageNum = p;
-					const promise = catalogAPI
-						.getCatalog({ ...baseFilters, page: pageNum }, { forceRefresh: options.forceRefresh })
-						.then((nextRes) => {
-							if (loadId === inFlightLoadId && nextRes && nextRes.items && catalogData) {
-								const existingIds = new Set(catalogData.items.map((i) => i.id));
-								const newItems = nextRes.items.filter((i) => !existingIds.has(i.id));
-								catalogData.items = [...catalogData.items, ...newItems];
-							}
-							return nextRes;
-						});
-					remainingPromises.push(promise);
+				inFlight = null;
+				if (again) {
+					const next = again;
+					again = null;
+					void fetchCatalog({ background: true, ...next });
 				}
-				await Promise.allSettled(remainingPromises);
 			}
-		} catch (err) {
-			if (loadId === inFlightLoadId && !background) {
-				error = err instanceof Error ? err.message : 'Failed to load catalog';
-			}
-		} finally {
-			if (loadId === inFlightLoadId && !background) {
-				isLoading = false;
-			}
+		})();
+		return inFlight;
+	}
+
+	/** Without a server seed, show the first page while the whole catalog loads. */
+	async function fetchFirstPage(): Promise<void> {
+		try {
+			const first = await catalogAPI.getCatalog(SEED);
+			if (!catalogData) catalogData = first;
+			isLoading = false;
+		} catch {
+			/* the full read reports errors */
 		}
 	}
+
+	// ── Counts per piece of equipment ───────────────────────────────────────
+	const totalOf = (i: CatalogItem) => i.currentCount ?? i.quantity + (i.donations ?? 0);
+	const shelfOf = (i: CatalogItem) => Math.max(0, i.available ?? totalOf(i));
+	const outOf = (i: CatalogItem) => Math.max(0, i.released ?? 0);
+	const toneOf = (i: CatalogItem): 'red' | 'amber' | 'green' => (shelfOf(i) === 0 ? 'red' : shelfOf(i) <= 2 ? 'amber' : 'green');
+	const TONE_TEXT = { red: 'None available', amber: 'Running low', green: 'Available' } as const;
+	const pctOf = (i: CatalogItem) => (totalOf(i) > 0 ? Math.max(3, Math.min(100, (shelfOf(i) / totalOf(i)) * 100)) : 3);
+	const catName = (i: CatalogItem) => i.category || categories.find((c) => c.id === i.categoryId)?.name || 'Uncategorized';
+	const thisYear = new Date().getFullYear();
+	const short = (d?: string | null) => (d ? formatDate(d).replace(`, ${thisYear}`, '') : '—');
+
+	const stats = $derived({
+		kinds: catalogData?.total ?? items.length,
+		cats: categories.length || new Set(items.map((i) => i.categoryId || i.category)).size,
+		shelf: items.reduce((a, i) => a + shelfOf(i), 0),
+		out: items.reduce((a, i) => a + outOf(i), 0),
+		none: items.filter((i) => shelfOf(i) === 0).length
+	});
+
+	// ── Filters, sort and pages (all on this page, over the whole catalog) ──
+	const filtered = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		const rows = items.filter((i) => {
+			if (selectedCategory !== 'all' && i.categoryId !== selectedCategory) return false;
+			if (requiredOnly && !i.isrequired) return false;
+			const t = toneOf(i);
+			if (availability === 'available' && t !== 'green') return false;
+			if (availability === 'low' && t !== 'amber') return false;
+			if (availability === 'none' && t !== 'red') return false;
+			if (availability === 'out' && outOf(i) === 0) return false;
+			if (q && !`${i.name} ${catName(i)} ${i.specification ?? ''} ${i.description ?? ''}`.toLowerCase().includes(q)) return false;
+			return true;
+		});
+		const byName = (a: CatalogItem, b: CatalogItem) => a.name.localeCompare(b.name);
+		if (sortBy === 'category') return rows.sort((a, b) => catName(a).localeCompare(catName(b)) || byName(a, b));
+		if (sortBy === 'most') return rows.sort((a, b) => shelfOf(b) - shelfOf(a) || byName(a, b));
+		if (sortBy === 'recent') return rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || byName(a, b));
+		return rows.sort(byName);
+	});
+	const perPage = $derived(viewMode === 'grid' ? 20 : 10);
+	const pageCount = $derived(Math.max(1, Math.ceil(filtered.length / perPage)));
+	const page = $derived(Math.min(currentPage, pageCount));
+	const pageRows = $derived(filtered.slice((page - 1) * perPage, page * perPage));
+	const filtersOn = $derived(!!searchQuery || selectedCategory !== 'all' || availability !== 'all' || requiredOnly);
 
 	function clearFilters(): void {
 		searchQuery = '';
 		selectedCategory = 'all';
-		selectedAvailability = 'all';
-		selectedCondition = 'all';
-		sortBy = 'name';
-		currentPage = 1;
-		error = null;
-		fetchCatalog();
+		availability = 'all';
+		requiredOnly = false;
 	}
 
-	function goToPage(pageNum: number): void {
-		if (pageNum >= 1 && pageNum <= totalPages) {
-			currentPage = pageNum;
+	function goToPage(p: number): void {
+		currentPage = Math.min(Math.max(1, p), pageCount);
+		document.querySelector('.icat .tools')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+	}
+
+	// ── Who has it: only students from this instructor's own classes ────────
+	// The server sends every active borrower to staff; this page keeps only the
+	// ones from the instructor's classes (and requests they approved).
+	let myClasses = $state<MyClass[]>([]);
+	let borrowers = $state<Borrower[]>([]);
+	let borrowersLoaded = $state(false);
+
+	async function loadMyClasses(): Promise<void> {
+		try {
+			const res = await fetch('/api/class-codes/my-classes', { credentials: 'include' });
+			if (res.ok) myClasses = ((await res.json()).classCodes ?? []) as MyClass[];
+		} catch {
+			/* the list below then shows nobody, never other classes */
 		}
 	}
 
-	let searchTimeout: ReturnType<typeof setTimeout>;
-	function handleSearch(query: string): void {
-		searchQuery = query;
-		currentPage = 1;
-		clearTimeout(searchTimeout);
-		searchTimeout = setTimeout(() => fetchCatalog({ background: true, forceRefresh: true }), 300);
+	async function loadBorrowers(): Promise<void> {
+		try {
+			borrowers = (await inventoryItemsAPI.getAllBorrowers()).borrowers ?? [];
+		} catch {
+			/* keep what was shown */
+		} finally {
+			borrowersLoaded = true;
+		}
 	}
 
-	function handleFilterChange(): void {
-		currentPage = 1;
-		fetchCatalog();
+	const myIds = $derived(new Set(myClasses.map((c) => String(c.id))));
+	const myByCode = $derived(new Map(myClasses.map((c) => [String(c.code).toUpperCase(), c])));
+	const myById = $derived(new Map(myClasses.map((c) => [String(c.id), c])));
+	const meId = $derived(String($user?.id ?? ''));
+	const mine = $derived(
+		borrowers.filter((b) => {
+			if (b.source === 'walk_in') return !!b.class_code?.code && myByCode.has(String(b.class_code.code).toUpperCase());
+			if (b.class_code?.id != null && myIds.has(String(b.class_code.id))) return true;
+			return !!meId && String(b.instructor?.id ?? '') === meId;
+		})
+	);
+	const mineByItem = $derived.by(() => {
+		const map = new Map<string, Borrower[]>();
+		for (const b of mine) {
+			const k = String(b.item_id);
+			map.set(k, [...(map.get(k) ?? []), b]);
+		}
+		return map;
+	});
+	const borrowersOf = (i: CatalogItem | null) => (i ? (mineByItem.get(String(i.id)) ?? []) : []);
+	const piecesWith = (list: Borrower[]) => list.reduce((a, b) => a + (b.quantity || 0), 0);
+
+	function classLabel(b: Borrower): string {
+		const c = (b.class_code?.id != null && myById.get(String(b.class_code.id))) || (b.class_code?.code ? myByCode.get(String(b.class_code.code).toUpperCase()) : undefined);
+		if (c) return `${c.courseCode} · ${c.section}`;
+		return b.class_code?.code || 'No class';
+	}
+	function borrowerStatus(b: Borrower): string {
+		const late = !!b.due_date && new Date(b.due_date).getTime() < Date.now();
+		if (b.status === 'walk_in' || b.status === 'borrowed') return late ? 'overdue' : 'borrowed';
+		return b.status;
 	}
 
-	function openDetailModal(item: CatalogItem): void { selectedItem = item; }
-	function closeDetailModal(): void { 
-		showFullImage = false; 
-		selectedItem = null; 
-		isEditMode = false;
+	// ── Missing or damaged: pieces students still have to replace ──────────
+	let obligations = $state<ReplacementObligation[] | null>(null);
+	function loadObligations(): void {
+		if (obligations) return;
+		replacementObligationsAPI
+			.getObligations({ limit: 1000 })
+			.then((r) => (obligations = r.obligations ?? []))
+			.catch(() => (obligations = []));
+	}
+	const stillOwed = (o: ReplacementObligation) => Math.max(0, o.balance ?? (o.amount ?? o.quantity) - (o.amountPaid ?? 0));
+	const owedOf = (i: CatalogItem) =>
+		obligations
+			? obligations.filter((o) => String(o.itemId) === String(i.id) && o.status === 'pending').reduce((a, o) => a + stillOwed(o), 0)
+			: null;
+
+	// ── Details panel ───────────────────────────────────────────────────────
+	let panelId = $state<string | null>(null);
+	let panelOpen = $state(false);
+	const panelItem = $derived(panelId ? (items.find((i) => i.id === panelId) ?? null) : null);
+
+	function openPanel(i: CatalogItem): void {
+		panelId = i.id;
+		panelOpen = true;
+		loadObligations();
+	}
+
+	// ── Who has it dialog ───────────────────────────────────────────────────
+	let borrowersFor = $state<CatalogItem | null>(null);
+
+	// ── Edit equipment dialog ───────────────────────────────────────────────
+	let editFor = $state<CatalogItem | null>(null);
+	let editForm = $state({ name: '', categoryId: '', specification: '', description: '' });
+	let isSaving = $state(false);
+	let saveError = $state<string | null>(null);
+
+	function openEdit(i: CatalogItem): void {
+		editFor = i;
 		saveError = null;
-		saveSuccess = false;
-	}
-	function openFullImage(): void { if (selectedItem?.picture) showFullImage = true; }
-	function closeFullImage(): void { showFullImage = false; }
-
-	function enterEditMode(): void {
-		if (!selectedItem) return;
-		isEditMode = true;
-		saveError = null;
-		saveSuccess = false;
-		// Populate form with current values
 		editForm = {
-			name: selectedItem.name,
-			categoryId: selectedItem.categoryId || '',
-			specification: selectedItem.specification || '',
-			description: selectedItem.description || '',
-			quantity: selectedItem.quantity || 0,
-			eomCount: selectedItem.eomCount ?? 0
+			name: i.name,
+			categoryId: i.categoryId || '',
+			specification: i.specification || '',
+			description: i.description || ''
 		};
 	}
 
-	function cancelEdit(): void {
-		isEditMode = false;
-		saveError = null;
-		saveSuccess = false;
-	}
-
 	async function saveChanges(): Promise<void> {
-		if (!selectedItem) return;
-		
-		// Validation
-		if (!editForm.name.trim()) {
-			saveError = 'Item name is required';
-			return;
-		}
-		if (!editForm.categoryId) {
-			saveError = 'Category is required';
-			return;
-		}
-		if (editForm.quantity < 0) {
-			saveError = 'Quantity cannot be negative';
-			return;
-		}
-
+		if (!editFor) return;
+		if (!editForm.name.trim()) return void (saveError = 'Give the equipment a name.');
+		if (!editForm.categoryId) return void (saveError = 'Choose a category.');
+		const target = editFor;
 		try {
 			isSaving = true;
 			saveError = null;
-			
-			const updatePayload = {
-				name: editForm.name.trim(),
-				categoryId: editForm.categoryId,
-				specification: editForm.specification.trim(),
-				description: editForm.description.trim(),
-				quantity: editForm.quantity,
-				eomCount: editForm.eomCount
-			};
-			
-			// Call API to update item
-			const response = await fetch(`/api/inventory/items/${selectedItem.id}`, {
+			const response = await fetch(`/api/inventory/items/${target.id}`, {
 				method: 'PATCH',
 				credentials: 'include',
-				headers: {
-					'Content-Type': 'application/json'
-				},
-				body: JSON.stringify(updatePayload)
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					name: editForm.name.trim(),
+					categoryId: editForm.categoryId,
+					specification: editForm.specification.trim(),
+					description: editForm.description.trim()
+				})
 			});
-
 			if (!response.ok) {
-				const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
-				
-				// Provide user-friendly error messages
-				if (response.status === 401) {
-					throw new Error('Your session has expired. Please log in again.');
-				} else if (response.status === 403) {
-					throw new Error('You do not have permission to edit equipment items.');
-				} else if (response.status === 404) {
-					throw new Error('Item not found. It may have been deleted.');
-				} else if (response.status === 429) {
-					throw new Error('Too many requests. Please wait a moment and try again.');
-				} else {
-					throw new Error(errorData.error || `Failed to update item (${response.status})`);
-				}
+				const data = await response.json().catch(() => ({ error: '' }));
+				if (response.status === 401) throw new Error('Your session has expired. Please sign in again.');
+				if (response.status === 403) throw new Error('You do not have permission to edit equipment. Ask the custodian to change it.');
+				if (response.status === 404) throw new Error('This equipment was not found. It may have been removed.');
+				if (response.status === 429) throw new Error('Too many tries. Wait a moment and try again.');
+				throw new Error(data.error || `The changes could not be saved (${response.status}).`);
 			}
-
-			// Parse the updated item directly from the API response — no need to
-			// wait for a full catalog refetch before updating the UI.
-			const updatedData = await response.json();
-
-			// Patch the local catalog state immediately so the modal reflects
-			// the new values without any visible delay.
-			if (catalogData) {
-				catalogData = {
-					...catalogData,
-					items: catalogData.items.map(i => i.id === selectedItem?.id ? { ...i, ...updatedData } : i)
-				};
-			}
-			if (selectedItem) {
-				selectedItem = { ...selectedItem, ...updatedData };
-			}
-
-			// Show success state and exit edit mode right away.
-			saveSuccess = true;
-			isEditMode = false;
-
-			// Refresh the full catalog in the background so subsequent views
-			// are up-to-date, but don't block the current interaction.
+			const updated = await response.json();
+			if (catalogData) catalogData = { ...catalogData, items: catalogData.items.map((i) => (i.id === target.id ? { ...i, ...updated } : i)) };
+			editFor = null;
+			toastStore.success('The equipment details were saved.', 'Saved');
 			catalogAPI.invalidateCatalogCache();
 			inventoryActivityLogsAPI.invalidateCache();
-			fetchCatalog({ background: true, forceRefresh: true }).catch(() => {/* non-fatal */});
-
-			setTimeout(() => {
-				saveSuccess = false;
-			}, 1500);
-			
+			fetchCatalog({ background: true, forceRefresh: true }).catch(() => {});
 		} catch (err) {
-			console.error('[CATALOG-EDIT] Save operation failed:', err);
-			saveError = err instanceof Error ? err.message : 'Failed to save changes';
+			saveError = err instanceof Error ? err.message : 'The changes could not be saved.';
 		} finally {
 			isSaving = false;
 		}
 	}
 
 	onMount(() => {
-		const filters: CatalogFilters = {
-			search: searchQuery || undefined,
-			category: selectedCategory !== 'all' ? selectedCategory : undefined,
-			availability: (selectedAvailability as CatalogFilters['availability']) || 'all',
-			sortBy: (sortBy as CatalogFilters['sortBy']) || 'name',
-			page: 1,
-			limit: progressivePageSize
-		};
-		const cached = catalogAPI.peekCachedCatalog(filters);
-		if (cached) {
-			catalogData = cached;
-			isLoading = false;
-			// Resolves from cache unless the realtime hub has flagged a change.
-			fetchCatalog({ background: true });
-		} else {
-			fetchCatalog();
-		}
+		// Resolves from cache unless the realtime hub has flagged a change.
+		const seeded = !!catalogData;
+		fetchCatalog({ background: seeded });
+		if (!seeded) void fetchFirstPage();
+		void loadMyClasses();
+		void loadBorrowers();
 		const interval = setInterval(() => fetchCatalog({ background: true }), 120_000);
-		return () => { clearInterval(interval); clearTimeout(searchTimeout); };
+		const unsubInventory = subscribeToInventoryChanges((event) => {
+			// A (re)connect is not news: the cache already knows if anything changed.
+			if (event.reason !== 'change') return;
+			fetchCatalog({ background: true, forceRefresh: true });
+			if (obligations) {
+				obligations = null;
+				if (panelOpen) loadObligations();
+			}
+		});
+		// Borrowers change with requests and walk-ins (one shared realtime hub).
+		const unsubBorrowers = subscribeToTopics(['borrow_request_change', 'walk_in_change'], (reason) => {
+			if (reason === 'change') void loadBorrowers();
+		});
+		return () => {
+			clearInterval(interval);
+			unsubInventory();
+			unsubBorrowers();
+		};
 	});
 
-	onMount(() => {
-		console.log('[INSTRUCTOR-CATALOG-SSE] Setting up inventory SSE subscription');
-		const unsub = subscribeToInventoryChanges((event) => {
-			console.log('[INSTRUCTOR-CATALOG-SSE] ✓ Inventory change received:', event);
-			console.log('[INSTRUCTOR-CATALOG-SSE] Fetching catalog with forceRefresh=true...');
-			fetchCatalog({ background: true, forceRefresh: true }).then(() => {
-				console.log('[INSTRUCTOR-CATALOG-SSE] Catalog refreshed successfully');
-			}).catch((err) => {
-				console.error('[INSTRUCTOR-CATALOG-SSE] Failed to refresh catalog:', err);
-			});
-		}, {
-			onConnect: () => console.log('[INSTRUCTOR-CATALOG-SSE] ✓ Connected to inventory stream'),
-			onError: (err) => console.error('[INSTRUCTOR-CATALOG-SSE] ✗ Connection error:', err)
-		});
-		console.log('[INSTRUCTOR-CATALOG-SSE] Subscription created');
-		return () => {
-			console.log('[INSTRUCTOR-CATALOG-SSE] Unsubscribing from inventory stream');
-			unsub();
-		};
-	});
-	
-	// Reset to page 1 when filters or view mode changes
-	$effect(() => {
-		searchQuery;
-		selectedCategory;
-		selectedAvailability;
-		selectedCondition;
-		sortBy;
-		viewMode;
-		currentPage = 1;
-	});
+	// Back to page 1 when the filters or layout change (not on open: that would
+	// undo a remembered page number).
+	onViewChange(
+		() => [searchQuery, selectedCategory, availability, sortBy, requiredOnly, viewMode],
+		() => (currentPage = 1)
+	);
+
+	rememberView(() => ({ viewMode, searchQuery, selectedCategory, availability, sortBy, requiredOnly, currentPage }));
 </script>
 
-<svelte:window
-	onkeydown={(e) => {
-		if (e.key === 'Escape' && showFullImage) { closeFullImage(); return; }
-		if (e.key === 'Escape' && selectedItem) closeDetailModal();
-	}}
-/>
-
 <svelte:head>
-	<title>Equipment Catalog - Instructor Portal</title>
-	<meta name="description" content="Monitor equipment inventory, usage, and condition." />
+	<title>Equipment catalog - Instructor Portal</title>
+	<meta name="description" content="Every piece of lab equipment, how many are on the shelf and who has the rest." />
 </svelte:head>
 
-<!-- Detail Modal -->
-{#if selectedItem}
-	<CatalogItemModal
-		item={selectedItem}
-		{categories}
-		{isEditMode}
-		{saveError}
-		{saveSuccess}
-		onClose={closeDetailModal}
-		footerHint={isEditMode
-			? '* Required fields. Changes will be saved immediately.'
-			: 'Review details before continuing with instruction planning.'}
-	>
-		{#snippet footerAction()}
-			{#if !isEditMode}
-				<button
-					type="button"
-					onclick={enterEditMode}
-					class="flex-1 sm:flex-none rounded-lg bg-pink-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-pink-600/30 transition-all hover:bg-pink-700 active:scale-[0.98]"
-				>
-					Edit Item
-				</button>
-			{:else}
-				<button
-					type="button"
-					onclick={cancelEdit}
-					disabled={isSaving}
-					class="flex-1 sm:flex-none rounded-lg border-2 border-gray-300 bg-white px-5 py-2.5 text-sm font-semibold text-gray-700 shadow-sm transition-all hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50 active:scale-[0.98]"
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					onclick={saveChanges}
-					disabled={!editForm.name.trim() || !editForm.categoryId || editForm.quantity < 0 || isSaving}
-					class="flex-1 sm:flex-none rounded-lg bg-pink-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-pink-600/30 transition-all hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none active:scale-[0.98]"
-				>
-					{#if isSaving}
-						<span class="flex items-center justify-center gap-2">
-							<svg class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-								<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-								<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-							</svg>
-							Saving...
-						</span>
-					{:else}
-						Save Changes
-					{/if}
-				</button>
-			{/if}
-		{/snippet}
+{#snippet photo(i: CatalogItem, size: number)}
+	<span class="eph" style="--s:{size}px">{#if i.picture}<img src={sizedItemImage(i.picture, size)} alt="" loading="lazy" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span>
+{/snippet}
 
-		{#snippet editContent()}
-			<div class="space-y-4">
-				<div>
-					<label for="edit-name" class="block text-sm font-bold text-gray-900 mb-2">
-						Item Name <span class="text-pink-500">*</span>
-					</label>
-					<input
-						id="edit-name"
-						type="text"
-						bind:value={editForm.name}
-						class="block w-full rounded-lg border-2 border-gray-200 px-4 py-3 text-sm font-semibold shadow-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
-						placeholder="Enter item name"
-						required
-						disabled={isSaving}
-					/>
-				</div>
+{#snippet stockBar(i: CatalogItem)}
+	<span class="ebar {toneOf(i) === 'green' ? '' : toneOf(i)}"><i style="width:{pctOf(i)}%"></i></span>
+{/snippet}
 
-				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					<div>
-						<label for="edit-category" class="block text-sm font-bold text-gray-900 mb-2">
-							Category <span class="text-pink-500">*</span>
-						</label>
-						<select
-							id="edit-category"
-							bind:value={editForm.categoryId}
-							class="block w-full rounded-lg border-2 border-gray-200 px-4 py-3 text-sm font-semibold shadow-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
-							required
-							disabled={isSaving}
-						>
-							<option value="">Select category</option>
-							{#each categories as category}
-								<option value={category.id}>{category.name}</option>
-							{/each}
-						</select>
-					</div>
-
-					<div>
-						<label for="edit-specification" class="block text-sm font-bold text-gray-900 mb-2">
-							Specification
-						</label>
-						<input
-							id="edit-specification"
-							type="text"
-							bind:value={editForm.specification}
-							class="block w-full rounded-lg border-2 border-gray-200 px-4 py-3 text-sm shadow-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
-							placeholder="Enter specification"
-							disabled={isSaving}
-						/>
-					</div>
-				</div>
-
-				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					<div>
-						<label for="edit-quantity" class="block text-sm font-bold text-gray-900 mb-2">
-							Quantity
-						</label>
-						<input
-							id="edit-quantity"
-							type="number"
-							bind:value={editForm.quantity}
-							min="0"
-							class="block w-full rounded-lg border-2 border-gray-200 px-4 py-3 text-sm font-semibold shadow-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
-							disabled={isSaving}
-						/>
-					</div>
-
-					<div>
-						<label for="edit-eom-count" class="block text-sm font-bold text-gray-900 mb-2">
-							EOM Count
-						</label>
-						<input
-							id="edit-eom-count"
-							type="number"
-							bind:value={editForm.eomCount}
-							min="0"
-							class="block w-full rounded-lg border-2 border-gray-200 px-4 py-3 text-sm font-semibold shadow-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
-							disabled={isSaving}
-						/>
-					</div>
-				</div>
-
-				<div>
-					<label for="edit-description" class="block text-sm font-bold text-gray-900 mb-2">
-						Description
-					</label>
-					<textarea
-						id="edit-description"
-						bind:value={editForm.description}
-						rows="4"
-						class="block w-full rounded-lg border-2 border-gray-200 px-4 py-3 text-sm shadow-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
-						placeholder="Enter item description"
-						disabled={isSaving}
-					></textarea>
-					<p class="mt-2 text-xs text-gray-500">Provide additional details about this equipment item.</p>
-				</div>
-			</div>
-		{/snippet}
-	</CatalogItemModal>
-{/if}
-
-<div class="space-y-6">
-	<!-- Page Header -->
-	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+<div class="rd w-full min-w-0 icat">
+	<div class="top">
 		<div>
-			<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">Equipment Catalog</h1>
-			<p class="mt-1 text-sm text-gray-500">Monitor equipment inventory, usage, and condition</p>
-		</div>
-		<div class="flex shrink-0 rounded-lg border border-gray-300 overflow-hidden self-start sm:self-auto">
-			<button
-				onclick={() => (viewMode = 'grid')}
-				aria-label="Grid view"
-				class="flex items-center px-2.5 py-2 text-sm transition-colors {viewMode === 'grid' ? 'bg-pink-100 text-pink-700' : 'bg-white text-gray-600 hover:bg-gray-50'}"
-			>
-				<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
-				</svg>
-			</button>
-			<button
-				onclick={() => (viewMode = 'list')}
-				aria-label="List view"
-				class="flex items-center px-2.5 py-2 text-sm transition-colors border-l border-gray-300 {viewMode === 'list' ? 'bg-pink-100 text-pink-700' : 'bg-white text-gray-600 hover:bg-gray-50'}"
-			>
-				<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" />
-				</svg>
-			</button>
+			<h1>Equipment catalog</h1>
+			<p class="sub">Every piece of lab equipment, how many are on the shelf and who has the rest.</p>
 		</div>
 	</div>
 
-	<!-- Search and Filters -->
-	<div class="rounded-lg bg-white p-3 shadow sm:p-4">
-		<div class="relative mb-3">
-			<div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-				<svg class="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-				</svg>
-			</div>
+	<div class="mbar">
+		<button type="button" class="stat" onclick={clearFilters} title="Show all equipment">
+			<p class="ml">Equipment kinds</p>
+			<p class="mv">{isLoading && !items.length ? '—' : stats.kinds}</p>
+			<p class="mh">in {stats.cats} {stats.cats === 1 ? 'category' : 'categories'}</p>
+		</button>
+		<button type="button" class="stat" onclick={() => (availability = 'available')} title="Show equipment that is on the shelf">
+			<p class="ml"><span class="dot d-green"></span>Pieces on the shelf</p>
+			<p class="mv">{complete ? stats.shelf.toLocaleString() : '—'}</p>
+			<p class="mh">ready to borrow</p>
+		</button>
+		<button type="button" class="stat" onclick={() => (availability = 'out')} title="Show equipment that students have now">
+			<p class="ml">Pieces borrowed</p>
+			<p class="mv">{complete ? stats.out.toLocaleString() : '—'}</p>
+			<p class="mh">out with students</p>
+		</button>
+		<button type="button" class="stat" onclick={() => (availability = 'none')} title="Show equipment with no pieces on the shelf">
+			<p class="ml"><span class="dot d-red"></span>None available</p>
+			<p class="mv {stats.none ? 'c-red' : ''}">{complete ? stats.none : '—'}</p>
+			<p class="mh">all pieces out</p>
+		</button>
+	</div>
+
+	<div class="tools">
+		<div class="search">
+			<Search size={16} />
 			<SearchWithHistory
 				bind:value={searchQuery}
-				onSearch={handleSearch}
+				onSearch={(q) => (searchQuery = q)}
 				storageKey={`catalog:${$user?.id ?? 'guest'}`}
-				placeholder="Search by name, specification or description…"
+				id="catalog-search"
+				placeholder="Search by name, size or description"
 				ariaLabel="Search equipment"
 			/>
 		</div>
-		<div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
-			<select
-				value={selectedCategory}
-				onchange={(e) => { selectedCategory = (e.target as HTMLSelectElement).value; handleFilterChange(); }}
-				class="block w-full rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-pink-500 focus:ring-pink-500"
-				aria-label="Filter by category"
-				disabled={isLoading}
-			>
-				<option value="all">All Categories</option>
-				{#each categories as category}
-					<option value={category.id}>{category.name}</option>
-				{/each}
-			</select>
-			<select
-				value={selectedAvailability}
-				onchange={(e) => { selectedAvailability = (e.target as HTMLSelectElement).value; handleFilterChange(); }}
-				class="block w-full rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-pink-500 focus:ring-pink-500"
-				aria-label="Filter by status"
-				disabled={isLoading}
-			>
-				{#each availabilityOptions as option}
-					<option value={option.value}>{option.label}</option>
-				{/each}
-			</select>
-			<select
-				value={selectedCondition}
-				onchange={(e) => { selectedCondition = (e.target as HTMLSelectElement).value; handleFilterChange(); }}
-				class="block w-full rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-pink-500 focus:ring-pink-500"
-				aria-label="Filter by condition"
-				disabled={isLoading}
-			>
-				{#each conditionOptions as option}
-					<option value={option.value}>{option.label}</option>
-				{/each}
-			</select>
-			<select
-				value={sortBy}
-				onchange={(e) => { sortBy = (e.target as HTMLSelectElement).value; handleFilterChange(); }}
-				class="block w-full rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-pink-500 focus:ring-pink-500"
-				aria-label="Sort items"
-				disabled={isLoading}
-			>
-				{#each sortOptions as option}
-					<option value={option.value}>{option.label}</option>
-				{/each}
-			</select>
+		<select aria-label="Category" bind:value={selectedCategory}>
+			<option value="all">All categories</option>
+			{#each categories as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+		</select>
+		<select aria-label="Availability" bind:value={availability}>
+			<option value="all">Any availability</option>
+			<option value="available">Available</option>
+			<option value="low">Running low</option>
+			<option value="none">None available</option>
+			<option value="out">Some borrowed now</option>
+		</select>
+		<select aria-label="Sort" bind:value={sortBy}>
+			<option value="name">Name (A–Z)</option>
+			<option value="category">Category</option>
+			<option value="most">Most available</option>
+			<option value="recent">Recently added</option>
+		</select>
+		<div class="seg tight" role="group" aria-label="Which equipment">
+			<button type="button" class={!requiredOnly ? 'on' : ''} aria-pressed={!requiredOnly} onclick={() => (requiredOnly = false)}>All</button>
+			<button type="button" class={requiredOnly ? 'on' : ''} aria-pressed={requiredOnly} onclick={() => (requiredOnly = true)}>Required</button>
+		</div>
+		<div class="seg tight" role="group" aria-label="Layout">
+			<button type="button" class={viewMode === 'grid' ? 'on' : ''} aria-pressed={viewMode === 'grid'} onclick={() => (viewMode = 'grid')}>Cards</button>
+			<button type="button" class={viewMode === 'list' ? 'on' : ''} aria-pressed={viewMode === 'list'} onclick={() => (viewMode = 'list')}>List</button>
 		</div>
 	</div>
 
-	<!-- Error State -->
 	{#if error}
-		<div class="rounded-lg border border-red-200 bg-red-50 p-4">
-			<div class="flex">
-				<svg class="mr-3 h-5 w-5 shrink-0 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-				</svg>
-				<div>
-					<p class="text-sm font-medium text-red-800">Failed to load catalog</p>
-					<p class="mt-1 text-sm text-red-600">{error}</p>
-					<button onclick={() => fetchCatalog()} class="mt-2 text-sm font-medium text-red-700 underline hover:text-red-900">Try again</button>
-				</div>
-			</div>
+		<div class="callout danger">
+			<CircleAlert size={18} />
+			<span>The equipment could not be loaded. {error}</span>
+			<button type="button" class="btn sm" onclick={() => fetchCatalog({ forceRefresh: true })}>Try again</button>
 		</div>
 	{/if}
 
-	<!-- Results count + clear -->
-	{#if !isLoading}
-		<div class="flex items-center justify-between">
-			<p class="text-sm text-gray-700">
-				Showing <span class="font-medium">{conditionFilteredItems.length}</span>
-				{conditionFilteredItems.length === 1 ? 'item' : 'items'}
+	{#if isLoading && !items.length}
+		<div class="tw"><p class="empty">Loading the equipment…</p></div>
+	{:else if !filtered.length}
+		<div class="tw">
+			<p class="empty">
+				{searchQuery ? `No equipment matches “${searchQuery}”. Try another name.` : 'No equipment matches. Try another name.'}
+				{#if filtersOn}<br /><button type="button" class="link" onclick={clearFilters}>Clear the filters</button>{/if}
 			</p>
-			{#if searchQuery || selectedCategory !== 'all' || selectedAvailability !== 'all' || selectedCondition !== 'all'}
-				<button onclick={clearFilters} class="text-sm font-medium text-pink-600 hover:text-pink-700 transition-colors">
-					Clear all filters
-				</button>
-			{/if}
 		</div>
-	{/if}
-
-	<!-- Loading skeleton -->
-	{#if isLoading}
-		<div class="animate-pulse">
-			{#if viewMode === 'grid'}
-				<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 lg:gap-3">
-					{#each Array(8) as _}
-						<div class="overflow-hidden rounded-lg bg-white shadow-sm">
-							<div class="aspect-4/3 bg-gray-200"></div>
-							<div class="p-2 space-y-1.5">
-								<div class="h-3 w-full rounded bg-gray-200"></div>
-								<div class="h-3 w-3/4 rounded bg-gray-200"></div>
-								<div class="flex gap-1 pt-0.5">
-									<div class="h-4 w-16 rounded bg-gray-200"></div>
-									<div class="h-4 w-12 rounded bg-gray-200"></div>
+	{:else if viewMode === 'grid'}
+		<div class="eqgrid">
+			{#each pageRows as item, i (item.id)}
+				<div
+					class="eqcard"
+					role="button"
+					tabindex="0"
+					aria-label="Open {item.name}"
+					onclick={() => openPanel(item)}
+					onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), openPanel(item))}
+				>
+					<div class="eqph">
+						{#if item.picture}
+							<img src={sizedItemImage(item.picture, 240)} alt="" width="240" height="140" loading={i < EAGER_IMAGE_COUNT ? 'eager' : 'lazy'} fetchpriority={i < EAGER_IMAGE_COUNT ? 'high' : 'auto'} />
+						{:else}
+							<span class="eqnone"><ItemImagePlaceholder size="lg" /></span>
+						{/if}
+						{#if item.isrequired}<span class="badge t-violet eqreq">Required</span>{/if}
+					</div>
+					<div class="eqb">
+						<b>{item.name}</b>
+						<small>{catName(item)}{item.specification ? ` · ${item.specification}` : ''}</small>
+						<div class="eqline">
+							<span><b class={shelfOf(item) ? '' : 'c-red'}>{shelfOf(item)}</b> of {totalOf(item)} on the shelf</span>
+							<span class="badge t-{toneOf(item)}">{TONE_TEXT[toneOf(item)]}</span>
+						</div>
+						{@render stockBar(item)}
+					</div>
+				</div>
+			{/each}
+		</div>
+		<div class="tw catfoot">
+			<ListFoot page={page} total={filtered.length} per={perPage} note="click a card for the details" onpage={goToPage} />
+		</div>
+	{:else}
+		<div class="tw">
+			<table>
+				<colgroup><col style="width:38%" /><col style="width:16%" /><col style="width:20%" /><col style="width:16%" /><col style="width:36px" /></colgroup>
+				<thead><tr><th>Equipment</th><th>Category</th><th>On the shelf</th><th>Status</th><th></th></tr></thead>
+				<tbody>
+					{#each pageRows as item (item.id)}
+						<tr class="r" tabindex="0" onclick={() => openPanel(item)} onkeydown={(e) => e.key === 'Enter' && openPanel(item)}>
+							<td data-l="Equipment">
+								<div class="who">
+									{@render photo(item, 40)}
+									<div>
+										<span class="b">{item.name}</span>
+										<span class="s">{item.specification || '—'}{#if item.isrequired}{' · '}<span class="badge t-violet">Required</span>{/if}</span>
+									</div>
 								</div>
-								<div class="h-7 w-full rounded-md bg-gray-200 mt-2"></div>
-							</div>
-						</div>
+							</td>
+							<td data-l="Category">{catName(item)}</td>
+							<td data-l="On the shelf"><span class="b">{shelfOf(item)} of {totalOf(item)}</span>{@render stockBar(item)}</td>
+							<td data-l="Status"><span class="badge t-{toneOf(item)}">{TONE_TEXT[toneOf(item)]}</span></td>
+							<td class="chev"><ChevronRight size={16} /></td>
+						</tr>
 					{/each}
-				</div>
-			{:else}
-				<div class="space-y-2">
-					{#each Array(5) as _}
-						<div class="rounded-lg bg-gray-200 h-16"></div>
-					{/each}
-				</div>
+				</tbody>
+			</table>
+			<ListFoot page={page} total={filtered.length} per={perPage} onpage={goToPage} />
+		</div>
+	{/if}
+
+	{#if panelItem}
+		{@const p = panelItem}
+		{@const who = borrowersOf(p)}
+		{@const owed = owedOf(p)}
+		{@const diff = totalOf(p) - (p.eomCount ?? totalOf(p))}
+		<SidePanel open={panelOpen} title={p.name} tone={toneOf(p)} onclose={() => (panelOpen = false)}>
+			{#snippet media()}
+				<span class="eph lg" style="--s:52px">{#if p.picture}<img src={sizedItemImage(p.picture, 104)} alt="" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span>
+			{/snippet}
+			{#snippet subtitle()}
+				{p.specification ? `${p.specification} · ` : ''}{catName(p)}
+			{/snippet}
+			{#snippet badges()}<span class="badge t-{toneOf(p)}">{TONE_TEXT[toneOf(p)]}</span>{#if p.isrequired}<span class="badge t-violet">Required</span>{/if}{/snippet}
+
+			<section>
+				<h4>Count right now</h4>
+				<dl class="pfacts">
+					<div><dt>On the shelf</dt><dd class={shelfOf(p) ? '' : 'c-red'}>{shelfOf(p)}</dd></div>
+					<div><dt>Borrowed</dt><dd>{outOf(p)}</dd></div>
+					<div><dt>Total pieces</dt><dd>{totalOf(p)}</dd></div>
+					<div><dt>Missing or damaged</dt><dd class={owed ? 'c-red' : ''}>{owed ?? '…'}</dd></div>
+				</dl>
+			</section>
+			<section>
+				<h4>Equipment details</h4>
+				<dl class="pfacts">
+					<div><dt>Category</dt><dd>{catName(p)}</dd></div>
+					<div><dt>Specification</dt><dd>{p.specification || '—'}</dd></div>
+					<div><dt>Last month's count</dt><dd>{p.eomCount ?? '—'}</dd></div>
+					<div><dt>Difference</dt><dd class={diff < 0 ? 'c-red' : ''}>{diff < 0 ? `−${-diff}` : diff > 0 ? `+${diff}` : '0'}</dd></div>
+				</dl>
+			</section>
+			{#if p.description}
+				<section>
+					<h4>About</h4>
+					<p class="pnote">{p.description}</p>
+				</section>
 			{/if}
-		</div>
+			<section>
+				<h4>Who has it from your classes · {piecesWith(who)}</h4>
+				<ul class="plines">
+					{#if !borrowersLoaded}
+						<li><span class="s">Loading…</span></li>
+					{:else if !who.length}
+						<li><span class="s">Nobody from your classes has it right now.</span></li>
+					{:else}
+						{#each who.slice(0, 3) as b, k (k)}
+							<li><span>{b.student?.name ?? 'Unknown student'}</span><span class="s">{classLabel(b)} · due {short(b.due_date)}</span></li>
+						{/each}
+						{#if who.length > 3}<li><span class="s">{who.length - 3} more · press See who has it</span></li>{/if}
+					{/if}
+				</ul>
+			</section>
+
+			{#snippet footer()}
+				<button type="button" class="btn primary" onclick={() => (borrowersFor = p)}>See who has it</button>
+				<button type="button" class="btn" onclick={() => openEdit(p)}>Edit equipment</button>
+			{/snippet}
+		</SidePanel>
 	{/if}
 
-	<!-- Grid View -->
-	{#if !isLoading && viewMode === 'grid' && filteredItems.length > 0}
-		<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 lg:gap-3">
-			{#each filteredItems as item (item.id)}
-				{#if item.isPlaceholder}
-					<div class="animate-pulse overflow-hidden rounded-lg bg-white shadow-sm">
-						<div class="aspect-4/3 bg-gray-200"></div>
-						<div class="space-y-1.5 p-2">
-							<div class="h-3 w-full rounded bg-gray-200"></div>
-							<div class="h-3 w-3/4 rounded bg-gray-200"></div>
-							<div class="flex gap-1 pt-0.5">
-								<div class="h-4 w-14 rounded bg-gray-200"></div>
-							</div>
-							<div class="h-3 w-12 rounded bg-gray-200 mt-1"></div>
-						</div>
-					</div>
+	{#if borrowersFor}
+		{@const b4 = borrowersFor}
+		{@const list = borrowersOf(b4)}
+		<Dialog open={!!borrowersFor} size="wide" title="Who has {b4.name}" subtitle="Students from your classes who have it right now. Other classes are not shown." onclose={() => (borrowersFor = null)}>
+			{#snippet icon()}<Users size={22} />{/snippet}
+			<div class="mtiles btiles" style="grid-column:1/-1">
+				<div class="mtile" style="--tc:#6b7280"><span><i></i>Total pieces</span><b>{totalOf(b4)}</b></div>
+				<div class="mtile" style="--tc:#059669"><span><i></i>On the shelf</span><b>{shelfOf(b4)}</b></div>
+				<div class="mtile" style="--tc:#7c3aed"><span><i></i>Borrowed</span><b>{outOf(b4)}</b></div>
+			</div>
+			<div style="grid-column:1/-1">
+				{#if !borrowersLoaded}
+					<p class="pnote">Loading who has it…</p>
+				{:else if !list.length}
+					<p class="empty" style="padding:20px 8px">Nobody from your classes has it right now.</p>
 				{:else}
-					<button
-						type="button"
-						onclick={() => openDetailModal(item)}
-						class="group flex flex-col overflow-hidden rounded-lg bg-white shadow-sm transition-all hover:shadow-md text-left focus:outline-none focus:ring-2 focus:ring-pink-500 focus:ring-offset-1"
-					>
-						<div class="relative aspect-4/3 overflow-hidden bg-gray-100 flex items-center justify-center w-full">
-							{#if item.picture}
-								<img src={item.picture} alt={item.name} class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105" loading="lazy" />
-							{:else}
-								<svg class="h-10 w-10 sm:h-12 sm:w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-								</svg>
-							{/if}
-							<!-- required badge — top left -->
-							{#if item.isrequired}
-								<span class="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold leading-tight text-purple-800 ring-1 ring-purple-200">
-									<svg class="h-2 w-2 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
-									required
-								</span>
-							{/if}
-
-						</div>
-						<div class="flex flex-1 flex-col p-2">
-							<h3 class="line-clamp-2 text-xs font-semibold leading-snug text-gray-900 sm:text-sm">{item.name}</h3>
-							<div class="mt-1.5 flex flex-wrap items-center gap-1">
-								<span class="rounded bg-gray-100 px-1 py-0.5 text-[10px] font-medium text-gray-600">{getCategoryName(item.categoryId)}</span>
+					{#each list as b, k (k)}
+						{@const st = borrowerStatus(b)}
+						<div class="pickrow brow">
+							<span class="av sm">{initials(b.student?.name ?? '?')}</span>
+							<div class="bwho">
+								<b>{b.student?.name ?? 'Unknown student'}</b>
+								<small>{classLabel(b)}{b.source === 'walk_in' ? ` · Walk-in ${b.reference ?? ''}` : b.instructor?.name ? ` · ${b.instructor.name}` : ''}</small>
 							</div>
-							<span
-								role="button"
-								tabindex="0"
-								onclick={(e) => { e.stopPropagation(); openBorrowersModal(item); }}
-								onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); openBorrowersModal(item); } }}
-								class="mt-1 inline-flex items-center rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 ring-1 ring-blue-600/10 hover:bg-blue-100 transition-colors cursor-pointer"
-								title="Click to view active borrowers"
-							>
-								Qty: {item.currentCount ?? (item.quantity + (item.donations ?? 0))}
-							</span>
+							<div class="bq">
+								<b>{b.quantity} {b.quantity === 1 ? 'piece' : 'pieces'}</b>
+								<small>due {short(b.due_date)}</small>
+							</div>
+							<span class="badge {statusTone(st)}">{statusText(st)}</span>
 						</div>
-					</button>
+					{/each}
 				{/if}
-			{/each}
-		</div>
+			</div>
+			{#snippet footer()}
+				<button type="button" class="btn" onclick={() => (borrowersFor = null)}>Close</button>
+			{/snippet}
+		</Dialog>
 	{/if}
 
-	<!-- List View -->
-	{#if !isLoading && viewMode === 'list' && filteredItems.length > 0}
-		<div class="overflow-hidden rounded-lg bg-white shadow divide-y divide-gray-100">
-			{#each filteredItems as item, i (item.id)}
-				{#if item.isPlaceholder}
-					<div class="flex animate-pulse items-center gap-3 px-3 py-3 sm:px-4 sm:py-3.5">
-						<span class="hidden h-5 w-5 shrink-0 rounded-full bg-gray-200 sm:inline-flex"></span>
-						<div class="h-12 w-12 shrink-0 rounded-md bg-gray-200 sm:h-14 sm:w-14"></div>
-						<div class="min-w-0 flex-1 space-y-2">
-							<div class="h-4 w-1/3 rounded bg-gray-200"></div>
-							<div class="h-3 w-1/2 rounded bg-gray-200"></div>
-							<div class="flex gap-2">
-								<div class="h-4 w-14 rounded bg-gray-200"></div>
-								<div class="h-4 w-10 rounded bg-gray-200"></div>
-							</div>
-						</div>
-						<div class="h-4 w-4 shrink-0 rounded bg-gray-200"></div>
-					</div>
-				{:else}
-					<button
-						type="button"
-						onclick={() => openDetailModal(item)}
-						class="flex w-full items-center gap-3 px-3 py-3 text-left transition-colors hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-pink-500 sm:px-4 sm:py-3.5"
-					>
-						<!-- Row number -->
-						<span class="hidden sm:inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[10px] font-semibold text-gray-500">{(currentPage - 1) * itemsPerPage + i + 1}</span>
-
-						<div class="h-12 w-12 shrink-0 overflow-hidden rounded-md bg-gray-100 sm:h-14 sm:w-14 flex items-center justify-center">
-							{#if item.picture}
-								<img src={item.picture} alt={item.name} class="h-full w-full object-cover" loading="lazy" />
-							{:else}
-								<svg class="h-6 w-6 sm:h-7 sm:w-7 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-								</svg>
-							{/if}
-						</div>
-						<div class="min-w-0 flex-1">
-							<p class="truncate text-sm font-semibold text-gray-900">{item.name}</p>
-							<p class="truncate text-xs text-gray-500">{item.specification || getCategoryName(item.categoryId)}</p>
-							<div class="mt-1 flex flex-wrap items-center gap-1">
-								{#if item.isrequired}
-									<span class="inline-flex items-center gap-0.5 rounded-full bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800 ring-1 ring-purple-200">
-										<svg class="h-2 w-2 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
-										required
-									</span>
-								{/if}
-
-								<span
-									role="button"
-									tabindex="0"
-									onclick={(e) => { e.stopPropagation(); openBorrowersModal(item); }}
-									onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); openBorrowersModal(item); } }}
-									class="inline-flex items-center rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 ring-1 ring-blue-600/10 hover:bg-blue-100 transition-colors cursor-pointer"
-									title="Click to view active borrowers"
-								>
-									Qty: {item.currentCount ?? (item.quantity + (item.donations ?? 0))}
-								</span>
-							</div>
-						</div>
-						<svg class="h-4 w-4 shrink-0 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
-						</svg>
-					</button>
-				{/if}
-			{/each}
-		</div>
-	{/if}
-
-	<!-- Empty State -->
-	{#if !isLoading && conditionFilteredItems.length === 0}
-		<div class="rounded-lg border border-gray-200 bg-gray-50 p-8 text-center sm:p-12">
-			<svg class="mx-auto h-10 w-10 text-pink-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-			</svg>
-			<h3 class="mt-3 text-sm font-medium text-gray-900">No equipment found</h3>
-			<p class="mt-1 text-xs text-gray-500">Try adjusting your filters or search terms.</p>
-			<button onclick={clearFilters} class="mt-4 inline-flex items-center rounded-lg bg-pink-600 px-4 py-2 text-sm font-medium text-white hover:bg-pink-700">
-				Clear filters
-			</button>
-		</div>
-	{/if}
-
-	<!-- Pagination -->
-	{#if !isLoading && conditionFilteredItems.length > itemsPerPage}
-		<Pagination
-			{currentPage}
-			{totalPages}
-			totalItems={allItems.length}
-			{itemsPerPage}
-			onPageChange={goToPage}
-		/>
+	{#if editFor}
+		<Dialog open={!!editFor} title="Edit equipment" subtitle={editFor.name} busy={isSaving} onclose={() => (editFor = null)}>
+			{#snippet icon()}<Pencil size={22} />{/snippet}
+			<label class="fld full"><span>Name</span><input type="text" bind:value={editForm.name} disabled={isSaving} /></label>
+			<label class="fld">
+				<span>Category</span>
+				<select bind:value={editForm.categoryId} disabled={isSaving}>
+					<option value="" disabled>Choose a category</option>
+					{#each categories as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+				</select>
+			</label>
+			<label class="fld"><span>Specification</span><input type="text" bind:value={editForm.specification} placeholder="e.g. 8 inches" disabled={isSaving} /></label>
+			<label class="fld full"><span>Description</span><textarea rows="3" bind:value={editForm.description} disabled={isSaving}></textarea></label>
+			{#if saveError}<p class="fld full" role="alert"><small class="err">{saveError}</small></p>{/if}
+			{#snippet footer()}
+				<button type="button" class="btn" onclick={() => (editFor = null)} disabled={isSaving}>Cancel</button>
+				<button type="button" class="btn primary" onclick={saveChanges} disabled={isSaving || !editForm.name.trim() || !editForm.categoryId}>
+					<Check size={15} />{isSaving ? 'Saving…' : 'Save changes'}
+				</button>
+			{/snippet}
+		</Dialog>
 	{/if}
 </div>
 
-{#if showBorrowersModal && selectedBorrowersItem}
-	<ItemBorrowersModal
-		item={selectedBorrowersItem}
-		onClose={() => {
-			showBorrowersModal = false;
-			selectedBorrowersItem = null;
-		}}
-	/>
-{/if}
-
-
-
-
+<style>
+	/* Preview extra.css: equipment cards, switches and the card grid. */
+	.icat .seg {
+		display: inline-flex;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		overflow: hidden;
+		background: var(--card);
+		margin: 0;
+	}
+	.icat .seg button {
+		border: 0;
+		background: none;
+		font-size: 13px;
+		padding: 8px 14px;
+		min-height: 38px;
+		cursor: pointer;
+		color: var(--text2);
+		border-left: 1px solid var(--line);
+		display: flex;
+		align-items: center;
+	}
+	.icat .seg button:first-child {
+		border-left: 0;
+	}
+	.icat .seg button:hover {
+		background: var(--soft);
+	}
+	.icat .seg button.on {
+		background: var(--sel);
+		color: var(--pink);
+		font-weight: 600;
+	}
+	.icat .eqgrid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+		gap: 14px;
+	}
+	.icat .eqcard {
+		background: var(--card);
+		border: 1px solid var(--line);
+		border-radius: 14px;
+		overflow: hidden;
+		box-shadow: var(--shadow);
+		cursor: pointer;
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		transition: transform 0.12s, box-shadow 0.12s, border-color 0.12s;
+	}
+	.icat .eqcard:hover {
+		transform: translateY(-2px);
+		border-color: color-mix(in srgb, var(--pink) 35%, var(--line));
+		box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+	}
+	.icat .eqcard:focus-visible {
+		outline: 2px solid #f472b6;
+		outline-offset: 1px;
+	}
+	.icat .eqph {
+		position: relative;
+		background: var(--soft);
+		display: grid;
+		place-items: center;
+		height: 140px;
+	}
+	.icat .eqph img {
+		width: 100%;
+		height: 140px;
+		object-fit: cover;
+		display: block;
+		background: #f8fafc;
+	}
+	.icat .eqnone {
+		width: 100%;
+		height: 100%;
+		display: grid;
+		color: var(--muted);
+	}
+	.icat .eqreq {
+		position: absolute;
+		top: 10px;
+		left: 10px;
+		z-index: 1;
+	}
+	/* The badge sits on a photo: keep it solid so it reads in dark mode too. */
+	:global(html.dark) .icat .eqreq {
+		background: #2e1065;
+		color: #ddd6fe;
+	}
+	.icat .eqb {
+		padding: 12px 14px;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		flex: 1;
+		min-width: 0;
+	}
+	.icat .eqb > b {
+		font-size: 14px;
+		color: var(--text);
+		overflow-wrap: anywhere;
+	}
+	.icat .eqb > small {
+		color: var(--muted);
+		font-size: 12px;
+	}
+	.icat .eqline {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 6px;
+		font-size: 12.5px;
+		color: var(--text2);
+		margin-top: auto;
+		padding-top: 6px;
+	}
+	.icat .eqline b {
+		color: var(--text);
+	}
+	.icat .eqline b.c-red {
+		color: var(--red);
+	}
+	.icat .ebar {
+		display: block;
+		height: 3px;
+		border-radius: 2px;
+		background: var(--soft);
+		margin-top: 6px;
+		overflow: hidden;
+	}
+	.icat .ebar i {
+		display: block;
+		height: 100%;
+		border-radius: 2px;
+		background: var(--pink);
+	}
+	.icat .ebar.red i {
+		background: #dc2626;
+	}
+	.icat .ebar.amber i {
+		background: #d97706;
+	}
+	.icat .catfoot {
+		margin-top: 14px;
+	}
+	.icat .catfoot :global(.foot) {
+		border-top: 0;
+	}
+	.icat .callout.danger {
+		border-color: #fecaca;
+		background: #fef2f2;
+		color: #991b1b;
+	}
+	:global(html.dark) .icat .callout.danger {
+		background: #2a1215;
+		border-color: #7f1d1d;
+		color: #fecaca;
+	}
+	.icat .tw .s .badge {
+		font-size: 11px;
+		padding: 0 7px;
+	}
+	/* Who has it dialog: tiles keep the preview's five-column width. */
+	.btiles {
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+	}
+	@media (max-width: 700px) {
+		.btiles {
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+		}
+	}
+	/* Who has it dialog rows */
+	.brow {
+		margin: 0 0 6px;
+		cursor: default;
+	}
+	.bwho {
+		flex: 1;
+		min-width: 0;
+	}
+	.bq {
+		text-align: right;
+	}
+	.bq small {
+		display: block;
+	}
+	/* phones (preview phone rules) */
+	@media (max-width: 599px) {
+		.icat .tools {
+			gap: 8px;
+		}
+		.icat .tools .search {
+			flex: 1 1 100%;
+		}
+		.icat .tools select {
+			flex: 1 1 calc(50% - 4px);
+			min-width: 0;
+		}
+		.icat .tools .seg.tight {
+			flex: 1 1 calc(50% - 4px);
+			display: flex;
+		}
+		.icat .tools .seg.tight button {
+			flex: 1;
+		}
+		.icat .eqgrid {
+			grid-template-columns: 1fr 1fr;
+			gap: 10px;
+		}
+		.icat .eqph,
+		.icat .eqph img {
+			height: 104px;
+		}
+		.icat .eqb {
+			padding: 10px;
+		}
+		.icat .eqb > b {
+			font-size: 13.5px;
+		}
+		.icat .eqb > small {
+			font-size: 11.5px;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		.icat .eqline {
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 4px;
+		}
+		.icat .eqline .badge {
+			font-size: 11px;
+		}
+		.brow {
+			flex-wrap: wrap;
+		}
+		.bq {
+			text-align: left;
+			margin-left: 42px;
+		}
+	}
+	@media (max-width: 699px) {
+		.icat .btn.sm {
+			min-height: 36px;
+			padding-left: 12px;
+			padding-right: 12px;
+		}
+	}
+</style>

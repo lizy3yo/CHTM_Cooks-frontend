@@ -14,6 +14,7 @@ import { profileStore } from '$lib/stores/profile';
 import { inventoryStore } from '$lib/stores/inventory';
 import { clearAllQueryCaches } from '$lib/api/queryCache';
 import { requestCartStore } from '$lib/stores/requestCart';
+import { clearViewMemory } from '$lib/stores/viewMemory.svelte';
 import { clearAllCaches as clearOfflineDBCaches } from '$lib/api/offline/offlineFirst';
 
 /**
@@ -48,6 +49,7 @@ export function clearAllApplicationCaches(): void {
 	try { profileApi.clearCache(); } catch (e) { console.error('[CacheManager] profileApi clear error', e); }
 	try { profileStore.clearCache(); } catch (e) { console.error('[CacheManager] profileStore clear error', e); }
 	try { requestCartStore.reset(); } catch (e) { console.error('[CacheManager] requestCartStore reset error', e); }
+	try { clearViewMemory(); } catch (e) { console.error('[CacheManager] view memory clear error', e); }
 
 	// 3. Offline IndexedDB Cache
 	try {

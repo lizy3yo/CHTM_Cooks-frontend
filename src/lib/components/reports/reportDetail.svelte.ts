@@ -103,10 +103,10 @@ export function requestCode(id: string | number): string {
 
 const STATUS_LABELS: Record<string, { label: string; tone: DetailTone }> = {
 	pending_instructor: { label: 'Under Review', tone: 'warn' },
-	approved_instructor: { label: 'Approved', tone: 'info' },
+	approved_instructor: { label: 'Being Prepared', tone: 'info' },
 	ready_for_pickup: { label: 'Ready for Pickup', tone: 'info' },
 	borrowed: { label: 'Borrowed', tone: 'info' },
-	pending_return: { label: 'Pending Return', tone: 'warn' },
+	pending_return: { label: 'Return Pending Check', tone: 'warn' },
 	returned: { label: 'Returned', tone: 'good' },
 	resolved: { label: 'Resolved', tone: 'good' },
 	missing: { label: 'Item Issue', tone: 'bad' },

@@ -7,7 +7,8 @@
 	 * the signed deed. A deed may instead carry only an official receipt
 	 * number and an amount, which is recorded without changing stock.
 	 */
-	import { FileSignature, X, Plus, Trash2, Upload, LoaderCircle, FileText } from 'lucide-svelte';
+	import { FileSignature, X, Plus, Trash2, Upload, LoaderCircle, FileText, Check } from 'lucide-svelte';
+	import Dialog from '$lib/components/ui/Dialog.svelte';
 	import { donationsAPI, type DonationProgram, type DonationResponse } from '$lib/api/donations';
 	import { uploadInventoryImage } from '$lib/api/inventory';
 	import { peso } from '$lib/utils/deedOfDonation';
@@ -147,254 +148,72 @@
 
 	const inputClass =
 		'mt-1 block w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-sm text-gray-900 shadow-xs focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20';
-	const labelClass = 'block text-xs font-bold uppercase tracking-wider text-gray-700';
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-	<div class="relative flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
-		<div class="flex items-center justify-between border-b border-gray-100 px-6 py-4">
-			<div class="flex items-center gap-2">
-				<div class="rounded-lg bg-red-50 p-2 text-red-500">
-					<FileSignature size={20} />
-				</div>
-				<div>
-					<h2 class="text-lg font-bold text-gray-900">Log Deed of Donation</h2>
-					<p class="text-xs text-gray-500">One deed with all of its donated items</p>
-				</div>
+<!-- Deed of donation in the redesign's dialog (preview MODALS.deed):
+     one deed groups everything one donor gave. -->
+<Dialog open size="wide" title="Log deed of donation" subtitle="One deed groups everything one donor gave." tone="green" busy={saving} onclose={onClose}>
+	{#snippet icon()}<FileSignature size={22} />{/snippet}
+	<label class="fld"><span>Representative <em>*</em></span><input type="text" bind:value={representativeName} placeholder="First, middle and last name (e.g. Juan P. Santos)" /></label>
+	<label class="fld"><span>Email</span><input type="email" bind:value={email} placeholder="Optional" /></label>
+	<label class="fld"><span>Date donated <em>*</em></span><input type="date" max={today} bind:value={dateDonated} /></label>
+	<label class="fld"><span>Program <em>*</em></span>
+		<select bind:value={program}>
+			<option value="" disabled>Choose the program</option>
+			{#each PROGRAMS as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+		</select>
+	</label>
+	<div class="fld full">
+		<span style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+			<span>Equipment {receiptOnly ? '' : '*'}</span>
+			<label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;color:var(--text2)"><input type="checkbox" bind:checked={receiptOnly} />Official receipt only, no equipment</label>
+		</span>
+		{#if receiptOnly}
+			<div class="insp-more" style="margin-top:4px">
+				<label class="fld"><span>OR number <em>*</em></span><input type="text" bind:value={orNumber} placeholder="22892" /></label>
+				<label class="fld"><span>Amount (₱) <em>*</em></span><input type="number" min="0" step="0.01" bind:value={receiptAmount} placeholder="0.00" /></label>
 			</div>
-			<button
-				type="button"
-				onclick={onClose}
-				aria-label="Close"
-				class="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
-			>
-				<X size={18} />
-			</button>
-		</div>
-
-		<div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
-			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-				<div class="sm:col-span-2">
-					<label for="deedRepresentative" class={labelClass}>Name of Representative *</label>
-					<input
-						id="deedRepresentative"
-						type="text"
-						bind:value={representativeName}
-						placeholder="First Name, Middle Name, Last Name (e.g. Juan P. Santos)"
-						class={inputClass}
-					/>
-				</div>
-				<div>
-					<label for="deedEmail" class={labelClass}>Email</label>
-					<input
-						id="deedEmail"
-						type="email"
-						bind:value={email}
-						placeholder="202311564@gordoncollege.edu.ph"
-						class={inputClass}
-					/>
-				</div>
-				<div>
-					<label for="deedDate" class={labelClass}>Date Donated *</label>
-					<input id="deedDate" type="date" max={today} bind:value={dateDonated} class={inputClass} />
-				</div>
-			</div>
-
-			<fieldset>
-				<legend class={labelClass}>Program *</legend>
-				<div class="mt-2 space-y-2">
-					{#each PROGRAMS as option (option.value)}
-						<label class="flex cursor-pointer items-center gap-2.5 text-sm text-gray-800">
-							<input type="radio" name="deedProgram" value={option.value} bind:group={program} class="h-4 w-4 accent-red-600" />
-							{option.label}
-						</label>
-					{/each}
-				</div>
-			</fieldset>
-
-			<div>
-				<div class="flex items-center justify-between gap-3">
-					<span class={labelClass}>Donated Items + Value {receiptOnly ? '' : '*'}</span>
-					<label class="flex cursor-pointer items-center gap-2 text-xs font-medium text-gray-600">
-						<input type="checkbox" bind:checked={receiptOnly} class="h-4 w-4 accent-red-600" />
-						Official receipt only, no items
-					</label>
-				</div>
-
-				{#if receiptOnly}
-					<div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<div>
-							<label for="deedOrNumber" class="text-xs text-gray-500">OR number *</label>
-							<input id="deedOrNumber" type="text" bind:value={orNumber} placeholder="22892" class={inputClass} />
-						</div>
-						<div>
-							<label for="deedReceiptAmount" class="text-xs text-gray-500">Amount (Php) *</label>
-							<input
-								id="deedReceiptAmount"
-								type="number"
-								min="0"
-								step="0.01"
-								bind:value={receiptAmount}
-								placeholder="0.00"
-								class={inputClass}
-							/>
-						</div>
-					</div>
-					<p class="mt-2 text-xs text-gray-500">The amount is recorded. Nothing is added to stock.</p>
-				{:else}
-					<datalist id="deedItemNames">
-						{#each suggestions as name (name)}
-							<option value={name}></option>
-						{/each}
-					</datalist>
-
-					<div class="mt-2 space-y-2">
-						<div class="hidden grid-cols-[1fr_7rem_4.5rem_6.5rem_6rem_2rem] gap-2 text-[11px] font-semibold text-gray-500 sm:grid">
-							<span>Item</span>
-							<span>Type</span>
-							<span>Quantity</span>
-							<span>Value each (Php)</span>
-							<span class="text-right">Line total</span>
-							<span></span>
-						</div>
+			<small>The amount is recorded. Nothing is added to the inventory.</small>
+		{:else}
+			<datalist id="deedItemNames">{#each suggestions as name (name)}<option value={name}></option>{/each}</datalist>
+			<div class="tw" style="margin-top:4px;overflow-x:auto">
+				<table class="deedt">
+					<thead><tr><th>Equipment</th><th style="width:118px">Type</th><th style="width:76px">Qty</th><th style="width:112px">Value each</th><th style="width:100px">Line total</th><th style="width:40px"></th></tr></thead>
+					<tbody>
 						{#each rows as row, i (row.key)}
-							<div class="grid grid-cols-[1fr_1fr_2rem] items-center gap-2 sm:grid-cols-[1fr_7rem_4.5rem_6.5rem_6rem_2rem]">
-								<input
-									type="text"
-									list="deedItemNames"
-									bind:value={row.itemName}
-									placeholder="Frying Pan"
-									aria-label="Item {i + 1} name"
-									class="col-span-3 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20 sm:col-span-1"
-								/>
-								<select bind:value={row.type} aria-label="Item {i + 1} type" class="col-span-3 bg-white block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20 sm:col-span-1">
-									<option>Tools</option>
-									<option>Equipment</option>
-								</select>
-								<input
-									type="number"
-									min="1"
-									step="1"
-									bind:value={row.quantity}
-									placeholder="Qty"
-									aria-label="Item {i + 1} quantity"
-									class="block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20"
-								/>
-								<input
-									type="number"
-									min="0"
-									step="0.01"
-									bind:value={row.unitCost}
-									placeholder="600.00"
-									aria-label="Item {i + 1} value each"
-									class="block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-500/20"
-								/>
-								<span class="hidden text-right text-sm font-medium text-gray-800 sm:block">
-									{peso((row.quantity || 0) * (row.unitCost || 0))}
-								</span>
-								<button
-									type="button"
-									onclick={() => removeRow(row.key)}
-									aria-label="Remove item {i + 1}"
-									class="justify-self-end rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
-								>
-									<Trash2 size={15} />
-								</button>
-							</div>
+							<tr>
+								<td><input type="text" list="deedItemNames" bind:value={row.itemName} placeholder="Frying pan" aria-label="Equipment {i + 1} name" /></td>
+								<td><select bind:value={row.type} aria-label="Equipment {i + 1} type"><option>Tools</option><option>Equipment</option></select></td>
+								<td><input type="number" min="1" step="1" bind:value={row.quantity} aria-label="Equipment {i + 1} quantity" /></td>
+								<td><input type="number" min="0" step="0.01" bind:value={row.unitCost} placeholder="₱0" aria-label="Equipment {i + 1} value each" /></td>
+								<td class="b">{peso((row.quantity || 0) * (row.unitCost || 0))}</td>
+								<td><button type="button" class="ib" onclick={() => removeRow(row.key)} aria-label="Remove equipment {i + 1}"><Trash2 size={14} /></button></td>
+							</tr>
 						{/each}
-					</div>
-
-					<div class="mt-3 flex items-center justify-between">
-						<button
-							type="button"
-							onclick={addRow}
-							class="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
-						>
-							<Plus size={14} /> Add another item
-						</button>
-						<p class="text-sm text-gray-600">
-							Total value of the items: <span class="font-bold text-gray-900">{peso(itemsTotal)}</span>
-						</p>
-					</div>
-					<p class="mt-2 text-xs text-gray-500">
-						An item that is already in the inventory is added to it. A new name creates a new inventory item under Tools or Equipment.
-					</p>
-
-					<div class="mt-3">
-						<label for="deedOrNumberOptional" class="text-xs text-gray-500">OR number, if any</label>
-						<input id="deedOrNumberOptional" type="text" bind:value={orNumber} class={inputClass} />
-					</div>
-				{/if}
+					</tbody>
+				</table>
 			</div>
-
-			<div>
-				<span class={labelClass}>Signed Deed of Donation</span>
-				<p class="mt-1 text-xs text-gray-500">
-					Up to {MAX_FILES} files, PDF or image, 10 MB each. You can also upload it later from the donation's details.
-				</p>
-				{#if files.length}
-					<ul class="mt-2 space-y-1.5">
-						{#each files as file, i (file.name + i)}
-							<li class="flex items-center justify-between gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm">
-								<span class="flex min-w-0 items-center gap-2 text-gray-800">
-									<FileText size={15} class="shrink-0 text-gray-400" />
-									<span class="truncate">{file.name}</span>
-								</span>
-								<button
-									type="button"
-									onclick={() => (files = files.filter((_, index) => index !== i))}
-									aria-label="Remove {file.name}"
-									class="rounded p-1 text-gray-400 hover:text-red-600"
-								>
-									<X size={14} />
-								</button>
-							</li>
-						{/each}
-					</ul>
-				{/if}
-				{#if files.length < MAX_FILES}
-					<label
-						class="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 shadow-xs hover:bg-gray-50"
-					>
-						<Upload size={15} /> Add file
-						<input
-							type="file"
-							accept="application/pdf,image/*"
-							multiple
-							class="sr-only"
-							onchange={(e) => addFiles(e.currentTarget)}
-						/>
-					</label>
-				{/if}
-			</div>
-
-			<div>
-				<label for="deedNotes" class={labelClass}>Notes</label>
-				<textarea id="deedNotes" rows="2" bind:value={notes} class={inputClass}></textarea>
-			</div>
-		</div>
-
-		<div class="flex items-center justify-end gap-2 border-t border-gray-100 px-6 py-4">
-			<button
-				type="button"
-				onclick={onClose}
-				disabled={saving}
-				class="rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"
-			>
-				Cancel
-			</button>
-			<button
-				type="button"
-				onclick={save}
-				disabled={saving}
-				class="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-red-700 disabled:opacity-60"
-			>
-				{#if saving}
-					<LoaderCircle size={15} class="animate-spin" /> Saving…
-				{:else}
-					Save deed
-				{/if}
-			</button>
-		</div>
+			<span style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
+				<button type="button" class="link" onclick={addRow}><Plus size={14} />Add more equipment</button>
+				<small>Total value: <b>{peso(itemsTotal)}</b></small>
+			</span>
+			<small>Equipment already in the inventory gets the pieces added. A new name creates new equipment under Tools or Equipment.</small>
+		{/if}
 	</div>
-</div>
+	{#if !receiptOnly}
+		<label class="fld"><span>OR number, if any</span><input type="text" bind:value={orNumber} /></label>
+	{/if}
+	<div class="fld full"><span>Signed deed</span>
+		{#each files as file, i (file.name + i)}
+			<div class="pickrow" style="cursor:default"><FileText size={16} /><div style="flex:1;min-width:0"><b>{file.name}</b></div><button type="button" class="ib" aria-label="Remove {file.name}" onclick={() => (files = files.filter((_, index) => index !== i))}><X size={14} /></button></div>
+		{/each}
+		{#if files.length < MAX_FILES}
+			<label class="drop"><Upload size={18} /><b>Signed deed (PDF or photo), optional for now</b><small>Up to {MAX_FILES} files, 10 MB each. You can also add it later from the donation's details.</small><input type="file" accept="application/pdf,image/*" multiple hidden onchange={(e) => addFiles(e.currentTarget)} /></label>
+		{/if}
+	</div>
+	<label class="fld full"><span>Notes</span><textarea rows="2" bind:value={notes}></textarea></label>
+	{#snippet footer()}
+		<button type="button" class="btn" onclick={onClose} disabled={saving}>Cancel</button>
+		<button type="button" class="btn primary" onclick={save} disabled={saving}>{#if saving}<LoaderCircle size={15} class="animate-spin" />Saving…{:else}<Check size={15} />Save deed{/if}</button>
+	{/snippet}
+</Dialog>

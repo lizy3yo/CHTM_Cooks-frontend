@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { isAuthenticated, user, isLoading } from '$lib/stores/auth';
-	import favicon from '$lib/assets/CHTM_LOGO.png';
+	import favicon from '$lib/assets/CHTM_LOGO-96.webp';
 	import LandingNav from '$lib/components/landing/LandingNav.svelte';
 	import LandingHero from '$lib/components/landing/LandingHero.svelte';
 	import {
@@ -38,6 +38,11 @@
 	import chefHat from '$lib/assets/Equipment/v2/004-chef-hat.png';
 	import bowl from '$lib/assets/Equipment/v2/007-bowl.png';
 	import knives from '$lib/assets/Equipment/v2/006-knives.png';
+
+	// Non-render-blocking stylesheet (print media until loaded). Constant markup, no user input.
+	const INTER_STYLESHEET =
+		'<link rel="stylesheet" media="print" onload="this.media=\'all\'" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" />' +
+		'<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" /></noscript>';
 
 	let authCheckComplete = $state(false);
 	let diffPosition = $state(50);
@@ -137,7 +142,7 @@
 		{
 			step: 1,
 			title: 'Browse Catalog',
-			desc: 'Find cooking equipment with real-time stock info.',
+			desc: 'Find cooking equipment with real-time availability.',
 			icon: Search
 		},
 		{
@@ -179,22 +184,18 @@
 		name="description"
 		content="Your complete guide to using the CHTM Cooks laboratory equipment management system as a student."
 	/>
-	<!-- Preconnect to external resources -->
-	<link rel="preconnect" href="https://fonts.googleapis.com" />
-	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+	<!-- Google Fonts origins are already preconnected in app.html -->
 	<link rel="preconnect" href="https://lottie.host" crossorigin="anonymous" />
 	<!-- DNS prefetch for faster resolution -->
 	<link rel="dns-prefetch" href="https://lottie.host" />
-	<!-- Preload critical fonts -->
+	<!-- Inter: preloaded, then applied without blocking first paint (font-display: swap) -->
 	<link
 		rel="preload"
 		href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
 		as="style"
 	/>
-	<link
-		href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
-		rel="stylesheet"
-	/>
+	<!-- Static markup so the onload swap also works before hydration -->
+	{@html INTER_STYLESHEET}
 	<!-- Preload Lottie animation -->
 	<link
 		rel="preload"
@@ -707,7 +708,7 @@
 	<footer class="site-footer">
 		<div class="footer-wrap">
 			<div class="footer-brand">
-				<img src={favicon} alt="CHTM" class="footer-logo" />
+				<img src={favicon} alt="CHTM" class="footer-logo" width="32" height="32" loading="lazy" decoding="async" />
 				<span>CHTM Cooks</span>
 			</div>
 			<nav class="footer-links" aria-label="Footer">

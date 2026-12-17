@@ -6,6 +6,7 @@
 import { subscribeToTopic, type RealtimeTopic } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
+import { seeded } from '$lib/ssr/pageSeed';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -185,6 +186,21 @@ function buildListCacheKey(params: { search?: string; page?: number; limit?: num
 	return [params.search || 'all', String(params.page || 1), String(params.limit || 50)].join(':');
 }
 
+/** URL of the donations list read (no `_t` cache-buster). */
+export function donationsListUrl(params: { search?: string; page?: number; limit?: number } = {}): string {
+	const searchParams = new URLSearchParams();
+	if (params.search) searchParams.set('search', params.search);
+	if (params.page) searchParams.set('page', String(params.page));
+	if (params.limit) searchParams.set('limit', String(params.limit));
+	const query = searchParams.toString();
+	return `/api/donations${query ? `?${query}` : ''}`;
+}
+
+/** URL of the single donation read (no `_t` cache-buster). */
+export function donationDetailUrl(id: string): string {
+	return `/api/donations/${id}`;
+}
+
 function invalidateAllCaches(): void {
 	listCache.markStale();
 	detailCache.markStale();
@@ -199,14 +215,8 @@ export const donationsAPI = {
 	async getAll(
 		params: { search?: string; page?: number; limit?: number; forceRefresh?: boolean } = {}
 	): Promise<DonationsListResponse> {
-		const searchParams = new URLSearchParams();
-		if (params.search) searchParams.set('search', params.search);
-		if (params.page) searchParams.set('page', String(params.page));
-		if (params.limit) searchParams.set('limit', String(params.limit));
-		if (params.forceRefresh) searchParams.set('_t', String(Date.now()));
-
-		const query = searchParams.toString();
-		const url = `/api/donations${query ? `?${query}` : ''}`;
+		let url = donationsListUrl(params);
+		if (params.forceRefresh) url += `${url.includes('?') ? '&' : '?'}_t=${Date.now()}`;
 		const cacheKey = buildListCacheKey(params);
 		const inFlightKey = `list:${cacheKey}`;
 
@@ -249,7 +259,7 @@ export const donationsAPI = {
 			if (existing) return existing;
 		}
 
-		const url = forceRefresh ? `/api/donations/${id}?_t=${Date.now()}` : `/api/donations/${id}`;
+		const url = forceRefresh ? `${donationDetailUrl(id)}?_t=${Date.now()}` : donationDetailUrl(id);
 		const req = (async () => {
 			const res = await fetch(url, getFetchOptions('GET'));
 			const data = await handleResponse<{ donation: DonationResponse }>(res);
@@ -350,12 +360,18 @@ export const donationsAPI = {
 	peekCachedDonations(
 		params: { search?: string; page?: number; limit?: number } = {}
 	): DonationsListResponse | null {
-		return listCache.peek(buildListCacheKey(params));
+		return (
+			listCache.peek(buildListCacheKey(params)) ??
+			seeded<DonationsListResponse>(donationsListUrl(params))
+		);
 	},
 
 	peekCachedDonation(id: string): { donation: DonationResponse } | null {
-		return detailCache.peek(id);
+		return detailCache.peek(id) ?? seeded<{ donation: DonationResponse }>(donationDetailUrl(id));
 	},
+
+	listUrl: donationsListUrl,
+	detailUrl: donationDetailUrl,
 
 	invalidateCache(): void {
 		invalidateAllCaches();

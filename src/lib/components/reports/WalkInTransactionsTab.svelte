@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Users, Search } from 'lucide-svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 	import { opensDetail, DETAIL_HOVER } from './reportDetail.svelte';
 	import { walkInDetail, walkInGroupDetail } from './reportDetailBuilders';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
@@ -10,7 +11,9 @@
 	}
 	let { data = null }: Props = $props();
 
-	let search = $state('');
+	// Own scope: the host ReportsAnalytics remembers its view under 'page'.
+	const saved = recallView<{ search: string; page: number }>('walk-in');
+	let search = $state(saved.search ?? '');
 
 	const stats = $derived(
 		data?.summary ?? { total: 0, out: 0, returned: 0, issues: 0, itemsOut: 0, uniquePeople: 0 }
@@ -31,16 +34,20 @@
 
 	// ─── Pagination (10 per page) ───
 	const PAGE_SIZE = 10;
-	let page = $state(1);
+	let page = $state(saved.page ?? 1);
 	const totalPages = $derived(Math.max(1, Math.ceil(rows.length / PAGE_SIZE)));
 	const pagedRows = $derived(rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
 
-	// Back to page 1 when the search or the report data changes.
+	// Back to page 1 when the search changes. New report data (which first
+	// arrives after mount on a return visit) only pulls the page back into
+	// range, so a restored page survives it.
+	onViewChange(() => [search], () => (page = 1));
 	$effect(() => {
-		search;
-		data;
-		page = 1;
+		if (!data) return;
+		if (page > totalPages) page = totalPages;
 	});
+
+	rememberView(() => ({ search, page }), 'walk-in');
 
 	// ─── Display helpers ───
 	// Registered students are stored with their numeric account id and their school email.

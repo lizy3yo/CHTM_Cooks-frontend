@@ -1,7 +1,9 @@
 <script lang="ts">
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
 	import type { BorrowRequestItem, ItemInspectionInput } from '$lib/api/borrowRequests';
 	import { uploadInventoryImage } from '$lib/api/inventory';
-	import { CheckCircle2, AlertTriangle, XCircle, Package, Search, Plus, Minus, Calendar, User, Info, ShieldAlert, Check, Camera, X, LoaderCircle } from 'lucide-svelte';
+	import { Package, Check, Camera, X, LoaderCircle, TriangleAlert, ClipboardCheck } from 'lucide-svelte';
+	import Dialog from '$lib/components/ui/Dialog.svelte';
 	import { untrack } from 'svelte';
 
 	interface Props {
@@ -252,403 +254,71 @@
 	}
 </script>
 
-<!-- Modal Container -->
-<div class="fixed inset-0 z-50 overflow-y-auto">
-	<!-- Backdrop -->
-	<button
-		type="button"
-		class="fixed inset-0 bg-black/40 backdrop-blur-sm transition-opacity"
-		onclick={onCancel}
-		aria-label="Close modal"
-		tabindex="-1"
-	></button>
-
-	<!-- Modal -->
-	<div class="flex min-h-full items-end justify-center p-0 sm:items-center sm:p-4">
-		<div
-			class="animate-scaleIn relative mx-0 w-full max-w-2xl overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:mx-auto sm:max-w-4xl sm:rounded-3xl flex flex-col max-h-[90vh]"
-			role="dialog"
-			aria-labelledby="modal-title"
-			aria-modal="true"
-		>
-			<!-- Header -->
-			<div class="border-b border-gray-200 bg-white px-4 py-4 sm:px-6 sm:py-5 lg:px-8">
-				<div class="flex items-start justify-between gap-4">
-					<div class="flex items-center gap-3">
-						<div
-							class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-pink-500 to-pink-600 shadow-lg shadow-pink-500/30 sm:h-14 sm:w-14 sm:rounded-2xl"
-						>
-							<Search class="h-6 w-6 text-white sm:h-7 sm:w-7" />
-						</div>
-
-						<div class="min-w-0">
-							<h2 id="modal-title" class="text-base font-bold text-gray-900 sm:text-lg lg:text-xl">
-								Return Inspection
-							</h2>
-							<p class="mt-0.5 text-xs text-gray-500 sm:text-sm">
-								Inspect everything borrowed for this lab session in a single checklist
-							</p>
-						</div>
-					</div>
-
-					<div class="flex items-center gap-3">
-						<button
-							type="button"
-							onclick={setAllGood}
-							class="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 transition-all hover:bg-emerald-100 hover:text-emerald-800 active:scale-95"
-							title="Mark all items as 100% returned in good condition"
-						>
-							<Check class="h-3.5 w-3.5" /> Mark All Good
-						</button>
-
-						<button
-							type="button"
-							onclick={onCancel}
-							class="shrink-0 rounded-lg p-1.5 text-gray-400 transition-all hover:bg-gray-100 hover:text-gray-600 active:scale-95"
-							aria-label="Close modal"
-						>
-							<svg class="h-5 w-5 sm:h-6 sm:w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-							</svg>
-						</button>
+<!-- Return inspection, in the redesign's dialog (preview MODALS.return):
+     totals as coloured tiles, one row per equipment with Good / Damaged /
+     Missing / Extra, and the remarks, replace-by date and photos only for a
+     line with a problem. Used by Requests and Walk-ins. -->
+<Dialog open size="wide" title="Return inspection" subtitle="{requestId} · {studentName} · check every piece of equipment in one list" tone="green" busy={submitting} onclose={onCancel}>
+	{#snippet icon()}<ClipboardCheck size={22} />{/snippet}
+	{#snippet context()}
+		<div class="mctx-t"><b>{studentName}</b><small>{borrowerLabel}</small></div>
+		<dl class="mfacts">
+			<div><dt>{leaderLabel}</dt><dd>{leaderName || '—'}</dd></div>
+			<div><dt>{dateLabel}</dt><dd>{formatSessionDate(sessionDate)}</dd></div>
+		</dl>
+	{/snippet}
+	<div class="mtiles">
+		<div class="mtile" style="--tc:#6b7280"><span><i></i>Borrowed</span><b>{totalExpected}</b></div>
+		<div class="mtile" style="--tc:#059669"><span><i></i>Good</span><b>{totalGood}</b></div>
+		<div class="mtile" style="--tc:#d97706"><span><i></i>Damaged</span><b>{totalDamaged}</b></div>
+		<div class="mtile" style="--tc:#dc2626"><span><i></i>Missing</span><b>{totalMissing}</b></div>
+		<div class="mtile" style="--tc:#7c3aed"><span><i></i>Extra</span><b>{totalAdditional}</b></div>
+	</div>
+	<div style="grid-column:1/-1;display:flex;justify-content:space-between;align-items:center">
+		<b>Equipment</b>
+		<button type="button" class="btn sm" onclick={setAllGood}><Check size={14} />Mark all good</button>
+	</div>
+	{#if error}
+		<p class="callout" style="grid-column:1/-1;margin:0"><TriangleAlert size={16} /><span>{error}</span></p>
+	{/if}
+	<div style="grid-column:1/-1">
+		{#each inspections as inspection (inspection.itemId)}
+			{@const issue = inspection.damagedQty > 0 || inspection.missingQty > 0}
+			<div class="insp" class:issue>
+				<div class="pickrow">
+					<EquipmentPhoto name={inspection.name} picture={inspection.picture} size={40} itemId={inspection.itemId} />
+					<div><b>{inspection.name}</b><small>{inspection.quantity} borrowed{inspection.category && inspection.category !== 'All Items' ? ` · ${inspection.category}` : ''}</small></div>
+					<div class="qty">
+						<label class="fld"><span>Good</span><input value={inspection.goodQty} readonly tabindex="-1" aria-label="Good" /></label>
+						<label class="fld"><span>Damaged</span><input type="number" min="0" max={inspection.quantity} value={inspection.damagedQty} oninput={(e) => handleQuantityChange(inspection.itemId, 'damaged', Number((e.target as HTMLInputElement).value) || 0)} aria-label="Damaged {inspection.name}" /></label>
+						<label class="fld"><span>Missing</span><input type="number" min="0" max={inspection.quantity} value={inspection.missingQty} oninput={(e) => handleQuantityChange(inspection.itemId, 'missing', Number((e.target as HTMLInputElement).value) || 0)} aria-label="Missing {inspection.name}" /></label>
+						<label class="fld"><span>Extra</span><input type="number" min="0" bind:value={inspection.additionalReturned} aria-label="Extra pieces of {inspection.name}" /></label>
 					</div>
 				</div>
-
-				<!-- Session details banner -->
-				<div class="mt-4 grid grid-cols-1 gap-2.5 rounded-xl border border-pink-100 bg-pink-50/50 p-3 text-xs sm:grid-cols-3 sm:p-4">
-					<div class="flex items-center gap-2 text-gray-700">
-						<User class="h-4 w-4 shrink-0 text-pink-500" />
-						<div class="truncate">
-							<span class="font-semibold text-gray-500 block uppercase tracking-wider text-[9px]">{borrowerLabel}</span>
-							<span class="font-bold text-gray-900">{studentName}</span>
-						</div>
-					</div>
-					<div class="flex items-center gap-2 text-gray-700 border-t border-gray-100 pt-2 sm:border-t-0 sm:border-l sm:border-pink-100 sm:pt-0 sm:pl-4">
-						<User class="h-4 w-4 shrink-0 text-pink-500" />
-						<div class="truncate">
-							<span class="font-semibold text-gray-500 block uppercase tracking-wider text-[9px]">{leaderLabel}</span>
-							<span class="font-bold text-gray-900">{leaderName}</span>
-						</div>
-					</div>
-					<div class="flex items-center gap-2 text-gray-700 border-t border-gray-100 pt-2 sm:border-t-0 sm:border-l sm:border-pink-100 sm:pt-0 sm:pl-4">
-						<Calendar class="h-4 w-4 shrink-0 text-pink-500" />
-						<div>
-							<span class="font-semibold text-gray-500 block uppercase tracking-wider text-[9px]">{dateLabel}</span>
-							<span class="font-bold text-gray-900">{formatSessionDate(sessionDate)}</span>
-						</div>
-					</div>
-				</div>
-
-				<!-- Return Summary Card -->
-				<div class="mt-4 rounded-2xl border border-dashed border-gray-200 bg-gray-50/50 p-4 sm:p-5">
-					<h3 class="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">Inspection Summary</h3>
-					<div class="grid grid-cols-2 gap-3 sm:grid-cols-5 text-center">
-						<div class="bg-white border border-gray-200 rounded-xl p-2.5">
-							<span class="block text-[9px] uppercase font-bold text-gray-400">Total Borrowed</span>
-							<span class="text-sm font-extrabold text-gray-900">{totalExpected}</span>
-						</div>
-						<div class="bg-white border border-gray-200 rounded-xl p-2.5">
-							<span class="block text-[9px] uppercase font-bold text-emerald-500">Good Returned</span>
-							<span class="text-sm font-extrabold text-emerald-600">{totalGood}</span>
-						</div>
-						<div class="bg-white border border-gray-200 rounded-xl p-2.5">
-							<span class="block text-[9px] uppercase font-bold text-amber-500">Damaged</span>
-							<span class="text-sm font-extrabold {totalDamaged > 0 ? 'text-amber-600' : 'text-gray-400'}">{totalDamaged}</span>
-						</div>
-						<div class="bg-white border border-gray-200 rounded-xl p-2.5">
-							<span class="block text-[9px] uppercase font-bold text-rose-500">Missing</span>
-							<span class="text-sm font-extrabold {totalMissing > 0 ? 'text-rose-600' : 'text-gray-400'}">{totalMissing}</span>
-						</div>
-						<div class="bg-white border border-gray-200 rounded-xl p-2.5 col-span-2 sm:col-span-1">
-							<span class="block text-[9px] uppercase font-bold text-blue-500">Over-Returned</span>
-							<span class="text-sm font-extrabold {totalAdditional > 0 ? 'text-blue-600' : 'text-gray-400'}">+{totalAdditional}</span>
-						</div>
-					</div>
-				</div>
-			</div>
-
-			<!-- Content Area (Scrollable) -->
-			<div class="flex-1 overflow-y-auto px-4 py-4 sm:px-6 lg:px-8">
-				{#if error}
-					<div class="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-4">
-						<div class="flex items-center gap-3">
-							<AlertTriangle class="h-5 w-5 shrink-0 text-rose-500" />
-							<p class="text-sm font-medium text-rose-800">{error}</p>
+				{#if issue}
+					<div class="insp-more">
+						<label class="fld full"><span>What happened <em>*</em></span><textarea rows="2" bind:value={inspection.notes} placeholder="e.g. Handle cracked, one piece not returned"></textarea></label>
+						<label class="fld"><span>Replace by <em>*</em></span><input type="date" bind:value={inspection.dueDate} /><small>The student brings a replacement by this day.</small></label>
+						<div class="fld"><span>Photos of the damage</span>
+							<div class="shots">
+								{#each inspection.photos as url (url)}
+									<span class="shot"><img src={url} alt="" /><button type="button" aria-label="Remove photo" onclick={() => removePhoto(inspection, url)}><X size={11} /></button></span>
+								{/each}
+								{#if inspection.photos.length < MAX_PHOTOS}
+									<label class="btn sm">{#if inspection.uploading}<LoaderCircle size={14} class="animate-spin" />Uploading…{:else}<Camera size={14} />Add photo{/if}<input type="file" accept="image/*" multiple hidden disabled={inspection.uploading} onchange={(e) => addPhotos(inspection, e.currentTarget)} /></label>
+								{/if}
+							</div>
 						</div>
 					</div>
 				{/if}
-
-				<!-- Return Checklist Items -->
-				<div class="space-y-4">
-					{#each inspections as inspection (inspection.itemId)}
-						{@const Icon = getItemIcon(inspection.name)}
-						<div class="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm hover:border-gray-300 transition-colors">
-							<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-								<!-- Item Identity -->
-								<div class="flex items-center gap-3">
-									{#if inspection.picture}
-										<img
-											src={inspection.picture}
-											alt={inspection.name}
-											class="h-12 w-12 rounded-lg border border-gray-200 object-cover"
-											loading="lazy"
-											onerror={() => {
-												inspection.picture = null;
-											}}
-										/>
-									{:else}
-										<div class="flex h-12 w-12 items-center justify-center rounded-lg border border-pink-100 bg-pink-50">
-											<Icon class="h-6 w-6 text-pink-400" />
-										</div>
-									{/if}
-
-									<div>
-										<h4 class="font-bold text-gray-900 leading-snug">{inspection.name}</h4>
-										<p class="text-[10px] text-gray-500 uppercase font-semibold tracking-wider mt-0.5">{inspection.category || 'Kitchenware'}</p>
-									</div>
-								</div>
-
-								<!-- Counters & Qty adjusters -->
-								<div class="flex flex-wrap items-center gap-4 bg-gray-50/80 px-3 py-2 rounded-xl border border-gray-100 self-start sm:self-auto">
-									<!-- Total Borrowed -->
-									<div class="flex flex-col items-center px-2">
-										<span class="text-[9px] uppercase font-bold text-gray-400 tracking-wider">Borrowed</span>
-										<span class="text-sm font-extrabold text-gray-700">{inspection.quantity}</span>
-									</div>
-
-									<div class="h-6 w-px bg-gray-200"></div>
-
-									<!-- Good condition badge -->
-									<div class="flex flex-col items-center px-2">
-										<span class="text-[9px] uppercase font-bold text-emerald-500 tracking-wider">Good</span>
-										<span class="text-sm font-extrabold text-emerald-600">{inspection.goodQty}</span>
-									</div>
-
-									<!-- Damaged quantity adjuster -->
-									<div class="flex flex-col items-center">
-										<span class="text-[9px] uppercase font-bold text-amber-600 tracking-wider mb-1">Damaged</span>
-										<div class="flex items-center border border-amber-200 rounded-lg bg-white overflow-hidden shadow-xs">
-											<button
-												type="button"
-												onclick={() => handleQuantityChange(inspection.itemId, 'damaged', inspection.damagedQty - 1)}
-												disabled={inspection.damagedQty <= 0}
-												class="px-1.5 py-1 text-amber-600 hover:bg-amber-50 disabled:opacity-30 disabled:hover:bg-transparent"
-											>
-												<Minus class="h-3 w-3" />
-											</button>
-											<input
-												type="number"
-												min="0"
-												max={inspection.quantity - inspection.missingQty}
-												value={inspection.damagedQty}
-												oninput={(e) => handleQuantityChange(inspection.itemId, 'damaged', parseInt(e.currentTarget.value) || 0)}
-												class="w-8 border-none p-0 text-center text-xs font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-											/>
-											<button
-												type="button"
-												onclick={() => handleQuantityChange(inspection.itemId, 'damaged', inspection.damagedQty + 1)}
-												disabled={inspection.damagedQty >= inspection.quantity - inspection.missingQty}
-												class="px-1.5 py-1 text-amber-600 hover:bg-amber-50 disabled:opacity-30 disabled:hover:bg-transparent"
-											>
-												<Plus class="h-3 w-3" />
-											</button>
-										</div>
-									</div>
-
-									<!-- Missing quantity adjuster -->
-									<div class="flex flex-col items-center">
-										<span class="text-[9px] uppercase font-bold text-rose-600 tracking-wider mb-1">Missing</span>
-										<div class="flex items-center border border-rose-200 rounded-lg bg-white overflow-hidden shadow-xs">
-											<button
-												type="button"
-												onclick={() => handleQuantityChange(inspection.itemId, 'missing', inspection.missingQty - 1)}
-												disabled={inspection.missingQty <= 0}
-												class="px-1.5 py-1 text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:hover:bg-transparent"
-											>
-												<Minus class="h-3 w-3" />
-											</button>
-											<input
-												type="number"
-												min="0"
-												max={inspection.quantity - inspection.damagedQty}
-												value={inspection.missingQty}
-												oninput={(e) => handleQuantityChange(inspection.itemId, 'missing', parseInt(e.currentTarget.value) || 0)}
-												class="w-8 border-none p-0 text-center text-xs font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-											/>
-											<button
-												type="button"
-												onclick={() => handleQuantityChange(inspection.itemId, 'missing', inspection.missingQty + 1)}
-												disabled={inspection.missingQty >= inspection.quantity - inspection.damagedQty}
-												class="px-1.5 py-1 text-rose-600 hover:bg-rose-50 disabled:opacity-30 disabled:hover:bg-transparent"
-											>
-												<Plus class="h-3 w-3" />
-											</button>
-										</div>
-									</div>
-
-									<!-- Over-return adjuster (always visible for layout consistency) -->
-									<div class="h-6 w-px bg-gray-200"></div>
-									<div class="flex flex-col items-center">
-										<span class="text-[9px] uppercase font-bold text-blue-600 tracking-wider mb-1">Over-Return</span>
-										<div class="flex items-center border border-blue-200 rounded-lg bg-white overflow-hidden shadow-xs">
-											<button
-												type="button"
-												onclick={() => { inspection.additionalReturned = Math.max(0, inspection.additionalReturned - 1) }}
-												disabled={inspection.additionalReturned <= 0}
-												class="px-1.5 py-1 text-blue-600 hover:bg-blue-50 disabled:opacity-30 disabled:hover:bg-transparent"
-											>
-												<Minus class="h-3 w-3" />
-											</button>
-											<input
-												type="number"
-												min="0"
-												value={inspection.additionalReturned}
-												oninput={(e) => {
-													const val = parseInt(e.currentTarget.value) || 0;
-													inspection.additionalReturned = Math.max(0, val);
-												}}
-												class="w-8 border-none p-0 text-center text-xs font-bold text-gray-900 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-											/>
-											<button
-												type="button"
-												onclick={() => { inspection.additionalReturned += 1 }}
-												class="px-1.5 py-1 text-blue-600 hover:bg-blue-50"
-											>
-												<Plus class="h-3 w-3" />
-											</button>
-										</div>
-									</div>
-								</div>
-							</div>
-
-							<!-- Damage/Discrepancy Logging Section -->
-							{#if inspection.damagedQty > 0 || inspection.missingQty > 0}
-								<div class="mt-3.5 border-t border-dashed border-gray-200 pt-3.5">
-									<div class="rounded-xl border border-amber-200 bg-amber-50/40 p-3 sm:p-4">
-										<div class="flex items-start gap-2 mb-3">
-											<ShieldAlert class="h-4.5 w-4.5 text-amber-600 shrink-0 mt-0.5" />
-											<div>
-												<p class="text-xs font-bold text-amber-900">
-													Replacement Obligation Required
-												</p>
-												<p class="text-[11px] text-amber-700 mt-0.5">
-													The borrower is liable to replace <span class="font-bold">{inspection.damagedQty + inspection.missingQty}</span> unit(s) of this item.
-												</p>
-											</div>
-										</div>
-
-										<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-											<div>
-												<label for="due-date-{inspection.itemId}" class="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">
-													Replacement Due Date <span class="text-rose-500">*</span>
-												</label>
-												<div class="relative">
-													<input
-														id="due-date-{inspection.itemId}"
-														type="date"
-														min={new Date().toISOString().split('T')[0]}
-														bind:value={inspection.dueDate}
-														onkeydown={(e) => e.preventDefault()}
-														class="block w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs focus:border-pink-500 focus:outline-none"
-													/>
-												</div>
-											</div>
-
-											<div>
-												<label for="remarks-{inspection.itemId}" class="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">
-													Damage/Loss Remarks <span class="text-rose-500">*</span>
-												</label>
-												<input
-													id="remarks-{inspection.itemId}"
-													type="text"
-													bind:value={inspection.notes}
-													placeholder="State details (e.g. cracked handle, lost during cleaning)"
-													class="block w-full rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs focus:border-pink-500 focus:outline-none"
-												/>
-											</div>
-										</div>
-
-										<div class="mt-3">
-											<p class="block text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">
-												Photos of the Damage <span class="font-medium normal-case text-gray-400">(optional, up to {MAX_PHOTOS})</span>
-											</p>
-											<div class="flex flex-wrap items-center gap-2">
-												{#each inspection.photos as photo (photo)}
-													<div class="relative h-16 w-16 overflow-hidden rounded-lg border border-gray-200 bg-white">
-														<img src={photo} alt="Damage to {inspection.name}" class="h-full w-full object-cover" />
-														<button
-															type="button"
-															onclick={() => removePhoto(inspection, photo)}
-															class="absolute top-0.5 right-0.5 rounded-full bg-black/60 p-0.5 text-white hover:bg-black/80"
-															aria-label="Remove photo"
-														>
-															<X class="h-3 w-3" />
-														</button>
-													</div>
-												{/each}
-
-												{#if inspection.photos.length < MAX_PHOTOS}
-													<label
-														class="flex h-16 w-16 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-gray-300 bg-white text-[10px] font-semibold text-gray-500 transition-colors hover:border-pink-400 hover:text-pink-600 {inspection.uploading ? 'pointer-events-none opacity-60' : ''}"
-													>
-														{#if inspection.uploading}
-															<LoaderCircle class="h-4 w-4 animate-spin" />
-															Uploading
-														{:else}
-															<Camera class="h-4 w-4" />
-															Add photo
-														{/if}
-														<input
-															type="file"
-															accept="image/*"
-															multiple
-															class="sr-only"
-															disabled={inspection.uploading}
-															onchange={(e) => addPhotos(inspection, e.currentTarget)}
-														/>
-													</label>
-												{/if}
-											</div>
-										</div>
-									</div>
-								</div>
-							{/if}
-						</div>
-					{/each}
-				</div>
-
 			</div>
-
-			<!-- Footer -->
-			<div class="border-t border-gray-200 bg-white/95 px-4 py-4 backdrop-blur-sm sm:px-6 sm:py-5 lg:px-8 flex items-center justify-between gap-4">
-				<button
-					type="button"
-					onclick={onCancel}
-					disabled={submitting}
-					class="rounded-xl border border-gray-300 bg-white px-5 py-2.5 text-sm font-semibold text-gray-700 shadow-sm transition-all hover:bg-gray-50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
-				>
-					Cancel
-				</button>
-
-				<button
-					type="button"
-					onclick={handleSubmit}
-					disabled={submitting || uploadingPhotos}
-					class="rounded-xl bg-pink-600 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-pink-600/30 transition-all hover:bg-pink-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none"
-				>
-					{#if submitting}
-						<span class="flex items-center justify-center gap-2">
-							<svg class="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-								<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-								<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-							</svg>
-							Processing...
-						</span>
-					{:else}
-						Complete Return
-					{/if}
-				</button>
-			</div>
-		</div>
+		{/each}
 	</div>
-</div>
+	{#if hasIssues}
+		<ul class="mnext" style="grid-column:1/-1"><li><TriangleAlert size={15} />A replacement case opens for the student for every damaged or missing piece.</li></ul>
+	{/if}
+	{#snippet footer()}
+		<button type="button" class="btn" onclick={onCancel} disabled={submitting}>Cancel</button>
+		<button type="button" class="btn primary" onclick={handleSubmit} disabled={submitting || uploadingPhotos}><Check size={15} />{submitting ? 'Saving…' : 'Complete return'}</button>
+	{/snippet}
+</Dialog>

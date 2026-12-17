@@ -7,14 +7,14 @@ export const OVER_SOURCE_LABEL = {
 	donation: 'Donation',
 	replacement_surplus: 'Replacement surplus',
 	over_return: 'Extra units returned',
-	adjustment: 'Stock adjustment'
+	adjustment: 'Count adjustment'
 } as const;
 
 export const UNDER_KIND_LABEL = {
 	unreturned: 'Unreturned',
 	damaged: 'Damaged',
 	missing: 'Missing',
-	adjustment: 'Stock adjustment'
+	adjustment: 'Count adjustment'
 } as const;
 
 async function newWorkbook() {
