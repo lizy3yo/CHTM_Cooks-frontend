@@ -176,6 +176,8 @@
 	let loadingClassCodes = $state(false);
 	let classCodesLoaded = $state(false);
 	let hasNoEnrollment = $state(false);
+	/** The class check failed: says nothing about enrollment, so offer a retry. */
+	let enrollmentError = $state(false);
 	let classSearchQuery = $state('');
 
 	let errors = $state<Record<string, string>>({});
@@ -515,7 +517,8 @@
 				else if (diff < 60) stepErrors.returnTime = 'Borrow it for at least 1 hour';
 			}
 			if (!selectedClassCodeId) stepErrors.classCode = 'Choose the class this request is for';
-			if (hasNoEnrollment || (classCodesLoaded && availableClassCodes.length === 0))
+			if (enrollmentError) stepErrors.classCode = "We couldn't check your classes. Retry above.";
+			else if (hasNoEnrollment || (classCodesLoaded && availableClassCodes.length === 0))
 				stepErrors.classCode = 'You must be enrolled in at least one class to send a request.';
 		} else if (currentStep === 3) {
 			if (!purposeDetails.trim()) stepErrors.purposeDetails = 'Tell us what the equipment is for';
@@ -693,6 +696,10 @@
 
 	// ── Cart ────────────────────────────────────────────────────────────────
 	function addItemToCart(item: RequestItemOption) {
+		if (enrollmentError) {
+			toastStore.error("We couldn't check your classes. Retry, then add it.", 'Could not check');
+			return;
+		}
 		if (hasNoEnrollment || (classCodesLoaded && availableClassCodes.length === 0)) {
 			toastStore.error('You must be enrolled in a class to add equipment.', 'Not enrolled');
 			return;
@@ -794,7 +801,8 @@
 	function validateForm() {
 		const next: Record<string, string> = {};
 		if (!selectedClassCodeId) next.classCode = 'Choose the class this request is for.';
-		if (hasNoEnrollment || availableClassCodes.length === 0)
+		if (enrollmentError) next.classCode = "We couldn't check your classes. Retry above.";
+		else if (hasNoEnrollment || availableClassCodes.length === 0)
 			next.classCode = 'You must be enrolled in at least one class to send a request.';
 		if (holdActive) next.obligations = 'Borrowing is on hold until the missing or damaged equipment is replaced.';
 		if (openRecord) next.pendingRequest = 'You already have a request in progress. You can send a new one after it is returned.';
@@ -931,6 +939,7 @@
 	async function loadStudentClassCodes() {
 		loadingClassCodes = true;
 		hasNoEnrollment = false;
+		enrollmentError = false;
 		try {
 			const response = await fetch(MY_CLASSES_URL, {
 				method: 'GET',
@@ -948,8 +957,8 @@
 			}
 		} catch (error) {
 			console.error('[CLASS-CODES] Failed to load class codes:', error);
-			hasNoEnrollment = true;
-			toastStore.error('Unable to load your classes. Please try again or contact support.', 'Could not load');
+			// A failed check says nothing about enrollment; the class card offers a retry.
+			enrollmentError = true;
 		} finally {
 			loadingClassCodes = false;
 			classCodesLoaded = true;
@@ -1523,6 +1532,12 @@
 								<p class="s">No class matches “{classSearchQuery}”.</p>
 							{/each}
 						</div>
+					{:else if enrollmentError}
+						<div class="callout" role="alert" style="margin:12px 0 0">
+							<TriangleAlert size={18} />
+							<span><b>We couldn't check your classes.</b> This is usually a connection problem, not a problem with your enrollment.</span>
+							<button type="button" class="btn sm" onclick={() => void loadStudentClassCodes()}><RotateCcw size={14} />Retry</button>
+						</div>
 					{:else if classCodesLoaded}
 						<div class="callout danger" style="margin:12px 0 0">
 							<TriangleAlert size={18} />
@@ -1666,7 +1681,7 @@
 					class="btn primary"
 					data-tour="student-request-submit"
 					onclick={handleSubmit}
-					disabled={isSubmitting || hasNoEnrollment || hasLowTrust}
+					disabled={isSubmitting || hasNoEnrollment || enrollmentError || hasLowTrust}
 				>
 					<Check size={15} />{isSubmitting ? 'Sending…' : 'Send request'}
 				</button>

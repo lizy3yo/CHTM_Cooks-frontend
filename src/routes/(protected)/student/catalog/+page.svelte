@@ -28,7 +28,7 @@
 	import { equipmentName, sizeLabel, equipmentGroupKey } from '$lib/utils/equipmentDisplay';
 	import { statusLabel } from '$lib/utils/statusDisplay';
 	import { reqCode, shownStatus } from '$lib/components/requests/requestModel';
-	import { ClipboardList, Search, TriangleAlert, Plus, Minus, Lock, Trash2, ChevronRight, ChevronLeft, CircleX, Expand } from 'lucide-svelte';
+	import { ClipboardList, Search, TriangleAlert, RotateCcw, Plus, Minus, Lock, Trash2, ChevronRight, ChevronLeft, CircleX, Expand } from 'lucide-svelte';
 	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 
 	// Where the student was on this page last time (search, filters, sort,
@@ -81,6 +81,8 @@
 	let loadingClassCodes = $state(false);
 	/** Enrollment is unknown until the class list has been read once. */
 	let classCodesLoaded = $state(false);
+	/** The class check failed: says nothing about enrollment, so offer a retry. */
+	let enrollmentError = $state(false);
 	let availableClassCodes = $state<any[]>([]);
 	let unresolvedObligationCount = $state(0);
 
@@ -115,11 +117,12 @@
 		return new Date(latest.borrowDate).getTime() >= Date.now() - 86_400_000 ? latest : null;
 	});
 	const lock = $derived<'hold' | 'open' | null>(hasUnresolvedObligations ? 'hold' : hasPendingRequest ? 'open' : null);
-	const notEnrolled = $derived(classCodesLoaded && (hasNoEnrollment || availableClassCodes.length === 0));
+	const notEnrolled = $derived(classCodesLoaded && !enrollmentError && (hasNoEnrollment || availableClassCodes.length === 0));
 
 	async function loadStudentClassCodes() {
 		loadingClassCodes = true;
 		hasNoEnrollment = false;
+		enrollmentError = false;
 		try {
 			const response = await fetch('/api/class-codes/my-classes', {
 				method: 'GET',
@@ -136,7 +139,7 @@
 			}
 		} catch (error) {
 			console.error('[CLASS-CODES] Failed to load class codes:', error);
-			hasNoEnrollment = true;
+			enrollmentError = true;
 		} finally {
 			loadingClassCodes = false;
 			classCodesLoaded = true;
@@ -496,6 +499,7 @@
 			return 'You have missing or damaged equipment to replace. Replace it before you request more equipment.';
 		if (hasPendingRequest) return 'You already have a request in progress. You can send the next one once it is returned.';
 		if (notEnrolled) return 'You must be enrolled in a class to request equipment.';
+		if (enrollmentError) return "We couldn't check your classes. Retry, then add it.";
 		return null;
 	}
 
@@ -952,6 +956,12 @@
 				<span><b><span class="mono">{reqCode(openRequest.id)}</span> is {openPhrase(openRequest.status)}.</b> You can browse, and send your next request once it is returned.</span>
 			{/if}
 			<a class="btn sm" href="/student/request">Open</a>
+		</div>
+	{:else if enrollmentError}
+		<div class="callout" role="alert">
+			<TriangleAlert size={18} />
+			<span><b>We couldn't check your classes.</b> This is usually a connection problem, not a problem with your enrollment.</span>
+			<button type="button" class="btn sm" onclick={() => void loadStudentClassCodes()}><RotateCcw size={14} />Retry</button>
 		</div>
 	{:else if notEnrolled}
 		<div class="callout danger">
