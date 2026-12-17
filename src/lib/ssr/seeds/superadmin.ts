@@ -1,16 +1,16 @@
+import { replacementObligationsListUrl } from '$lib/api/replacementObligations';
 import type { RoleSeeds } from './index';
 import { HISTORY, INVENTORY, OPERATIONS_DASHBOARD, REPORTS, TRANSACTIONS } from './shared';
 import { borrowRequestsListUrl } from '$lib/api/borrowRequests';
 import { notificationsListUrl } from '$lib/api/notifications';
 import { inventoryActivityLogsUrl } from '$lib/api/inventoryActivityLogs';
-import { replacementObligationsListUrl } from '$lib/api/replacementObligations';
 import { authAuditEventsUrl } from '$lib/api/authAuditEvents';
 import { requestAuditEventsUrl } from '$lib/api/requestAuditEvents';
 import { analyticsReportUrl } from '$lib/api/analyticsReports';
 import { profileUrl } from '$lib/api/profile';
 import { usersListUrl } from '$lib/api/users';
 import { classCodeStatsUrl, classCodesListUrl } from '$lib/api/classCodes';
-import { inventoryItemsListUrl } from '$lib/api/inventory';
+import { roleDashboardUrl } from '$lib/components/dashboard/parts/roleDashboards';
 import { operationsOverviewUrl } from '$lib/api/operationsDashboard';
 
 /** Support tickets (raw fetch on the help/support pages). */
@@ -26,12 +26,10 @@ export const superadminSeeds: RoleSeeds = {
 		'/(protected)/superadmin/transactions': TRANSACTIONS,
 		'/(protected)/superadmin/history': HISTORY,
 		'/(protected)/superadmin/inventory': INVENTORY,
+		// The shared Requests page reads the full list (streamed, not rendered).
 		'/(protected)/superadmin/requests': {
-			render: () => [borrowRequestsListUrl({ sortBy: 'createdAt', page: 1, limit: 10 })],
-			later: () => [
-				borrowRequestsListUrl({ limit: 1000 }),
-				replacementObligationsListUrl({ limit: 200 })
-			]
+			render: () => [],
+			later: () => [borrowRequestsListUrl({ limit: 1000 }), replacementObligationsListUrl({ limit: 500 })]
 		},
 		'/(protected)/superadmin/notifications': () => [notificationsListUrl(200, 0)],
 		'/(protected)/superadmin/audit': {
@@ -43,15 +41,13 @@ export const superadminSeeds: RoleSeeds = {
 			]
 		},
 		'/(protected)/superadmin/dashboard': {
-			// The month report and live overview are shared with the embedded
-			// operations panels (same range), so they are read once.
+			// The live overview is shared with the embedded operations panels,
+			// so it is read once.
 			render: () => [
 				...OPERATIONS_DASHBOARD(),
-				usersListUrl({ limit: 5 }),
-				classCodeStatsUrl(),
+				roleDashboardUrl('superadmin'),
 				borrowRequestsListUrl({ limit: 10, sortBy: 'createdAt' })
-			],
-			later: () => [inventoryItemsListUrl()]
+			]
 		},
 		'/(protected)/superadmin/users': {
 			render: (url) => {

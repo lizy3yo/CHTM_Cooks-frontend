@@ -1,12 +1,7 @@
 import type { RoleSeeds } from './index';
-import { HISTORY, INVENTORY, OPERATIONS_DASHBOARD, REPORTS, TRANSACTIONS } from './shared';
+import { ACTIVITY_LOG, HISTORY, INVENTORY, OPERATIONS_DASHBOARD, REPORTS, TRANSACTIONS } from './shared';
 import { borrowRequestsListUrl } from '$lib/api/borrowRequests';
 import { notificationsListUrl } from '$lib/api/notifications';
-import {
-	inventoryActivityLogsUrl,
-	archivedItemsUrl,
-	deletedItemsUrl
-} from '$lib/api/inventoryActivityLogs';
 import { profileUrl } from '$lib/api/profile';
 import { replacementObligationsListUrl } from '$lib/api/replacementObligations';
 import { donationsListUrl } from '$lib/api/donations';
@@ -27,17 +22,10 @@ export const custodianSeeds: RoleSeeds = {
 		// The full request list (~700 KB) is streamed, not rendered.
 		'/(protected)/custodian/requests': {
 			render: () => [],
-			later: () => [borrowRequestsListUrl({ limit: 1000 })]
+			later: () => [borrowRequestsListUrl({ limit: 1000 }), replacementObligationsListUrl({ limit: 500 })]
 		},
 		'/(protected)/custodian/notifications': () => [notificationsListUrl(200, 0)],
-		'/(protected)/custodian/activity-logs': {
-			render: () => [inventoryActivityLogsUrl({ page: 1, limit: 10 })],
-			// Archived / deleted tabs.
-			later: () => [
-				archivedItemsUrl({ page: 1, limit: 10 }),
-				deletedItemsUrl({ page: 1, limit: 10 })
-			]
-		},
+		'/(protected)/custodian/activity-logs': ACTIVITY_LOG,
 		'/(protected)/custodian/replacement': () => [
 			replacementObligationsListUrl({ limit: 500 }),
 			donationsListUrl({ limit: 200 })
