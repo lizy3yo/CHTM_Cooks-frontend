@@ -4,21 +4,26 @@
 	import { formatSpecification } from "$lib/utils/specification";
 	/**
 	 * The inventory page for every staff role. What each role may do follows
-	 * the server's rules: custodian and superadmin manage stock and items;
-	 * admin and instructor can look, search, export and see who has what.
+	 * the server's rules: custodian, admin and superadmin manage stock and
+	 * items; the instructor can look, search, export and see who has what.
 	 */
 	type InventoryRole = 'custodian' | 'superadmin' | 'admin' | 'instructor';
 	let { role }: { role: InventoryRole } = $props();
-	const canManage = $derived(role === 'custodian' || role === 'superadmin');
-	// Physical counts: custodian and superadmin submit; admin also approves.
-	const canSeeCounts = $derived(canManage || role === 'admin');
+	const canManage = $derived(role === 'custodian' || role === 'superadmin' || role === 'admin');
+	// Physical counts: the roles that manage submit and approve.
+	const canSeeCounts = $derived(canManage);
 	import { page } from '$app/stores';
 	import { goto, afterNavigate } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import { browser } from '$app/environment';
 	import type { InventoryItem, InventoryCategory } from '$lib/api/inventory';
-	import ItemStockCard from '$lib/components/inventory/ItemStockCard.svelte';
+	import type { Drill } from '$lib/components/inventory/EquipmentPanel.svelte';
+	import InventoryStatPanel, { type StatKind } from '$lib/components/inventory/InventoryStatPanel.svelte';
+	import EquipmentPanel from '$lib/components/inventory/EquipmentPanel.svelte';
+	import SidePanel from '$lib/components/ui/SidePanel.svelte';
+	import Dialog from '$lib/components/ui/Dialog.svelte';
+	import { sizedItemImage } from '$lib/utils/itemImage';
 	import StockCountPanel from '$lib/components/inventory/StockCountPanel.svelte';
 	import {
 		inventoryItemsAPI,
@@ -43,14 +48,29 @@
 		Trash2,
 		Edit,
 		Sliders,
-		Download
+		Download,
+		Upload,
+		Plus,
+		Search,
+		Clock,
+		ChevronLeft,
+		ChevronRight,
+		TriangleAlert,
+		Tag,
+		Pencil,
+		Camera,
+		Check,
+		Loader2,
+		FileSpreadsheet,
+		FileText,
+		List
 	} from 'lucide-svelte';
+	import { formatDate } from '$lib/utils/dates';
+	import '$lib/styles/redesign.css';
 	import ActionMenu from '$lib/components/ui/ActionMenu.svelte';
 	import ExportModal from '$lib/components/custodian/ExportModal.svelte';
 	import { exportInventoryWorkbook } from '$lib/utils/inventoryExport';
 	import ItemBorrowersModal from '$lib/components/ui/ItemBorrowersModal.svelte';
-	import ReleasedItemsModal from '$lib/components/ui/ReleasedItemsModal.svelte';
-	import InventoryStockModal from '$lib/components/ui/InventoryStockModal.svelte';
 
 	type Tab = 'all-items' | 'required-items' | 'categories' | 'counts';
 
@@ -73,9 +93,6 @@
 	let statusFilter = $state(saved.statusFilter ?? 'all');
 	let showAddItemModal = $state(false);
 	let showBorrowersModal = $state(false);
-	let showReleasedModal = $state(false);
-	let showStockModal = $state(false);
-	let stockModalMode = $state<'total' | 'available' | 'flow'>('total');
 	let selectedBorrowersItem = $state<InventoryItem | null>(null);
 
 	function openBorrowersModal(item: InventoryItem) {
@@ -858,6 +875,8 @@
 	});
 
 	let showMobileFilters = $state(false);
+	/** Checkboxes show only after "Select", so the list stays calm by default. */
+	let selecting = $state(false);
 
 	/** Shelf figures for the stock column: total owned, available now, borrowed. */
 	function stockOf(item: InventoryItem) {
@@ -1109,6 +1128,26 @@
 		return total === 0 ? 'Out of Stock' : 'In Stock';
 	}
 
+	/** Badge colour for a status, as in the list. */
+	function statusTone(status: ReturnType<typeof getItemStatus>): string {
+		return status === 'Out of Stock' ? 't-red' : status === 'Low Stock' ? 't-amber' : status === 'Archived' ? 't-gray' : 't-green';
+	}
+
+	function closeCategoryDialog() {
+		showCategoryModal = false;
+		showEditCategoryModal = false;
+		editingCategory = null;
+		newCategoryName = '';
+		newCategoryDescription = '';
+		if (newCategoryPicture && newCategoryPicture.startsWith('blob:')) {
+			try {
+				URL.revokeObjectURL(newCategoryPicture);
+			} catch {}
+		}
+		newCategoryPicture = '';
+		newCategoryPictureFile = null;
+	}
+
 	/** On-screen words for the internal status values. */
 	function statusText(status: ReturnType<typeof getItemStatus>): string {
 		if (status === 'In Stock') return 'Available';
@@ -1269,13 +1308,27 @@
 		}).length
 	);
 
+	/** None available first, then running low, then the rest (by name within each), as in the preview. */
+	const STATUS_RANK: Record<string, number> = { 'Out of Stock': 0, 'Low Stock': 1 };
 	const sortedItems = $derived(
-		[...filteredItems].sort((a, b) =>
-			sortOrder === 'az' 
-				? (a.name || '').localeCompare(b.name || '') 
-				: (b.name || '').localeCompare(a.name || '')
+		[...filteredItems].sort(
+			(a, b) =>
+				(STATUS_RANK[getItemStatus(a)] ?? 2) - (STATUS_RANK[getItemStatus(b)] ?? 2) ||
+				(sortOrder === 'az' ? (a.name || '').localeCompare(b.name || '') : (b.name || '').localeCompare(a.name || ''))
 		)
 	);
+	/** Page numbers for the list footer; 0 marks a gap (…). */
+	const pageButtons = $derived.by(() => {
+		const n = totalPages, cur = currentPage, out: number[] = [];
+		for (let p = 1; p <= n; p++) {
+			if (n > 7 && p > 2 && p < n - 1 && Math.abs(p - cur) > 1) {
+				if (p === 3 || p === n - 2) out.push(0);
+				continue;
+			}
+			out.push(p);
+		}
+		return out;
+	});
 	const totalPages = $derived(Math.max(1, Math.ceil(sortedItems.length / PAGE_SIZE)));
 	const displayItems = $derived(
 		sortedItems.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
@@ -1343,6 +1396,31 @@
 					: (b.name || '').localeCompare(a.name || '')
 			)
 	);
+
+	/** The open item, kept in step with the list after any change. */
+	const panelItem = $derived(selectedItem ? (items.find((i) => i.id === selectedItem!.id) ?? selectedItem) : null);
+
+	/** Which number card's side panel is open. */
+	let statPanel = $state<StatKind | null>(null);
+	const levelOf = (i: InventoryItem): 'in' | 'low' | 'out' => {
+		const st = getItemStatus(i);
+		return st === 'Out of Stock' ? 'out' : st === 'Low Stock' ? 'low' : 'in';
+	};
+
+	/** The records behind a number in the equipment panel (drill-down). */
+	let panelDrill = $state<Drill | null>(null);
+
+	/** The category open in the side panel. */
+	let panelCategory = $state<InventoryCategory | null>(null);
+	/** Pieces and running-low count for a category (matched by name, like openCategory). */
+	function categoryStats(category: InventoryCategory) {
+		const name = category.name?.toLowerCase().trim();
+		const mine = activeItems.filter((i) => i.category?.toLowerCase().trim() === name);
+		return {
+			pieces: mine.reduce((a, i) => a + stockOf(i).total, 0),
+			low: mine.filter((i) => getItemStatus(i) === 'Low Stock' || getItemStatus(i) === 'Out of Stock').length
+		};
+	}
 
 	function openModal(item: InventoryItem) {
 		selectedItem = item;
@@ -3620,7 +3698,7 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 	// not cover. Clearing it requires a physical recount, so the custodian is
 	// asked for the real number rather than the figure simply being zeroed.
 	let reconcileItem = $state<InventoryItem | null>(null);
-	let reconcileCount = $state('');
+	let reconcileCount = $state<string | number>('');
 	let reconcileNotes = $state('');
 	let reconcileSaving = $state(false);
 
@@ -3639,7 +3717,9 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 	async function submitReconcile(): Promise<void> {
 		if (!reconcileItem || reconcileSaving) return;
 
-		const counted = reconcileCount.trim() === '' ? undefined : Number(reconcileCount);
+		// the number box gives back a number (or '' / null when empty), not always text
+		const raw = String(reconcileCount ?? '').trim();
+		const counted = raw === '' ? undefined : Number(raw);
 		if (counted !== undefined && (!Number.isFinite(counted) || counted < 0)) {
 			toastStore.error('Enter a valid counted quantity.', 'Invalid count');
 			return;
@@ -3670,558 +3750,108 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 	<title>Inventory Management - CHTM Cooks</title>
 </svelte:head>
 
-<div class="w-full min-w-0 space-y-4">
-	<!-- Header -->
-	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-		<div class="min-w-0">
-			<h1 data-tour="{role}-inventory-header" class="text-2xl font-bold text-gray-900 sm:text-3xl">Inventory Management</h1>
-			<p class="mt-1 text-sm text-gray-500">Manage kitchen laboratory inventory and equipment counts</p>
-			{#if lastInventoryUpdate}
-				<p class="mt-2 inline-flex items-center gap-1.5 rounded-full bg-pink-50 px-2.5 py-1 text-xs font-semibold text-pink-700 ring-1 ring-pink-200" title={lastInventoryUpdate.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}>
-					<svg class="h-4 w-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-					{formatLastUpdated(lastInventoryUpdate)}
-				</p>
+{#snippet eqCard(item: InventoryItem, facts: [string, string | number][], status?: ReturnType<typeof getItemStatus>)}
+	<span class="eph" style="--s:44px">{#if item.picture}<img src={sizedItemImage(item.picture, 96)} alt="" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span>
+	<div class="mctx-t"><b>{item.name}</b><small>{item.category || '—'}</small></div>
+	<dl class="mfacts">
+		{#each facts as [k, v] (k)}<div><dt>{k}</dt><dd>{v}</dd></div>{/each}
+		{#if status}<div><dt>Status</dt><dd><span class="badge {statusTone(status)}">{statusText(status)}</span></dd></div>{/if}
+	</dl>
+{/snippet}
+
+<div class="rd w-full min-w-0">
+	<div class="top">
+		<div>
+			<h1 data-tour="{role}-inventory-header">Inventory</h1>
+			<p class="sub">Kitchen laboratory equipment and how many pieces are on the shelf.</p>
+		</div>
+		<div class="acts">
+			{#if canManage}
+				<button type="button" class="btn" title="Add or update equipment in bulk from a spreadsheet" onclick={openImportModal} disabled={loading}><Upload size={16} />Import equipment</button>
+			{/if}
+			<button type="button" class="btn" title="Download the inventory as a spreadsheet" onclick={() => (showExportModal = true)} disabled={isExporting || loading}><Download size={16} />Export</button>
+			{#if canManage}
+				<button type="button" class="btn primary" onclick={openAddItemModal} disabled={loading}><Plus size={16} />Add new equipment</button>
 			{/if}
 		</div>
+		<!-- Equipment details: slides in from the right so the list stays in view. -->
+		<SidePanel
+			open={!!panelItem}
+			title={panelDrill ? `${panelDrill.n} ${panelDrill.label.toLowerCase()}` : (panelItem?.name ?? '')}
+			tone={panelDrill ? 'pink' : panelItem ? (getItemStatus(panelItem) === 'Out of Stock' ? 'red' : getItemStatus(panelItem) === 'Low Stock' ? 'amber' : 'green') : 'pink'}
+			onclose={closeModal}
+		>
+			{#snippet media()}
+				{#if panelDrill}
+					<span class="picon"><List size={24} /></span>
+				{:else if panelItem}
+					<button type="button" class="eph lg" style="--s:52px" onclick={openFullImage} disabled={!panelItem.picture} aria-label="View a photo of {panelItem.name}">
+						{#if panelItem.picture}<img src={sizedItemImage(panelItem.picture, 160)} alt="" />{:else}<ItemImagePlaceholder size="md" />{/if}
+					</button>
+				{/if}
+			{/snippet}
+			{#snippet subtitle()}
+				{#if panelDrill && panelItem}
+					{panelItem.name} · {panelDrill.scope}
+				{:else if panelItem}
+					{[formatSpecification(panelItem.specification), panelItem.category].filter(Boolean).join(' · ')}{#if panelItem.isrequired}{' · '}<span class="badge t-violet">Required</span>{/if}
+				{/if}
+			{/snippet}
+			{#snippet badges()}
+				{#if panelItem && !panelDrill}
+					{@const st = getItemStatus(panelItem)}
+					<span class="badge {st === 'Out of Stock' ? 't-red' : st === 'Low Stock' ? 't-amber' : st === 'Archived' ? 't-gray' : 't-green'}">{statusText(st)}</span>
+				{/if}
+			{/snippet}
+			{#if panelItem}
+				<EquipmentPanel
+					item={panelItem}
+					{canManage}
+					basePath="/{role}"
+					bind:drill={panelDrill}
+					onItemChange={(updated) => {
+						selectedItem = updated;
+						items = items.map((i) => (i.id === updated.id ? updated : i));
+						inventoryStore.setItems(items);
+					}}
+					onToggleRequired={() => panelItem && togglerequiredStatus(panelItem)}
+					onArchive={() => panelItem && archiveItem(panelItem)}
+					onDelete={() => panelItem && deleteItem(panelItem)}
+					onFixCount={() => panelItem && openReconcileModal(panelItem)}
+				/>
+			{/if}
+			{#snippet footer()}
+				{#if panelDrill}
+					{#if panelDrill.kind === 'piece'}
+						<button type="button" class="btn primary" onclick={() => (panelDrill = null)}>Back to {panelItem?.name ?? 'equipment'}</button>
+					{:else}
+						<a class="btn primary" href="/{role}/history">Open full list</a>
+					{/if}
+				{:else if canManage && panelItem}
+					<button type="button" class="btn primary" onclick={() => panelItem && openAdjustStock(panelItem)}>Adjust count</button>
+					<button type="button" class="btn" onclick={() => panelItem && editItem(panelItem)}>Edit equipment</button>
+				{:else}
+					<button type="button" class="btn" onclick={closeModal}>Close</button>
+				{/if}
+			{/snippet}
+		</SidePanel>
 
-		<!-- Item Details Modal -->
-		{#if selectedItem}
-			{@const status = getItemStatus(selectedItem)}
-			<div class="fixed inset-0 z-50 overflow-y-auto">
-				<button
-					type="button"
-					class="fixed inset-0 bg-black/40 backdrop-blur-sm transition-opacity"
-					onclick={closeModal}
-					aria-label="Close modal"
-					tabindex="-1"
-				></button>
-				<div class="flex min-h-full items-end justify-center p-0 sm:items-center sm:p-4">
-					<div
-						class="animate-scaleIn relative mx-0 w-full max-w-2xl overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:mx-auto sm:max-w-4xl sm:rounded-3xl"
-					>
-						<!-- Header -->
-						<div class="sticky top-0 z-10 border-b border-gray-200 bg-white/95 backdrop-blur-sm">
-							<div class="px-4 py-4 sm:px-6 sm:py-5 lg:px-8 lg:py-6">
-								<div class="flex items-start gap-3 sm:gap-4">
-									<!-- Item Image as Icon -->
-									{#if selectedItem.picture}
-										<button
-											type="button"
-											onclick={openFullImage}
-											class="group relative shrink-0 cursor-zoom-in transition-all"
-											title="Click to view full size"
-										>
-											<div class="relative h-12 w-12 sm:h-14 sm:w-14 lg:h-16 lg:w-16">
-												<img
-													src={selectedItem.picture}
-													alt={selectedItem.name}
-													class="h-full w-full rounded-xl object-cover shadow-lg ring-2 ring-pink-200 sm:rounded-2xl"
-													loading="lazy"
-												/>
-												<div
-													class="absolute inset-0 flex items-center justify-center rounded-xl bg-black/0 transition-colors group-hover:bg-black/30 sm:rounded-2xl"
-												>
-													<svg
-														class="h-4 w-4 text-white opacity-0 drop-shadow-lg transition-opacity group-hover:opacity-100 sm:h-5 sm:w-5"
-														fill="none"
-														stroke="currentColor"
-														viewBox="0 0 24 24"
-													>
-														<path
-															stroke-linecap="round"
-															stroke-linejoin="round"
-															stroke-width="2.5"
-															d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7"
-														/>
-													</svg>
-												</div>
-											</div>
-										</button>
-									{:else}
-										<div
-											class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-pink-500 to-pink-600 shadow-lg shadow-pink-500/30 sm:h-14 sm:w-14 sm:rounded-2xl lg:h-16 lg:w-16"
-										>
-											<svg
-												class="h-6 w-6 text-white sm:h-7 sm:w-7 lg:h-8 lg:w-8"
-												fill="none"
-												stroke="currentColor"
-												viewBox="0 0 24 24"
-											>
-												<path
-													stroke-linecap="round"
-													stroke-linejoin="round"
-													stroke-width="2.5"
-													d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"
-												/>
-											</svg>
-										</div>
-									{/if}
- 
-									<div class="min-w-0 flex-1">
-										<h2 class="text-base font-bold text-gray-900 sm:text-lg lg:text-xl">
-											{selectedItem.name}
-										</h2>
-										<p class="mt-0.5 text-xs text-gray-500 sm:text-sm">{selectedItem.category}</p>
-										<div class="mt-2 flex flex-wrap items-center gap-1.5 sm:gap-2">
-
-											{#if selectedItem.isrequired}
-												<span
-													class="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2 py-0.5 text-purple-800 shadow-sm ring-1 ring-purple-200 sm:px-2.5 sm:py-1"
-												>
-													<Star class="h-2.5 w-2.5 fill-current sm:h-3 sm:w-3" />
-													<span class="text-[10px] font-bold sm:text-xs">Required</span>
-												</span>
-											{/if}
-										</div>
-									</div>
-
-									<button
-										onclick={closeModal}
-										aria-label="Close modal"
-										class="shrink-0 rounded-lg p-1.5 text-gray-400 transition-all hover:bg-gray-100 hover:text-gray-600 active:scale-95 sm:rounded-xl sm:p-2"
-									>
-										<svg
-											class="h-5 w-5 sm:h-6 sm:w-6"
-											fill="none"
-											stroke="currentColor"
-											viewBox="0 0 24 24"
-										>
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												stroke-width="2"
-												d="M6 18L18 6M6 6l12 12"
-											/>
-										</svg>
-									</button>
-								</div>
-							</div>
-						</div>
-
-						<!-- Content -->
-						<div class="max-h-[calc(100vh-180px)] overflow-y-auto sm:max-h-[70vh]">
-							<div class="px-4 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
-								<div class="space-y-5 sm:space-y-6 lg:space-y-8">
-									<!-- Item Details -->
-									<div>
-										<h3
-											class="mb-3 flex items-center gap-2 text-xs font-bold tracking-wider text-gray-900 uppercase sm:mb-4 sm:text-sm"
-										>
-											<div class="h-1 w-1 rounded-full bg-pink-500"></div>
-											Item Details
-										</h3>
-										<div class="grid grid-cols-2 gap-2 lg:gap-3">
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-4"
-											>
-												<div class="mb-1.5 flex items-center gap-1.5 sm:mb-2">
-													<svg
-														class="h-3 w-3 text-pink-500 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4"
-														fill="none"
-														stroke="currentColor"
-														viewBox="0 0 24 24"
-													>
-														<path
-															stroke-linecap="round"
-															stroke-linejoin="round"
-															stroke-width="2"
-															d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"
-														/>
-													</svg>
-													<p
-														class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-													>
-														Category
-													</p>
-												</div>
-												<p class="truncate text-xs font-bold text-gray-900 sm:text-sm">
-													{selectedItem.category}
-												</p>
-											</div>
-
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-4"
-											>
-												<div class="mb-1.5 flex items-center gap-1.5 sm:mb-2">
-													<svg
-														class="h-3 w-3 text-pink-500 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4"
-														fill="none"
-														stroke="currentColor"
-														viewBox="0 0 24 24"
-													>
-														<path
-															stroke-linecap="round"
-															stroke-linejoin="round"
-															stroke-width="2"
-															d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
-														/>
-													</svg>
-													<p
-														class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-													>
-														Specification
-													</p>
-												</div>
-												<p class="truncate text-xs font-bold text-gray-900 sm:text-sm">
-													{selectedItem.specification || '—'}
-												</p>
-											</div>
-
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-4"
-											>
-												<div class="mb-1.5 flex items-center gap-1.5 sm:mb-2">
-													<svg
-														class="h-3 w-3 text-pink-500 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4"
-														fill="none"
-														stroke="currentColor"
-														viewBox="0 0 24 24"
-													>
-														<path
-															stroke-linecap="round"
-															stroke-linejoin="round"
-															stroke-width="2"
-															d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z"
-														/>
-													</svg>
-													<p
-														class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-													>
-														Tools / Equipment
-													</p>
-												</div>
-												<p class="truncate text-xs font-bold text-gray-900 sm:text-sm">
-													{selectedItem.toolsOrEquipment || '—'}
-												</p>
-											</div>
-
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-4"
-											>
-												<div class="mb-1.5 flex items-center gap-1.5 sm:mb-2">
-													<svg
-														class="h-3 w-3 text-pink-500 sm:h-3.5 sm:w-3.5 lg:h-4 lg:w-4"
-														fill="none"
-														stroke="currentColor"
-														viewBox="0 0 24 24"
-													>
-														<path
-															stroke-linecap="round"
-															stroke-linejoin="round"
-															stroke-width="2"
-															d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"
-														/>
-													</svg>
-													<p
-														class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-													>
-														Status
-													</p>
-												</div>
-												<p class="truncate text-xs font-bold text-gray-900 sm:text-sm">
-													{statusText(status)}
-												</p>
-											</div>
-										</div>
-									</div>
-
-									<!-- Stock Information -->
-									<div>
-										<h3
-											class="mb-3 flex items-center gap-2 text-xs font-bold tracking-wider text-gray-900 uppercase sm:mb-4 sm:text-sm"
-										>
-											<div class="h-1 w-1 rounded-full bg-pink-500"></div>
-											Stock Information
-										</h3>
-										<div class="grid grid-cols-2 lg:grid-cols-3 gap-2 lg:gap-3">
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-2.5 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-3 lg:p-4"
-											>
-												<div class="mb-1 flex items-center gap-1 sm:mb-1.5 sm:gap-1.5">
-													<div
-														class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-gray-100 sm:h-6 sm:w-6 sm:rounded-lg lg:h-8 lg:w-8"
-													>
-														<svg
-															class="h-2.5 w-2.5 text-gray-600 sm:h-3 sm:w-3 lg:h-4 lg:w-4"
-															fill="none"
-															stroke="currentColor"
-															viewBox="0 0 24 24"
-														>
-															<path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																stroke-width="2"
-																d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"
-															/>
-														</svg>
-													</div>
-													<p
-														class="text-[10px] leading-tight font-bold tracking-tight text-gray-500 uppercase sm:text-[11px] lg:text-xs"
-													>
-														Total Stock
-													</p>
-												</div>
-												<p class="text-lg font-bold text-gray-900 sm:text-xl lg:text-2xl">
-													{selectedItem.currentCount ??
-														getCurrentCount(selectedItem.quantity, selectedItem.donations ?? 0)}
-												</p>
-											</div>
-
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-2.5 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-3 lg:p-4"
-											>
-												<div class="mb-1 flex items-center gap-1 sm:mb-1.5 sm:gap-1.5">
-													<div
-														class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-emerald-100 sm:h-6 sm:w-6 sm:rounded-lg lg:h-8 lg:w-8"
-													>
-														<svg
-															class="h-2.5 w-2.5 text-emerald-600 sm:h-3 sm:w-3 lg:h-4 lg:w-4"
-															fill="none"
-															stroke="currentColor"
-															viewBox="0 0 24 24"
-														>
-															<path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																stroke-width="2"
-																d="M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z"
-															/>
-														</svg>
-													</div>
-													<p
-														class="text-[10px] leading-tight font-bold tracking-tight text-gray-500 uppercase sm:text-[11px] lg:text-xs"
-													>
-														Available
-													</p>
-												</div>
-												<p class="text-lg font-bold text-emerald-600 sm:text-xl lg:text-2xl">
-													{selectedItem.available ??
-														getCurrentCount(selectedItem.quantity, selectedItem.donations ?? 0)}
-												</p>
-											</div>
-
-											<button
-												type="button"
-												onclick={() => { if (selectedItem) { openBorrowersModal(selectedItem); closeModal(); } }}
-												class="group text-left rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-2.5 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-3 lg:p-4 hover:bg-blue-50/50"
-											>
-												<div class="mb-1 flex items-center gap-1 sm:mb-1.5 sm:gap-1.5">
-													<div
-														class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-100 sm:h-6 sm:w-6 sm:rounded-lg lg:h-8 lg:w-8"
-													>
-														<svg
-															class="h-2.5 w-2.5 text-blue-600 sm:h-3 sm:w-3 lg:h-4 lg:w-4"
-															fill="none"
-															stroke="currentColor"
-															viewBox="0 0 24 24"
-														>
-															<path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																stroke-width="2"
-																d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"
-															/>
-														</svg>
-													</div>
-													<p
-														class="text-[10px] leading-tight font-bold tracking-tight text-gray-500 uppercase sm:text-[11px] lg:text-xs"
-													>Active Borrowers</p>
-												</div>
-												<p class="text-lg font-bold text-blue-600 sm:text-xl lg:text-2xl flex items-center gap-1.5">
-													{selectedItem.released ?? 0}
-													<span class="text-[9px] font-medium text-gray-400 hover:text-blue-500 hover:underline">View details →</span>
-												</p>
-											</button>
-
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-2.5 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-3 lg:p-4"
-											>
-												<div class="mb-1 flex items-center gap-1 sm:mb-1.5 sm:gap-1.5">
-													<div
-														class="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-purple-100 sm:h-6 sm:w-6 sm:rounded-lg lg:h-8 lg:w-8"
-													>
-														<svg
-															class="h-2.5 w-2.5 text-purple-600 sm:h-3 sm:w-3 lg:h-4 lg:w-4"
-															fill="none"
-															stroke="currentColor"
-															viewBox="0 0 24 24"
-														>
-															<path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																stroke-width="2"
-																d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-															/>
-														</svg>
-													</div>
-													<p
-														class="text-[10px] leading-tight font-bold tracking-tight text-gray-500 uppercase sm:text-[11px] lg:text-xs"
-													>
-														Last month
-													</p>
-												</div>
-												<p class="text-lg font-bold text-gray-900 sm:text-xl lg:text-2xl">
-													{selectedItem.eomCount}
-												</p>
-											</div>
-
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-2.5 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-3 lg:p-4"
-											>
-												<div class="mb-1.5 flex items-center gap-1.5 sm:mb-2 sm:gap-2">
-													<div
-														class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg sm:h-8 sm:w-8 sm:rounded-xl lg:h-10 lg:w-10 {selectedItem.variance >
-														0
-															? 'bg-green-100'
-															: selectedItem.variance < 0
-																? 'bg-red-100'
-																: 'bg-gray-100'}"
-													>
-														<svg
-															class="h-2.5 w-2.5 sm:h-3 sm:w-3 lg:h-4 lg:w-4 {selectedItem.variance >
-															0
-																? 'text-green-600'
-																: selectedItem.variance < 0
-																	? 'text-red-600'
-																	: 'text-gray-600'}"
-															fill="none"
-															stroke="currentColor"
-															viewBox="0 0 24 24"
-														>
-															<path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																stroke-width="2"
-																d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"
-															/>
-														</svg>
-													</div>
-													<p
-														class="text-[10px] leading-tight font-bold tracking-tight text-gray-500 uppercase sm:text-[11px] lg:text-xs"
-													>
-														Difference
-													</p>
-												</div>
-												<p
-													class="text-lg font-bold sm:text-xl lg:text-2xl {selectedItem.variance > 0
-														? 'text-green-600'
-														: selectedItem.variance < 0
-															? 'text-red-600'
-															: 'text-gray-900'}"
-												>
-													{selectedItem.variance > 0 ? '+' : ''}{selectedItem.variance}
-												</p>
-											</div>
-
-											<!-- Donations -->
-											<div
-												class="group rounded-lg border border-gray-200 bg-linear-to-br from-white to-gray-50 p-2.5 transition-all hover:border-pink-200 hover:shadow-md sm:rounded-xl sm:p-3 lg:p-4"
-											>
-												<div class="mb-1.5 flex items-center gap-1.5 sm:mb-2 sm:gap-2">
-													<div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-100 sm:h-8 sm:w-8 sm:rounded-xl lg:h-10 lg:w-10">
-														<svg
-															class="h-2.5 w-2.5 text-emerald-600 sm:h-3 sm:w-3 lg:h-4 lg:w-4"
-															fill="none"
-															stroke="currentColor"
-															viewBox="0 0 24 24"
-														>
-															<path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																stroke-width="2"
-																d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"
-															/>
-														</svg>
-													</div>
-													<p class="text-[10px] leading-tight font-bold tracking-tight text-gray-500 uppercase sm:text-[11px] lg:text-xs">
-														Donations
-													</p>
-												</div>
-												<p class="text-lg font-bold text-emerald-600 sm:text-xl lg:text-2xl">
-													+{selectedItem.donations ?? 0}
-												</p>
-											</div>
-										</div>
-									</div>
-
-									<ItemStockCard
-										item={selectedItem}
-										{canManage}
-										onItemChange={(updated) => {
-											selectedItem = updated;
-											items = items.map((i) => (i.id === updated.id ? updated : i));
-											inventoryStore.setItems(items);
-										}}
-										onShowBorrowers={() => { if (selectedItem) openBorrowersModal(selectedItem); }}
-									/>
-
-								</div>
-							</div>
-						</div>
-
-						<!-- Footer -->
-						<div class="sticky bottom-0 border-t border-gray-200 bg-white/95 backdrop-blur-sm">
-							<div class="px-4 py-3 sm:px-6 sm:py-4 lg:px-8 lg:py-5">
-								<div class="flex items-center justify-between gap-3">
-									<!-- Left: status alert or empty -->
-									<span></span>
-									<!-- Right: actions -->
-									{#if canManage}
-									<ActionMenu
-										align="right"
-										side="top"
-										triggerLabel="Actions"
-										items={[
-											{
-												label: selectedItem?.isrequired ? 'Remove Required' : 'Mark Required',
-												icon: Star,
-												variant: 'purple',
-												action: () => {
-													if (selectedItem) togglerequiredStatus(selectedItem);
-												}
-											},
-											{
-												label: 'Adjust Count',
-												icon: Sliders,
-												variant: 'default',
-												action: () => {
-													if (selectedItem) openAdjustStock(selectedItem);
-												}
-											},
-											{
-												label: 'Edit Item',
-												icon: Edit,
-												variant: 'default',
-												action: () => {
-													if (selectedItem) editItem(selectedItem);
-												}
-											},
-											{
-												label: 'Archive',
-												icon: Archive,
-												variant: 'warning',
-												action: () => {
-													if (selectedItem) archiveItem(selectedItem);
-												}
-											},
-											{
-												label: 'Delete',
-												icon: Trash2,
-												variant: 'danger',
-												action: () => {
-													if (selectedItem) deleteItem(selectedItem);
-												}
-											}
-										]}
-									/>
-									{/if}
-								</div>
-							</div>
-						</div>
-					</div>
-				</div>
-			</div>
-		{/if}
+		<InventoryStatPanel
+			kind={statPanel}
+			items={activeItems}
+			{levelOf}
+			basePath="/{role}"
+			onclose={() => (statPanel = null)}
+			onOpenItem={(item) => {
+				statPanel = null;
+				openModal(item);
+			}}
+			onShowList={(level) => {
+				statPanel = null;
+				switchTab('all-items');
+				statusFilter = level === 'out' ? 'out-of-stock' : level === 'low' ? 'low-stock' : level === 'in' ? 'in-stock' : 'all';
+			}}
+		/>
 
 		<!-- Full Screen Image Modal -->
 		{#if showFullImage && selectedItem?.picture}
@@ -4263,858 +3893,205 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 			</div>
 		{/if}
 
-		<div class="flex flex-wrap gap-2">
-			{#if canManage}
-			<button
-				onclick={openImportModal}
-				class="inline-flex items-center rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white shadow-sm hover:bg-emerald-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none sm:px-4"
-				disabled={loading}
-			>
-				<svg class="mr-1.5 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
-					/>
-				</svg>
-				<span class="hidden sm:inline">Import Items</span>
-				<span class="sm:hidden">Import</span>
-			</button>
-			{/if}
-			<button
-				onclick={() => (showExportModal = true)}
-				class="inline-flex items-center rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 focus:ring-2 focus:ring-blue-500 focus:outline-none sm:px-4"
-				disabled={isExporting || loading}
-			>
-				<Download class="mr-1.5 h-4 w-4" />
-				<span class="hidden sm:inline">Export</span>
-				<span class="sm:hidden">Export</span>
-			</button>
-			{#if canManage}
-			<button
-				onclick={openAddItemModal}
-				class="inline-flex items-center rounded-lg bg-pink-600 px-3 py-2 text-sm font-medium text-white shadow-sm hover:bg-pink-700 focus:ring-2 focus:ring-pink-500 focus:outline-none sm:px-4"
-				disabled={loading}
-			>
-				<svg class="mr-1.5 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M12 4v16m8-8H4"
-					/>
-				</svg>
-				<span class="hidden sm:inline">Add New Item</span>
-				<span class="sm:hidden">Add Item</span>
-			</button>
-			{/if}
-		</div>
 	</div>
 
-	<!-- Global Skeleton Loading State -->
 	{#if false}
-		<InventorySkeletonLoader
-			view={activeTab === 'categories' ? 'categories' : 'all-items'}
-		/>
+		<InventorySkeletonLoader view={activeTab === 'categories' ? 'categories' : 'all-items'} />
 	{:else}
-		<!-- Stats Overview -->
-			<StatBar class="grid-cols-2 lg:grid-cols-4" data-tour="{role}-inventory-stats">
-				<!-- Card 1: Total Equipment -->
-				<StatCard
-					loading={cardsLoading}
-					label="Total Equipment"
-					value={totalOwned}
-					onclick={() => { stockModalMode = 'total'; showStockModal = true; }}
-				/>
+		<div class="mbar" data-tour="{role}-inventory-stats">
+			<button type="button" class="stat" onclick={() => (statPanel = 'total')}>
+				<p class="ml">Total equipment</p>
+				<p class="mv">{cardsLoading ? '—' : totalOwned.toLocaleString()}</p>
+				<p class="mh">{activeItems.length.toLocaleString()} kinds</p>
+			</button>
+			<button type="button" class="stat" onclick={() => (statPanel = 'available')}>
+				<p class="ml">Available on the shelf</p>
+				<p class="mv">{cardsLoading ? '—' : totalAvailable.toLocaleString()}</p>
+				<p class="mh">ready to lend</p>
+			</button>
+			<button type="button" class="stat" onclick={() => (statPanel = 'released')}>
+				<p class="ml">Equipment released or out</p>
+				<p class="mv">{cardsLoading ? '—' : totalReleased.toLocaleString()}</p>
+				<p class="mh">with students now</p>
+			</button>
+			<button type="button" class="stat" onclick={() => (statPanel = 'share')}>
+				<p class="ml"><span class="dot" style="background:{flowPercentage >= 80 ? '#10b981' : flowPercentage >= 50 ? '#f59e0b' : '#dc2626'}"></span>Share on the shelf</p>
+				<p class="mv">{cardsLoading ? '—' : `${flowPercentage}%`}</p>
+				<p class="mh">{totalAvailable.toLocaleString()} available · {totalReleased.toLocaleString()} out</p>
+			</button>
+		</div>
 
-				<!-- Card 2: Available Physical Items -->
-				<StatCard
-					loading={cardsLoading}
-					label="Available Physical Items"
-					value={totalAvailable}
-					onclick={() => { stockModalMode = 'available'; showStockModal = true; }}
-				/>
-
-				<!-- Card 3: Items Released / Out -->
-				<StatCard
-					loading={cardsLoading}
-					label="Items Released / Out"
-					value={totalReleased}
-					onclick={() => (showReleasedModal = true)}
-				/>
-
-				<!-- Card 4: share of owned units on the shelf -->
-				<StatCard
-					label="Share on the Shelf"
-					value={`${flowPercentage}%`}
-					hint={`${totalAvailable} available · ${totalReleased} out`}
-					loading={cardsLoading}
-					onclick={() => { stockModalMode = 'flow'; showStockModal = true; }}
-				/>
-			</StatBar>
-		
-		<!-- Stock alerts: what needs buying or restocking, one tap to see it. -->
 		{#if lowStockItems.length > 0 || outOfStockItems.length > 0}
-			<div class="mb-4 flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-				<p class="text-sm text-amber-900">
-					<span class="font-semibold">Needs attention:</span>
-					{#if outOfStockItems.length > 0}{outOfStockItems.length} {outOfStockItems.length === 1 ? 'item has' : 'items have'} none on the shelf{/if}{#if outOfStockItems.length > 0 && lowStockItems.length > 0}, and {/if}{#if lowStockItems.length > 0}{lowStockItems.length} {lowStockItems.length === 1 ? 'item is' : 'items are'} at or below the reorder level{/if}.
-				</p>
-				<div class="flex flex-wrap gap-2">
-					{#if outOfStockItems.length > 0}
-						<button type="button" onclick={() => { switchTab('all-items'); statusFilter = 'out-of-stock'; }} class="inline-flex min-h-10 items-center rounded-lg bg-white px-3 text-sm font-semibold text-red-700 ring-1 ring-red-200 hover:bg-red-50">Show none available</button>
-					{/if}
-					{#if lowStockItems.length > 0}
-						<button type="button" onclick={() => { switchTab('all-items'); statusFilter = 'low-stock'; }} class="inline-flex min-h-10 items-center rounded-lg bg-white px-3 text-sm font-semibold text-amber-800 ring-1 ring-amber-300 hover:bg-amber-100">Show running low</button>
-					{/if}
-				</div>
+			<div class="callout">
+				<TriangleAlert size={18} />
+				<span><b>Needs attention:</b>
+					{#if outOfStockItems.length > 0}{outOfStockItems.length} {outOfStockItems.length === 1 ? 'kind of equipment has' : 'kinds of equipment have'} none on the shelf{/if}{#if outOfStockItems.length > 0 && lowStockItems.length > 0} · {/if}{#if lowStockItems.length > 0}{lowStockItems.length} {lowStockItems.length === 1 ? 'is' : 'are'} running low{/if}.</span>
+				{#if outOfStockItems.length > 0}
+					<button type="button" class="btn sm" onclick={() => { switchTab('all-items'); statusFilter = 'out-of-stock'; }}>Show none available</button>
+				{/if}
+				{#if lowStockItems.length > 0}
+					<button type="button" class="btn sm" onclick={() => { switchTab('all-items'); statusFilter = 'low-stock'; }}>Show running low</button>
+				{/if}
 			</div>
 		{/if}
 
-		<!-- Tabs Navigation -->
-		<div class="border-b border-gray-200 bg-white">
-			<nav class="-mb-px flex" aria-label="Inventory tabs">
-				<button
-					onclick={() => switchTab('all-items')}
-					class="flex flex-1 items-center justify-center gap-1 border-b-2 px-1 py-3 text-[11px] font-medium whitespace-nowrap transition-colors sm:text-sm
-					{activeTab === 'all-items'
-						? 'border-pink-500 text-pink-600'
-						: 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'}"
-				>
-					Items
-					<span
-						class="rounded-full px-1.5 py-0.5 text-[10px] {activeTab === 'all-items'
-							? 'bg-pink-100 text-pink-600'
-							: 'bg-gray-100 text-gray-600'}"
-					>
-						{allFilteredItemsCount}
-					</span>
-				</button>
-
-				<button
-					onclick={() => switchTab('required-items')}
-					class="flex flex-1 items-center justify-center gap-1 border-b-2 px-1 py-3 text-[11px] font-medium whitespace-nowrap transition-colors sm:text-sm
-					{activeTab === 'required-items'
-						? 'border-pink-500 text-pink-600'
-						: 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'}"
-				>
-					Required Items
-					<span
-						class="rounded-full px-1.5 py-0.5 text-[10px] {activeTab === 'required-items'
-							? 'bg-pink-100 text-pink-600'
-							: 'bg-gray-100 text-gray-600'}"
-					>
-						{requiredFilteredItemsCount}
-					</span>
-				</button>
-
-				<button
-					onclick={() => switchTab('categories')}
-					class="flex flex-1 items-center justify-center gap-1 border-b-2 px-1 py-3 text-[11px] font-medium whitespace-nowrap transition-colors sm:text-sm
-					{activeTab === 'categories'
-						? 'border-pink-500 text-pink-600'
-						: 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'}"
-				>
-					Categories
-					<span
-						class="rounded-full px-1.5 py-0.5 text-[10px] {activeTab === 'categories'
-							? 'bg-pink-100 text-pink-600'
-							: 'bg-gray-100 text-gray-600'}"
-					>
-						{categories.length}
-					</span>
-				</button>
-
-				{#if canSeeCounts}
-					<button
-						onclick={() => switchTab('counts')}
-						class="flex flex-1 items-center justify-center gap-1 border-b-2 px-1 py-3 text-[11px] font-medium whitespace-nowrap transition-colors sm:text-sm
-						{activeTab === 'counts'
-							? 'border-pink-500 text-pink-600'
-							: 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'}"
-					>
-						Counts
-					</button>
-				{/if}
-			</nav>
+		<div class="tabs" role="tablist" aria-label="Inventory tabs">
+			<button type="button" role="tab" class={activeTab === 'all-items' ? 'on' : ''} aria-selected={activeTab === 'all-items'} onclick={() => switchTab('all-items')}>Equipment<span class="n">{allFilteredItemsCount}</span></button>
+			<button type="button" role="tab" class={activeTab === 'required-items' ? 'on' : ''} aria-selected={activeTab === 'required-items'} onclick={() => switchTab('required-items')}>Required equipment<span class="n">{requiredFilteredItemsCount}</span></button>
+			<button type="button" role="tab" class={activeTab === 'categories' ? 'on' : ''} aria-selected={activeTab === 'categories'} onclick={() => switchTab('categories')}>Categories<span class="n">{categories.length}</span></button>
+			{#if canSeeCounts}
+				<button type="button" role="tab" class={activeTab === 'counts' ? 'on' : ''} aria-selected={activeTab === 'counts'} onclick={() => switchTab('counts')}>Counts</button>
+			{/if}
 		</div>
 
-		<!-- Tab Content -->
-		<div class="rounded-b-lg bg-white shadow">
+		<div>
 			{#if activeTab === 'all-items' || activeTab === 'required-items'}
 				{#if itemsTabLoading}
 					<InventorySkeletonLoader view="all-items" />
 				{:else}
-					<!-- All Items View -->
-					<div class="p-4 sm:p-6">
-					<div class="mb-4 flex flex-col gap-3">
-						<!-- Premium Industry Standard Filter controls -->
-						<div class="flex flex-col gap-3">
-							<!-- 1. Full-Width Search Field -->
-							<div class="relative w-full" data-tour="{role}-inventory-search">
-								<input
-									type="text"
-									placeholder="Search by name or description..."
-									bind:value={query}
-									class="w-full rounded-lg border border-gray-200 py-2.5 pl-10 pr-4 text-sm bg-white shadow-sm transition-all hover:border-gray-300 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-								/>
-								<div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5">
-									<svg
-										class="h-4 w-4 text-gray-400"
-										fill="none"
-										stroke="currentColor"
-										stroke-width="2"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-										/>
-									</svg>
-								</div>
-							</div>
-
-							<!-- Phones: the filters fold behind one button so the list starts
-							     on the first screen. -->
-							<button
-								type="button"
-								onclick={() => (showMobileFilters = !showMobileFilters)}
-								aria-expanded={showMobileFilters}
-								class="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-4 text-sm font-semibold text-gray-700 shadow-sm sm:hidden"
-							>
-								<svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 4h18M6 12h12M10 20h4" /></svg>
-								{showMobileFilters ? 'Hide filters' : 'Filters'}
-								{#if activeFilterCount > 0}
-									<span class="rounded-full bg-pink-600 px-2 py-0.5 text-xs text-white">{activeFilterCount}</span>
-								{/if}
-							</button>
-							<div class="{showMobileFilters ? 'flex' : 'hidden'} flex-col gap-3 sm:flex">
-							<!-- Availability date: shelf stock cannot say what is free on a
-							     future day, so allow checking one. -->
-							<div class="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2">
-								<label for="availabilityDate" class="text-xs font-semibold text-gray-600">
-									Show availability for
-								</label>
-								<input
-									id="availabilityDate"
-									type="date"
-									value={availabilityDate}
-									onchange={(e) => applyAvailabilityDate(e.currentTarget.value)}
-									class="rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-sm text-gray-700 shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-								/>
-								{#if availabilityDate}
-									<button
-										type="button"
-										onclick={() => applyAvailabilityDate('')}
-										class="rounded-lg px-2 py-1 text-xs font-semibold text-pink-600 hover:bg-pink-50"
-									>
-										Clear
-									</button>
-								{:else}
-									<span class="text-xs text-gray-500">Showing equipment on hand right now</span>
-								{/if}
-							</div>
-
-							<!-- 2. Three Column Dropdowns -->
-							<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-								<!-- Category Selector -->
-								<div class="relative w-full">
-									<select
-										value={selectedCategory?.id || 'all'}
-										onchange={(e) => {
-											const val = e.currentTarget.value;
-											if (val === 'all') {
-												selectedCategory = null;
-											} else {
-												selectedCategory = categories.find(c => c.id === val) || null;
-											}
-										}}
-										class="w-full rounded-lg border border-gray-200 py-2.5 pl-3.5 pr-10 text-sm text-gray-700 bg-white shadow-sm transition-all hover:bg-gray-50/80 hover:border-gray-300 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none appearance-none cursor-pointer"
-									>
-										<option value="all">All Categories</option>
-										{#each categories as category}
-											<option value={category.id}>{category.name}</option>
-										{/each}
-									</select>
-									<div class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
-										<svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-											<path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-										</svg>
-									</div>
-								</div>
-
-
-
-								<!-- Alphabetical Sort Filter -->
-								<div class="relative w-full">
-									<select
-										bind:value={sortOrder}
-										class="w-full rounded-lg border border-gray-200 py-2.5 pl-3.5 pr-10 text-sm text-gray-700 bg-white shadow-sm transition-all hover:bg-gray-50/80 hover:border-gray-300 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none appearance-none cursor-pointer"
-									>
-										<option value="az">Name (A-Z)</option>
-										<option value="za">Name (Z-A)</option>
-									</select>
-									<div class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
-										<svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-											<path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-										</svg>
-									</div>
-								</div>
-
-								<!-- Stock level -->
-								<div class="relative w-full">
-									<select
-										bind:value={statusFilter}
-										aria-label="Availability"
-										class="w-full rounded-lg border border-gray-200 py-2.5 pl-3.5 pr-10 text-sm text-gray-700 bg-white shadow-sm transition-all hover:bg-gray-50/80 hover:border-gray-300 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none appearance-none cursor-pointer"
-									>
-										<option value="all">Any availability</option>
-										<option value="in-stock">Available</option>
-										<option value="low-stock">Running low</option>
-										<option value="out-of-stock">None available</option>
-									</select>
-									<div class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
-										<svg class="h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-											<path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-										</svg>
-									</div>
-								</div>
-							</div>
-							</div>
-						</div>
-
-						<!-- Active Filters Tags Strip -->
-						{#if selectedCategory || (requiredFilter !== 'all' && activeTab !== 'required-items') || statusFilter !== 'all'}
-							<div class="flex flex-wrap items-center gap-2 rounded-lg border border-gray-150 bg-gray-50/50 p-2">
-								<span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider pl-1">Active Filters:</span>
-
-								{#if selectedCategory}
-									<span class="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-blue-600/10">
-										Category: {selectedCategory.name}
-										<button onclick={clearCategoryFilter} class="group rounded-full p-0.5 hover:bg-blue-100" aria-label="Clear category filter">
-											<svg class="h-3 w-3 text-blue-600 group-hover:text-blue-800" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-											</svg>
-										</button>
-									</span>
-								{/if}
-
-								{#if requiredFilter !== 'all' && activeTab !== 'required-items'}
-									<span class="inline-flex items-center gap-1 rounded-full bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-700 ring-1 ring-purple-600/10">
-										Type: {requiredFilter === 'required' ? 'Required Only' : 'Regular Only'}
-										<button onclick={() => requiredFilter = 'all'} class="group rounded-full p-0.5 hover:bg-purple-100" aria-label="Clear required filter">
-											<svg class="h-3 w-3 text-purple-600 group-hover:text-purple-800" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-											</svg>
-										</button>
-									</span>
-								{/if}
-
-
-
-								<button
-									onclick={() => {
-										query = '';
-										selectedCategory = null;
-										requiredFilter = 'all';
-										statusFilter = 'all';
-									}}
-									class="ml-auto text-xs font-semibold text-pink-600 hover:text-pink-800 hover:underline cursor-pointer"
-								>
-									Clear All
-								</button>
-							</div>
+					<div class="tools">
+						<label class="search" data-tour="{role}-inventory-search">
+							<Search size={16} />
+							<input type="search" placeholder="Search by name or description" bind:value={query} aria-label="Search equipment" />
+						</label>
+						<select
+							aria-label="Category"
+							value={selectedCategory?.id || 'all'}
+							onchange={(e) => {
+								const val = e.currentTarget.value;
+								selectedCategory = val === 'all' ? null : categories.find((c) => c.id === val) || null;
+							}}
+						>
+							<option value="all">All categories</option>
+							{#each categories as category (category.id)}
+								<option value={category.id}>{category.name}</option>
+							{/each}
+						</select>
+						<select aria-label="Sort" bind:value={sortOrder}>
+							<option value="az">Name (A–Z)</option>
+							<option value="za">Name (Z–A)</option>
+						</select>
+						<select aria-label="Availability" bind:value={statusFilter}>
+							<option value="all">Any availability</option>
+							<option value="in-stock">Available</option>
+							<option value="low-stock">Running low</option>
+							<option value="out-of-stock">None available</option>
+						</select>
+						<label class="datef" title="See what is free on a future day">
+							<Clock size={15} />
+							<input type="date" aria-label="Show availability for a date" value={availabilityDate} onchange={(e) => applyAvailabilityDate(e.currentTarget.value)} />
+						</label>
+						{#if canManage}
+							<button type="button" class="btn" onclick={() => { selecting = !selecting; if (!selecting) selectedIds = []; }}>{selecting ? 'Done' : 'Select'}</button>
 						{/if}
+						<button type="button" class="btn" title="Download this list as a spreadsheet" onclick={() => (showExportModal = true)} disabled={isExporting}><Download size={16} />Download</button>
 					</div>
 
+					{#if availabilityDate || selectedCategory || statusFilter !== 'all' || (requiredFilter !== 'all' && activeTab !== 'required-items')}
+						<p class="s" style="margin:-2px 0 10px">
+							{#if availabilityDate}Showing what is free on {formatDate(availabilityDate)}.{/if}
+							<button type="button" class="link" style="font-size:12px" onclick={() => { query = ''; selectedCategory = null; requiredFilter = 'all'; statusFilter = 'all'; applyAvailabilityDate(''); }}>Clear filters</button>
+						</p>
+					{/if}
+
+					{#if canManage && selecting}
+						<div class="bulk">
+							<b>{selectedIds.length} selected</b>
+							<button type="button" class="btn sm" disabled={!selectedIds.length || loading} onclick={() => markRequiredSelected(!allSelectedAreRequired)}>{allSelectedAreRequired && selectedIds.length ? 'Remove required' : 'Mark as required'}</button>
+							<button type="button" class="btn sm" disabled={!selectedIds.length || loading} onclick={archiveSelected}>Archive</button>
+							<button type="button" class="btn sm danger" disabled={!selectedIds.length || loading} onclick={deleteSelected}>Remove</button>
+							<button type="button" class="link" onclick={() => { selecting = false; selectedIds = []; }}>Clear selection</button>
+						</div>
+					{/if}
+
 					{#if displayItems.length === 0}
-						<div class="flex items-center justify-center bg-gray-50" style="min-height: 600px;">
-							<div class="px-4 text-center">
-								<div
-									class="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-pink-100"
-								>
-									<svg
-										class="h-8 w-8 text-pink-600"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"
-										/>
-									</svg>
-								</div>
-								<h3 class="mt-6 text-lg font-semibold text-gray-900">No items found</h3>
-								<p class="mx-auto mt-2 max-w-sm text-sm text-gray-600">
-									{#if selectedCategory}
-										No items in this category. Try selecting a different category or clear the
-										filter.
-									{:else if query}
-										No items match your search. Try adjusting your search terms.
-									{:else}
-										Get started by adding your first inventory item to begin tracking your stock.
-									{/if}
-								</p>
-								{#if !selectedCategory && !query}
-									{#if canManage}
-									<button
-										onclick={openAddItemModal}
-										class="mt-6 inline-flex items-center gap-2 rounded-lg bg-pink-600 px-5 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-pink-700 focus:ring-2 focus:ring-pink-500 focus:ring-offset-2 focus:outline-none"
-									>
-										<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												stroke-width="2"
-												d="M12 4v16m8-8H4"
-											/>
-										</svg>
-										Add Your First Item
-									</button>
-									{/if}
-								{/if}
-								{#if selectedCategory}
-									<button
-										onclick={clearCategoryFilter}
-										class="mt-4 inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors hover:bg-gray-50 focus:ring-2 focus:ring-pink-500 focus:ring-offset-2 focus:outline-none"
-									>
-										Clear Filter
-									</button>
-								{/if}
-							</div>
+						<div class="tw">
+							<p class="empty">
+								{#if query}Nothing matches “{query}”. Try another name.{:else if selectedCategory || statusFilter !== 'all'}No equipment match these filters.{:else}No equipment yet.{/if}
+							</p>
+							{#if canManage && !query && !selectedCategory && statusFilter === 'all'}
+								<p style="text-align:center;margin:-20px 0 28px"><button type="button" class="btn primary" onclick={openAddItemModal}><Plus size={16} />Add new equipment</button></p>
+							{/if}
 						</div>
 					{:else}
-						<!-- Bulk Actions Banner -->
-						{#if canManage && selectedIds.length > 0}
-							<div class="m-4 flex items-center justify-between rounded-lg bg-pink-50 border border-pink-200 px-4 py-3 shadow-xs animate-fadeIn">
-								<div class="flex items-center gap-2">
-									<span class="text-xs font-semibold text-pink-700 sm:text-sm">
-										{selectedIds.length} item{selectedIds.length > 1 ? 's' : ''} selected
-									</span>
-									<button
-										onclick={() => selectedIds = []}
-										class="text-[11px] sm:text-xs text-pink-500 hover:text-pink-700 font-semibold underline cursor-pointer"
-									>
-										Clear selection
-									</button>
-								</div>
-								<div class="relative">
-									<button
-										onclick={() => (bulkActionMenuOpen = !bulkActionMenuOpen)}
-										disabled={loading}
-										class="inline-flex items-center gap-1.5 rounded-lg bg-gray-800 px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-white shadow-xs transition-colors hover:bg-gray-900 focus:outline-hidden disabled:opacity-50 cursor-pointer"
-									>
-										Bulk Actions
-										<svg class="h-3 w-3 transition-transform {bulkActionMenuOpen ? 'rotate-180' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-											<path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
-										</svg>
-									</button>
-
-									{#if bulkActionMenuOpen}
-										<!-- svelte-ignore a11y_no_static_element_interactions -->
-										<div
-											class="absolute right-0 top-full z-50 mt-1.5 w-56 rounded-lg border border-gray-200 bg-white py-1.5 shadow-lg"
-											onmouseleave={() => (bulkActionMenuOpen = false)}
-										>
-											<button
-												onclick={archiveSelected}
-												disabled={loading}
-												class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-gray-700 hover:bg-amber-50 hover:text-amber-700 disabled:opacity-50 cursor-pointer"
-											>
-												<svg class="h-4 w-4 text-amber-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-													<path stroke-linecap="round" stroke-linejoin="round" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8l1 12a2 2 0 002 2h8a2 2 0 002-2l1-12" />
-												</svg>
-												Archive Selected
-											</button>
-											<button
-												onclick={() => markRequiredSelected(!allSelectedAreRequired)}
-												disabled={loading}
-												class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-gray-700 {allSelectedAreRequired ? 'hover:bg-gray-100' : 'hover:bg-purple-50 hover:text-purple-700'} disabled:opacity-50 cursor-pointer"
-											>
-												{#if allSelectedAreRequired}
-													<svg class="h-4 w-4 text-gray-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-														<path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z" />
-													</svg>
-													Unmark as Required
-												{:else}
-													<svg class="h-4 w-4 text-purple-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-														<path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z" />
-													</svg>
-													Mark as Required
-												{/if}
-											</button>
-											<div class="my-1 border-t border-gray-100"></div>
-											<button
-												onclick={() => { bulkActionMenuOpen = false; deleteSelected(); }}
-												disabled={loading}
-												class="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
-											>
-												<svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-													<path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-												</svg>
-												Remove Selected
-											</button>
-										</div>
-									{/if}
-								</div>
-							</div>
-						{/if}
-
-						<!-- Mobile Select All Bar -->
-						{#if canManage}
-						<div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5 sm:hidden">
-							<label class="flex items-center gap-2.5 text-xs font-semibold text-gray-700 cursor-pointer select-none">
-								<input
-									type="checkbox"
-									class="h-4 w-4 rounded border-gray-300 text-pink-600 focus:ring-pink-500"
-									checked={isAllPageSelected}
-									onchange={toggleSelectAll}
-								/>
-								Select All
-							</label>
-						</div>
-						{/if}
-
-						<!-- Mobile card list — hidden on sm+ -->
-						<div class="divide-y divide-gray-100 sm:hidden">
-							{#each displayItems as item, i}
-								{@const status = getItemStatus(item)}
-								<div class="relative flex items-center px-4 py-3 hover:bg-gray-50 {selectedIds.includes(item.id) ? 'bg-pink-50/20' : ''}">
-									{#if canManage}
-									<div class="mr-2">
-										<input
-											type="checkbox"
-											class="h-4 w-4 rounded border-gray-300 text-pink-600 focus:ring-pink-500 cursor-pointer"
-											checked={selectedIds.includes(item.id)}
-											onchange={() => toggleSelection(item.id)}
-											onclick={(e) => e.stopPropagation()}
-										/>
-									</div>
-									{/if}
-									<button
-										class="flex-1 min-w-0 text-left transition-colors"
-										onclick={() => openModal(item)}
-									>
-										<div class="flex items-center gap-3">
-											<span
-												class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-100 text-xs font-semibold text-gray-600"
-											>
-												{(currentPage - 1) * PAGE_SIZE + i + 1}
-											</span>
-											<div
-												class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100"
-											>
-												{#if item.picture}
-													<img
-														src={item.picture}
-														alt={item.name}
-														class="h-full w-full object-cover"
-														loading="lazy"
-													/>
-												{:else}
-													<ItemImagePlaceholder size="sm" />
-												{/if}
-											</div>
-											<div class="min-w-0 flex-1">
-												<p class="line-clamp-2 text-sm font-semibold text-gray-900">{item.name}</p>
-												<p class="truncate text-xs text-gray-500">
-													{formatSpecification(item.specification) || item.category}
-												</p>
-												<div class="mt-1 flex flex-wrap items-center gap-1">
-													{#if item.isrequired}
-														<span
-															class="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800"
-															>Required</span
-														>
-													{/if}
-													<span
-														class="rounded bg-blue-100 px-1.5 py-0.5 text-[11px] font-semibold text-blue-800"
-														>{item.category}</span
-													>
-													{#if status === 'Out of Stock'}
-														<span
-															class="inline-flex items-center gap-1 rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-semibold text-red-700 ring-1 ring-red-600/10"
-														>
-															<span class="h-1.5 w-1.5 rounded-full bg-red-500"></span>
-															None available
-														</span>
-													{:else if status === 'Low Stock'}
-														<span
-															class="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-600/20"
-														>
-															<span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>
-															Running low
-														</span>
-													{:else}
-														<span
-															class="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-600/10"
-														>
-															<span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-															In Stock
-														</span>
-													{/if}
-													<span class="w-full text-xs text-gray-600"
-														><span class="font-semibold text-gray-900">{item.available ?? getCurrentCount(item.quantity, item.donations ?? 0)}</span> available of {item.currentCount ?? getCurrentCount(item.quantity, item.donations ?? 0)}{#if (item.released ?? 0) > 0} · {item.released} borrowed{/if}</span
-													>
-												</div>
-											</div>
-											<svg
-												class="h-4 w-4 shrink-0 text-gray-300"
-												fill="none"
-												stroke="currentColor"
-												viewBox="0 0 24 24"
-											>
-												<path
-													stroke-linecap="round"
-													stroke-linejoin="round"
-													stroke-width="2"
-													d="M9 5l7 7-7 7"
-												/>
-											</svg>
-										</div>
-									</button>
-								</div>
-							{/each}
-						</div>
-
-						<!-- Desktop table — hidden on mobile -->
-						<div class="hidden overflow-x-auto sm:block" style="min-height: 600px;">
-							<table class="min-w-full divide-y divide-gray-200">
-								<thead class="bg-gray-50">
+						<div class="tw">
+							<table>
+								<colgroup><col style="width:38%" /><col style="width:14%" /><col style="width:26%" /><col style="width:18%" /><col style="width:36px" /></colgroup>
+								<thead>
 									<tr>
-										{#if canManage}
-										<th class="w-10 px-6 py-3 text-left">
-											<input
-												type="checkbox"
-												class="h-4 w-4 rounded border-gray-300 text-pink-600 focus:ring-pink-500 cursor-pointer"
-												checked={isAllPageSelected}
-												onchange={toggleSelectAll}
-											/>
+										<th>
+											{#if canManage && selecting}
+												<span class="who"><input type="checkbox" checked={isAllPageSelected} onchange={toggleSelectAll} aria-label="Select all on this page" />Equipment</span>
+											{:else}Equipment{/if}
 										</th>
-										{/if}
-										<th
-											class="px-6 py-3 text-left text-xs font-medium tracking-wider text-gray-500 uppercase"
-											>Item Name</th
-										>
-										<th
-											class="px-6 py-3 text-center text-xs font-medium tracking-wider text-gray-500 uppercase"
-											>Category</th
-										>
-										<th
-											class="px-6 py-3 text-center text-xs font-medium tracking-wider text-gray-500 uppercase"
-											>Specification</th
-										>
-										<th
-											class="px-6 py-3 text-center text-xs font-medium tracking-wider text-gray-500 uppercase"
-											>Stock</th
-										>
-
-										<th
-											class="px-6 py-3 text-right text-xs font-medium tracking-wider text-gray-500 uppercase"
-											>Actions</th
-										>
+										<th>Category</th>
+										<th>On the shelf</th>
+										<th>Status</th>
+										<th></th>
 									</tr>
 								</thead>
-								<tbody class="divide-y divide-gray-200 bg-white">
-									{#each displayItems as item, i}
+								<tbody>
+									{#each displayItems as item (item.id)}
 										{@const status = getItemStatus(item)}
+										{@const stock = stockOf(item)}
+										{@const free = freeOnSelectedDate(item)}
 										<tr
-											class="cursor-pointer transition-colors hover:bg-gray-50 {selectedIds.includes(item.id) ? 'bg-pink-50/20' : ''}"
-											onclick={() => openModal(item)}
+											class="r {status === 'Out of Stock' ? 'tone-red' : ''} {selectedIds.includes(item.id) ? 'sel' : ''}"
+											tabindex="0"
+											onclick={() => (selecting && canManage ? toggleSelection(item.id) : openModal(item))}
+											onkeydown={(e) => { if (e.key === 'Enter') openModal(item); }}
 										>
-											{#if canManage}
-											<td class="px-6 py-4 whitespace-nowrap" onclick={(e) => e.stopPropagation()}>
-												<input
-													type="checkbox"
-													class="h-4 w-4 rounded border-gray-300 text-pink-600 focus:ring-pink-500 cursor-pointer"
-													checked={selectedIds.includes(item.id)}
-													onchange={() => toggleSelection(item.id)}
-												/>
-											</td>
-											{/if}
-											<td class="px-6 py-4 whitespace-nowrap">
-												<div class="flex items-center gap-3">
-													<span
-														class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-100 text-xs font-semibold text-gray-700"
-														>{(currentPage - 1) * PAGE_SIZE + i + 1}</span
-													>
-													<div
-														class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-gray-100"
-													>
+											<td data-l="Equipment">
+												<div class="who">
+													{#if canManage && selecting}
+														<input type="checkbox" checked={selectedIds.includes(item.id)} onclick={(e) => e.stopPropagation()} onchange={() => toggleSelection(item.id)} aria-label="Select {item.name}" />
+													{/if}
+													<span class="eph" style="--s:40px">
 														{#if item.picture}
-															<img
-																src={item.picture}
-																alt={item.name}
-																class="h-full w-full object-cover"
-																loading="lazy"
-															/>
+															<img src={sizedItemImage(item.picture, 96)} alt="" loading="lazy" />
 														{:else}
 															<ItemImagePlaceholder size="sm" />
 														{/if}
-													</div>
-													<div class="flex flex-col gap-0.5">
-														{#if item.isrequired}
-															<span
-																class="inline-flex w-fit items-center gap-1 rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-purple-800 uppercase ring-1 ring-purple-200"
-															>
-																<svg class="h-2.5 w-2.5" fill="currentColor" viewBox="0 0 20 20"
-																	><path
-																		d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"
-																	/></svg
-																>
-																required
-															</span>
-														{/if}
-														<div class="max-w-xs text-sm font-medium wrap-break-word text-gray-900">{item.name}</div>
+													</span>
+													<div>
+														<span class="b">{item.name}</span>
+														<span class="s">{formatSpecification(item.specification) || '—'}{item.isrequired ? ' · Required' : ''}</span>
 													</div>
 												</div>
 											</td>
-											<td class="px-6 py-4 whitespace-nowrap text-center">
-												<span
-													class="inline-flex rounded-full bg-blue-100 px-2.5 py-1 text-xs font-semibold text-blue-800"
-													>{item.category}</span
-												>
-											</td>
-											<td class="px-6 py-4 text-sm text-gray-700 text-center">{formatSpecification(item.specification) || '—'}</td>
-											<td class="px-6 py-4 text-sm text-center" onclick={(e) => e.stopPropagation()}>
-												<!-- Worded counts, so nobody has to guess what each number means. -->
-												<div class="flex flex-col items-center gap-1.5">
-													<p class="text-sm text-gray-700">
-														<span class="font-bold text-gray-900">{stockOf(item).onShelf}</span> available
-														<span class="text-gray-400">of {stockOf(item).total}</span>
-														{#if status === 'Out of Stock'}
-															<span class="ml-1 inline-flex rounded-full bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700 ring-1 ring-red-600/15">None available</span>
-														{:else if status === 'Low Stock'}
-															<span class="ml-1 inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-600/20" title="At or below the reorder level of {item.reorderLevel}">Running low</span>
-														{/if}
-														{#if (item.underRepair ?? 0) > 0}
-															<span class="ml-1 text-xs text-gray-500">· {item.underRepair} in repair</span>
-														{/if}
-													</p>
-													<div class="flex flex-wrap items-center justify-center gap-1.5 text-xs font-semibold">
-														{#if stockOf(item).onLoan > 0}
-															<button
-																type="button"
-																onclick={() => openBorrowersModal(item)}
-																class="inline-flex min-h-8 items-center gap-1 rounded-lg bg-blue-50 px-2.5 text-blue-700 ring-1 ring-blue-600/15 hover:bg-blue-100"
-															>
-																{stockOf(item).onLoan} borrowed · see who
-															</button>
-														{/if}
-														<!-- Units handed over that the count could not account for. -->
-														{#if (item.stockDiscrepancy ?? 0) > 0}
-															{#if canManage}
-																<button
-																	type="button"
-																	onclick={() => openReconcileModal(item)}
-																	class="inline-flex min-h-8 items-center gap-1 rounded-lg bg-rose-50 px-2.5 text-rose-700 ring-1 ring-rose-600/20 hover:bg-rose-100"
-																	title="More units were handed over than the count showed. Count the shelf and fix the number."
-																>
-																	{item.stockDiscrepancy} not on shelf · fix count
-																</button>
-															{:else}
-																<span
-																	class="inline-flex min-h-8 items-center rounded-lg bg-rose-50 px-2.5 text-rose-700 ring-1 ring-rose-600/20"
-																	title="More units were handed over than the count showed. The custodian will recount."
-																>
-																	{item.stockDiscrepancy} not on shelf
-																</span>
-															{/if}
-														{/if}
-														<!-- Free on the chosen day, which differs from shelf stock. -->
-														{#if freeOnSelectedDate(item) !== null}
-															{@const free = freeOnSelectedDate(item)}
-															{@const delayed = delayedOnSelectedDate(item)}
-															<span class="inline-flex min-h-8 items-center rounded-lg px-2.5 ring-1 {free && free > 0 ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/15' : 'bg-red-50 text-red-700 ring-red-600/15'}">
-																{free} free on that day
-															</span>
-															{#if delayed > 0}
-																<span class="inline-flex min-h-8 items-center rounded-lg bg-amber-50 px-2.5 text-amber-700 ring-1 ring-amber-600/15" title="Still out from an earlier booking and may not be back in time">
-																	{delayed} may be late
-																</span>
-															{/if}
-														{/if}
-													</div>
-												</div>
-											</td>
-
-											<!-- Actions cell -->
-											<td
-												class="px-4 py-4 text-right whitespace-nowrap"
-												onclick={(e) => e.stopPropagation()}
-											>
-												{#if canManage}
-												<ActionMenu
-													align="right"
-													triggerLabel="Item actions"
-													items={[
-														{
-															label: item.isrequired ? 'Remove Required' : 'Mark Required',
-															icon: Star,
-															variant: 'purple',
-															action: () => togglerequiredStatus(item)
-														},
-														{
-															label: 'Adjust Count',
-															icon: Sliders,
-															variant: 'default',
-															action: () => openAdjustStock(item)
-														},
-														{
-															label: 'Edit Item',
-															icon: Edit,
-															variant: 'default',
-															action: () => editItem(item)
-														},
-														{
-															label: 'Archive',
-															icon: Archive,
-															variant: 'warning',
-															action: () => archiveItem(item)
-														},
-														{
-															label: 'Remove',
-															icon: Trash2,
-															variant: 'danger',
-															action: () => deleteItem(item)
-														}
-													]}
-												/>
-												{:else}
-												<button
-													type="button"
-													onclick={() => openModal(item)}
-													class="inline-flex min-h-9 items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
-												>
-													View
-												</button>
+											<td data-l="Category">{item.category}</td>
+											<td data-l="On the shelf">
+												<span class="b">{stock.onShelf}</span>
+												<span class="s" style="display:inline">of {stock.total}{stock.onLoan ? ` · ${stock.onLoan} borrowed` : ''}</span>
+												{#if (item.stockDiscrepancy ?? 0) > 0}
+													<span class="s c-red">{item.stockDiscrepancy} not on the shelf · count it again</span>
+												{/if}
+												{#if free !== null}
+													<span class="s {free > 0 ? '' : 'c-red'}">{free} free on that day{delayedOnSelectedDate(item) > 0 ? ` · ${delayedOnSelectedDate(item)} may be late` : ''}</span>
 												{/if}
 											</td>
+											<td data-l="Status">
+												<span class="badge {status === 'Out of Stock' ? 't-red' : status === 'Low Stock' ? 't-amber' : status === 'Archived' ? 't-gray' : 't-green'}">{statusText(status)}</span>
+											</td>
+											<td class="chev"><ChevronRight size={16} /></td>
 										</tr>
 									{/each}
 								</tbody>
 							</table>
+							<div class="foot">
+								<span>Showing {(currentPage - 1) * PAGE_SIZE + 1}–{(currentPage - 1) * PAGE_SIZE + displayItems.length} of {sortedItems.length} · none available first · click a row for the full details</span>
+								{#if totalPages > 1}
+									<span class="pages">
+										<button type="button" disabled={currentPage < 2} aria-label="Previous page" onclick={() => (currentPage -= 1)}><ChevronLeft size={14} /></button>
+										{#each pageButtons as p, k (k)}
+											{#if p === 0}<span class="gap">…</span>{:else}<button type="button" class={p === currentPage ? 'on' : ''} onclick={() => (currentPage = p)}>{p}</button>{/if}
+										{/each}
+										<button type="button" disabled={currentPage >= totalPages} aria-label="Next page" onclick={() => (currentPage += 1)}><ChevronRight size={14} /></button>
+									</span>
+								{/if}
+							</div>
 						</div>
-
-						<!-- Pagination -->
-						{#if totalPages > 1}
-							<Pagination
-								{currentPage}
-								{totalPages}
-								totalItems={sortedItems.length}
-								itemsPerPage={PAGE_SIZE}
-								onPageChange={(p) => {
-									currentPage = p;
-								}}
-							/>
-						{/if}
 					{/if}
-				</div>
 				{/if}
 			{:else if activeTab === 'counts'}
 				<StockCountPanel
@@ -5127,541 +4104,104 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 				{#if categoriesTabLoading}
 					<InventorySkeletonLoader view="categories" />
 				{:else}
-					<!-- Categories View -->
-					<div class="p-4 sm:p-6">
-					<div class="mb-4 flex flex-col gap-3">
-						<div class="flex items-center justify-between gap-3">
-							<h3 class="text-base font-semibold text-gray-900 sm:text-lg">Item Categories</h3>
-							{#if canManage}
-							<button
-								onclick={() => (showCategoryModal = true)}
-								class="inline-flex shrink-0 items-center rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 sm:px-4 sm:py-2 sm:text-sm"
-								disabled={loading}
-							>
-								<svg
-									class="mr-1.5 h-3.5 w-3.5"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M12 4v16m8-8H4"
-									/>
-								</svg>
-								Add Category
-							</button>
-							{/if}
-						</div>
-						<!-- Search + Sort row -->
-						<div class="flex gap-2">
-							<div class="relative flex-1">
-								<input
-									type="text"
-									placeholder="Search categories..."
-									bind:value={query}
-									class="w-full rounded-lg border border-gray-300 py-2 pr-3 pl-9 text-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-								/>
-								<svg
-									class="absolute top-2.5 left-3 h-4 w-4 text-gray-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-									/>
-								</svg>
-							</div>
-							<select
-								bind:value={sortOrder}
-								class="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-							>
-								<option value="az">A – Z</option>
-								<option value="za">Z – A</option>
-							</select>
-						</div>
+					<div class="tools">
+						<label class="search">
+							<Search size={16} />
+							<input type="search" placeholder="Search categories" bind:value={query} aria-label="Search categories" />
+						</label>
+						<select aria-label="Sort" bind:value={sortOrder}>
+							<option value="az">A – Z</option>
+							<option value="za">Z – A</option>
+						</select>
+						{#if canManage}
+							<button type="button" class="btn" onclick={() => (showCategoryModal = true)} disabled={loading}><Plus size={16} />Add category</button>
+						{/if}
 					</div>
-
 					{#if displayCategories.length === 0}
-						<div class="py-12 text-center">
-							<svg
-								class="mx-auto h-24 w-24 text-pink-600"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"
-								/>
-							</svg>
-							<h3 class="mt-4 text-lg font-medium text-gray-900">No categories yet</h3>
-							<p class="mt-2 text-sm text-gray-500">
-								Get started by creating your first category to organize your inventory items.
-							</p>
-							<button
-								onclick={() => (showCategoryModal = true)}
-								class="mt-4 inline-flex items-center rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
-							>
-								<svg class="mr-2 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M12 4v16m8-8H4"
-									/>
-								</svg>
-								Add Your First Category
-							</button>
-						</div>
+						<div class="tw"><p class="empty">{query ? `Nothing matches “${query}”. Try another name.` : 'No categories yet.'}</p></div>
 					{:else}
-						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-							{#each displayCategories as category}
-								<div
-									onclick={() => openCategory(category)}
-									onkeydown={(e) => {
-										if (e.key === 'Enter' || e.key === ' ') {
-											e.preventDefault();
-											openCategory(category);
-										}
-									}}
-									role="button"
-									tabindex="0"
-									aria-label={`Open category ${category.name}`}
-									class="relative cursor-pointer rounded-lg border border-gray-200 p-3 transition-all hover:border-emerald-500 hover:shadow-md sm:p-4"
-								>
-									<div class="flex items-center justify-between gap-2">
-										<div class="min-w-0 flex-1">
-											<h4 class="truncate text-sm font-semibold text-gray-900 sm:text-base">
-												{category.name}
-											</h4>
-											<p class="mt-0.5 text-xs text-gray-500">{category.itemCount} items</p>
-											{#if category.description}
-												<p class="mt-0.5 truncate text-xs text-gray-400">{category.description}</p>
-											{/if}
-										</div>
-										<div class="flex shrink-0 items-center gap-2">
-											{#if category.picture}
-												<img
-													src={category.picture}
-													alt={category.name}
-													class="h-9 w-9 rounded-full object-cover sm:h-10 sm:w-10"
-												/>
-											{:else}
-												<span
-													class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-gray-100 text-gray-600 sm:h-10 sm:w-10"
-												>
-													<svg
-														class="h-4 w-4 sm:h-5 sm:w-5"
-														fill="none"
-														stroke="currentColor"
-														viewBox="0 0 24 24"
-													>
-														<path
-															stroke-linecap="round"
-															stroke-linejoin="round"
-															stroke-width="2"
-															d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"
-														/>
-													</svg>
-												</span>
-											{/if}
-											<!-- Ellipsis Menu -->
-											{#if canManage}
-											<div class="relative">
-												<button
-													onclick={(e) => toggleDropdown(category.id, e)}
-													class="rounded-full p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
-													aria-label="Category options"
-												>
-													<svg class="h-5 w-5" fill="currentColor" viewBox="0 0 24 24">
-														<path
-															d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"
-														/>
-													</svg>
-												</button>
-												{#if openDropdownId === category.id}
-													<div
-														class="ring-opacity-5 absolute right-0 z-30 mt-2 w-48 origin-top-right rounded-lg bg-white shadow-lg ring-1 ring-black"
-													>
-														<div class="py-1">
-															<button
-																onclick={(e) => openEditCategory(category, e)}
-																class="flex w-full items-center gap-3 px-4 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-gray-100"
-															>
-																<svg
-																	class="h-4 w-4 text-gray-500"
-																	fill="none"
-																	stroke="currentColor"
-																	viewBox="0 0 24 24"
-																>
-																	<path
-																		stroke-linecap="round"
-																		stroke-linejoin="round"
-																		stroke-width="2"
-																		d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-																	/>
-																</svg>
-																Edit Category
-															</button>
-															<button
-																onclick={(e) => deleteCategory(category, e)}
-																class="flex w-full items-center gap-3 px-4 py-2 text-left text-sm transition-colors {category.itemCount >
-																0
-																	? 'cursor-not-allowed text-gray-400'
-																	: 'text-red-600 hover:bg-red-50'}"
-																disabled={category.itemCount > 0}
-															>
-																<svg
-																	class="h-4 w-4"
-																	fill="none"
-																	stroke="currentColor"
-																	viewBox="0 0 24 24"
-																>
-																	<path
-																		stroke-linecap="round"
-																		stroke-linejoin="round"
-																		stroke-width="2"
-																		d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-																	/>
-																</svg>
-																Delete Category
-																{#if category.itemCount > 0}
-																	<span class="ml-auto text-xs">(has items)</span>
-																{/if}
-															</button>
-														</div>
-													</div>
-												{/if}
-											</div>
-											{/if}
-										</div>
-									</div>
-								</div>
-							{/each}
+						<div class="tw">
+							<table>
+								<colgroup><col style="width:40%" /><col style="width:18%" /><col style="width:18%" /><col style="width:18%" /><col style="width:36px" /></colgroup>
+								<thead><tr><th>Category</th><th>Equipment</th><th>Pieces</th><th>Running low</th><th></th></tr></thead>
+								<tbody>
+									{#each displayCategories as category (category.id)}
+										{@const cs = categoryStats(category)}
+										<tr class="r" tabindex="0" onclick={() => (panelCategory = category)} onkeydown={(e) => { if (e.key === 'Enter') panelCategory = category; }}>
+											<td data-l="Category">
+												<div class="who">
+													<span class="thumb">{#if category.picture}<img src={category.picture} alt="" />{:else}<Tag size={16} />{/if}</span>
+													<div><span class="b">{category.name}</span>{#if category.description}<span class="s">{category.description}</span>{/if}</div>
+												</div>
+											</td>
+											<td data-l="Equipment">{category.itemCount}</td>
+											<td data-l="Pieces">{cs.pieces.toLocaleString()}</td>
+											<td data-l="Running low">{#if cs.low}<span class="c-amber b">{cs.low}</span>{:else}0{/if}</td>
+											<td class="chev"><ChevronRight size={16} /></td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+							<div class="foot"><span>Showing {displayCategories.length} of {categories.length} · click a row for the full details</span></div>
 						</div>
 					{/if}
-				</div>
 
-				<!-- Category Creation Modal -->
-				{#if showCategoryModal}
-					<div class="fixed inset-0 z-50 overflow-y-auto">
-						<div
-							class="fixed inset-0 bg-black/40 backdrop-blur-sm"
-							role="button"
-							tabindex="0"
-							aria-label="Close add category modal"
-							onclick={() => (showCategoryModal = false)}
-							onkeydown={(e) => {
-								if (e.key === 'Enter' || e.key === ' ') {
-									e.preventDefault();
-									showCategoryModal = false;
-								}
-							}}
-						></div>
-						<div class="flex min-h-full items-end justify-center p-0 sm:items-center sm:p-4">
-							<div
-								class="relative z-50 w-full max-w-md rounded-t-2xl border border-gray-100 bg-white shadow-2xl sm:rounded-2xl"
-							>
-								<div class="border-b border-gray-200 px-4 py-3 sm:px-5 sm:py-4">
-									<h3 class="text-base font-semibold text-gray-900 sm:text-lg">Add New Category</h3>
-									<p class="mt-1 text-xs text-gray-500">
-										Create a category to organize inventory items.
-									</p>
-								</div>
-								<div class="max-h-[70vh] overflow-y-auto px-4 py-3 sm:px-5 sm:py-4">
-									<form onsubmit={handleCreateCategory} class="space-y-3">
-										<div>
-											<label for="categoryName" class="block text-sm font-medium text-gray-700"
-												>Category Name *</label
-											>
-											<input
-												type="text"
-												id="categoryName"
-												bind:value={newCategoryName}
-												required
-												class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-												placeholder="e.g., Cookware"
-											/>
-										</div>
-										<div>
-											<label
-												for="categoryDescription"
-												class="block text-sm font-medium text-gray-700">Description</label
-											>
-											<input
-												type="text"
-												id="categoryDescription"
-												bind:value={newCategoryDescription}
-												class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-												placeholder="Optional description"
-											/>
-										</div>
-										<div>
-											<label
-												for="categoryImageInput"
-												class="mb-2 block text-sm font-medium text-gray-700">Category Image</label
-											>
-											<div
-												class="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 p-2.5"
-											>
-												<button
-													type="button"
-													onclick={() => categoryPictureInput?.click()}
-													class="inline-flex items-center gap-1.5 rounded-lg bg-pink-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-pink-700"
-													disabled={uploadingCategoryImage || loading}
-												>
-													{#if uploadingCategoryImage}
-														<div
-															class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
-														></div>
-													{:else}
-														<svg
-															class="h-4 w-4"
-															fill="none"
-															stroke="currentColor"
-															viewBox="0 0 24 24"
-															><path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																stroke-width="2"
-																d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V7M16 3l-4 4-4-4"
-															/></svg
-														>
-													{/if}
-													Upload Image
-												</button>
-												<span class="min-w-0 flex-1 truncate text-xs text-gray-600"
-													>{newCategoryPictureFile
-														? newCategoryPictureFile.name
-														: 'No file chosen'}</span
-												>
-												{#if newCategoryPicture}
-													<img
-														src={newCategoryPicture}
-														alt="preview"
-														class="h-14 w-14 rounded-lg border border-gray-200 object-cover"
-													/>
-													<button
-														type="button"
-														onclick={() => {
-															try {
-																URL.revokeObjectURL(newCategoryPicture);
-															} catch (e) {}
-															newCategoryPicture = '';
-															newCategoryPictureFile = null;
-														}}
-														class="text-xs text-red-500 hover:text-red-700 sm:text-sm"
-														>Remove</button
-													>
-												{/if}
-												<input
-													id="categoryImageInput"
-													type="file"
-													accept="image/*"
-													onchange={handleCategoryPictureChange}
-													bind:this={categoryPictureInput}
-													class="hidden"
-												/>
-											</div>
-										</div>
-										<div class="flex flex-col-reverse gap-1.5 pt-1.5 sm:flex-row sm:justify-end">
-											<button
-												type="button"
-												onclick={() => {
-													showCategoryModal = false;
-													newCategoryName = '';
-													newCategoryDescription = '';
-													if (newCategoryPicture && newCategoryPicture.startsWith('blob:')) {
-														try {
-															URL.revokeObjectURL(newCategoryPicture);
-														} catch (e) {}
-													}
-													newCategoryPicture = '';
-													newCategoryPictureFile = null;
-												}}
-												class="inline-flex min-w-27 items-center justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
-											>
-												Cancel
-											</button>
-											<button
-												type="submit"
-												class="inline-flex min-w-27 items-center justify-center rounded-md bg-pink-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-pink-700"
-												disabled={loading}
-											>
-												Create Category
-											</button>
-										</div>
-									</form>
-								</div>
-							</div>
-						</div>
-					</div>
-				{/if}
+				<SidePanel open={!!panelCategory} title={panelCategory?.name ?? ''} tone="pink" onclose={() => (panelCategory = null)}>
+					{#snippet media()}<span class="picon"><Tag size={24} /></span>{/snippet}
+					{#snippet subtitle()}{#if panelCategory}{@const cs = categoryStats(panelCategory)}{panelCategory.itemCount} equipment · {cs.pieces.toLocaleString()} pieces{/if}{/snippet}
+					{#if panelCategory}
+						{@const cs = categoryStats(panelCategory)}
+						<section>
+							<h4>In this category</h4>
+							<dl class="pfacts">
+								<div><dt>Equipment</dt><dd>{panelCategory.itemCount}</dd></div>
+								<div><dt>Pieces</dt><dd>{cs.pieces.toLocaleString()}</dd></div>
+								<div><dt>Running low</dt><dd class={cs.low ? 'c-amber' : ''}>{cs.low}</dd></div>
+							</dl>
+							{#if panelCategory.description}<p class="pnote" style="margin-top:12px">{panelCategory.description}</p>{/if}
+							<p class="pnote" style="margin-top:12px"><button type="button" class="link" onclick={() => { const c = panelCategory; panelCategory = null; if (c) openCategory(c); }}>See its equipment</button></p>
+						</section>
+					{/if}
+					{#snippet footer()}
+						{#if canManage && panelCategory}
+							<button type="button" class="btn primary" onclick={(e) => { const c = panelCategory; panelCategory = null; if (c) openEditCategory(c, e); }}>Edit category</button>
+							<button type="button" class="btn danger" disabled={panelCategory.itemCount > 0} title={panelCategory.itemCount > 0 ? 'Move or remove its equipment first' : undefined} onclick={(e) => { const c = panelCategory; panelCategory = null; if (c) deleteCategory(c, e); }}>Delete category</button>
+						{:else}
+							<button type="button" class="btn" onclick={() => (panelCategory = null)}>Close</button>
+						{/if}
+					{/snippet}
+				</SidePanel>
 
-				<!-- Category Edit Modal -->
-				{#if showEditCategoryModal && editingCategory}
-					<div class="fixed inset-0 z-50 overflow-y-auto">
-						<div
-							class="fixed inset-0 bg-black/40 backdrop-blur-sm"
-							role="button"
-							tabindex="0"
-							aria-label="Close edit category modal"
-							onclick={() => (showEditCategoryModal = false)}
-							onkeydown={(e) => {
-								if (e.key === 'Enter' || e.key === ' ') {
-									e.preventDefault();
-									showEditCategoryModal = false;
-								}
-							}}
-						></div>
-						<div class="flex min-h-full items-end justify-center p-0 sm:items-center sm:p-4">
-							<div
-								class="relative z-50 w-full max-w-md rounded-t-2xl border border-gray-100 bg-white shadow-2xl sm:rounded-2xl"
-							>
-								<div class="border-b border-gray-200 px-4 py-3 sm:px-5 sm:py-4">
-									<h3 class="text-base font-semibold text-gray-900 sm:text-lg">Edit Category</h3>
-									<p class="mt-1 text-xs text-gray-500">Update category details and media.</p>
-								</div>
-								<div class="max-h-[70vh] overflow-y-auto px-4 py-3 sm:px-5 sm:py-4">
-									<form onsubmit={handleEditCategory} class="space-y-3">
-										<div>
-											<label for="editCategoryName" class="block text-sm font-medium text-gray-700"
-												>Category Name *</label
-											>
-											<input
-												type="text"
-												id="editCategoryName"
-												bind:value={newCategoryName}
-												required
-												class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-												placeholder="e.g., Cookware"
-											/>
-										</div>
-										<div>
-											<label
-												for="editCategoryDescription"
-												class="block text-sm font-medium text-gray-700">Description</label
-											>
-											<input
-												type="text"
-												id="editCategoryDescription"
-												bind:value={newCategoryDescription}
-												class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-												placeholder="Optional description"
-											/>
-										</div>
-										<div>
-											<label
-												for="editCategoryImageInput"
-												class="mb-2 block text-sm font-medium text-gray-700">Category Image</label
-											>
-											<div
-												class="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 p-2.5"
-											>
-												<button
-													type="button"
-													onclick={() => editCategoryPictureInput?.click()}
-													class="inline-flex items-center gap-1.5 rounded-lg bg-pink-600 px-2.5 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-pink-700"
-													disabled={uploadingCategoryImage || loading}
-												>
-													{#if uploadingCategoryImage}
-														<div
-															class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
-														></div>
-													{:else}
-														<svg
-															class="h-4 w-4"
-															fill="none"
-															stroke="currentColor"
-															viewBox="0 0 24 24"
-															><path
-																stroke-linecap="round"
-																stroke-linejoin="round"
-																stroke-width="2"
-																d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V7M16 3l-4 4-4-4"
-															/></svg
-														>
-													{/if}
-													Upload Image
-												</button>
-												<span class="min-w-0 flex-1 truncate text-xs text-gray-600"
-													>{newCategoryPictureFile
-														? newCategoryPictureFile.name
-														: 'No file chosen'}</span
-												>
-												{#if newCategoryPicture}
-													<img
-														src={newCategoryPicture}
-														alt="preview"
-														class="h-14 w-14 rounded-lg border border-gray-200 object-cover"
-													/>
-													<button
-														type="button"
-														onclick={() => {
-															try {
-																if (newCategoryPicture.startsWith('blob:'))
-																	URL.revokeObjectURL(newCategoryPicture);
-															} catch (e) {}
-															newCategoryPicture = editingCategory?.picture || '';
-															newCategoryPictureFile = null;
-														}}
-														class="text-xs text-red-500 hover:text-red-700 sm:text-sm"
-														>Remove</button
-													>
-												{/if}
-												<input
-													id="editCategoryImageInput"
-													type="file"
-													accept="image/*"
-													onchange={handleCategoryPictureChange}
-													bind:this={editCategoryPictureInput}
-													class="hidden"
-												/>
-											</div>
-										</div>
-										<div class="flex flex-col-reverse gap-1.5 pt-1.5 sm:flex-row sm:justify-end">
-											<button
-												type="button"
-												onclick={() => {
-													showEditCategoryModal = false;
-													editingCategory = null;
-													newCategoryName = '';
-													newCategoryDescription = '';
-													if (newCategoryPicture && newCategoryPicture.startsWith('blob:')) {
-														try {
-															URL.revokeObjectURL(newCategoryPicture);
-														} catch (e) {}
-													}
-													newCategoryPicture = '';
-													newCategoryPictureFile = null;
-												}}
-												class="inline-flex min-w-27 items-center justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
-											>
-												Cancel
-											</button>
-											<button
-												type="submit"
-												class="inline-flex min-w-27 items-center justify-center rounded-md bg-pink-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-pink-700"
-												disabled={loading}
-											>
-												Update Category
-											</button>
-										</div>
-									</form>
-								</div>
-							</div>
+				<Dialog
+					open={showCategoryModal || (showEditCategoryModal && !!editingCategory)}
+					title={showEditCategoryModal ? 'Edit category' : 'Add category'}
+					subtitle={showEditCategoryModal ? editingCategory?.name : 'Group equipment so they are easier to find.'}
+					tone="violet"
+					busy={loading}
+					onclose={closeCategoryDialog}
+				>
+					{#snippet icon()}<Tag size={22} />{/snippet}
+					<form id="category-form" class="contents" onsubmit={showEditCategoryModal ? handleEditCategory : handleCreateCategory}>
+						<label class="fld full"><span>Name <em>*</em></span><input type="text" bind:value={newCategoryName} required placeholder="e.g. Bakeware" /></label>
+						<label class="fld full"><span>Description</span><textarea rows="3" bind:value={newCategoryDescription} placeholder="Optional"></textarea></label>
+						<div class="drop" role="button" tabindex="0" onclick={() => (showEditCategoryModal ? editCategoryPictureInput : categoryPictureInput)?.click()} onkeydown={(e) => { if (e.key === 'Enter') (showEditCategoryModal ? editCategoryPictureInput : categoryPictureInput)?.click(); }}>
+							{#if newCategoryPicture}
+								<img src={newCategoryPicture} alt="" />
+								<small>{newCategoryPictureFile?.name ?? 'Current image'} · <button type="button" class="link" onclick={(e) => { e.stopPropagation(); if (newCategoryPicture.startsWith('blob:')) { try { URL.revokeObjectURL(newCategoryPicture); } catch {} } newCategoryPicture = ''; newCategoryPictureFile = null; }}>Remove</button></small>
+							{:else}
+								<span class="dic">{#if uploadingCategoryImage}<Loader2 size={20} class="animate-spin" />{:else}<Camera size={20} />{/if}</span>
+								Category image (optional)
+							{/if}
 						</div>
-					</div>
-				{/if}
+						<input type="file" accept="image/*" class="hidden" onchange={handleCategoryPictureChange} bind:this={categoryPictureInput} />
+						<input type="file" accept="image/*" class="hidden" onchange={handleCategoryPictureChange} bind:this={editCategoryPictureInput} />
+					</form>
+					{#snippet footer()}
+						<button type="button" class="btn" onclick={closeCategoryDialog} disabled={loading}>Cancel</button>
+						<button type="submit" form="category-form" class="btn primary" disabled={loading || uploadingCategoryImage}><Check size={15} />{showEditCategoryModal ? 'Save changes' : 'Add category'}</button>
+					{/snippet}
+				</Dialog>
+
 				{/if}
 
 			{/if}
@@ -5670,598 +4210,133 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 </div>
 
 <!-- Stock Adjustment Modal -->
-{#if showAdjustStockModal && adjustingItem}
-	<div
-		class="fixed inset-0 z-50 overflow-y-auto"
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="adjust-stock-modal-title"
+{#if adjustingItem}
+	{@const aStock = stockOf(adjustingItem)}
+	{@const aStatus = getItemStatus(adjustingItem)}
+	<Dialog
+		open={showAdjustStockModal}
+		size="sm"
+		title="Adjust count"
+		subtitle="{adjustingItem.name}{adjustingItem.specification ? ` · ${formatSpecification(adjustingItem.specification)}` : ''} · {aStock.onShelf} on the shelf"
+		tone="amber"
+		busy={adjustStockLoading}
+		onclose={closeAdjustStock}
 	>
-		<div
-			class="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity"
-			role="button"
-			tabindex="0"
-			aria-label="Close count adjustment window"
-			onclick={closeAdjustStock}
-			onkeydown={(e) => {
-				if (e.key === 'Enter' || e.key === ' ') {
-					e.preventDefault();
-					closeAdjustStock();
-				}
-			}}
-		></div>
-		<div class="flex min-h-full items-center justify-center p-4">
-			<div
-				class="animate-scaleIn relative z-50 w-full max-w-md overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-2xl"
-			>
-				<!-- Modal Header -->
-				<div
-					class="flex items-center justify-between border-b border-gray-200 bg-linear-to-r from-gray-50 to-white px-6 py-4"
-				>
-					<div>
-						<h2
-							id="adjust-stock-modal-title"
-							class="text-md flex items-center gap-2 font-bold text-gray-900"
-						>
-							<Sliders class="h-4 w-4 text-pink-600" />
-							Item Adjustment
-						</h2>
-						<p class="mt-0.5 text-xs text-gray-500">Manually adjust how many pieces are on hand</p>
-					</div>
-					<button
-						onclick={closeAdjustStock}
-						class="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
-						aria-label="Close modal"
-						disabled={adjustStockLoading}
-					>
-						<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M6 18L18 6M6 6l12 12"
-							/>
-						</svg>
-					</button>
+		{#snippet icon()}<Pencil size={22} />{/snippet}
+		{#snippet context()}{@render eqCard(adjustingItem!, [['On the shelf', aStock.onShelf], ['Total', aStock.total]], aStatus)}{/snippet}
+		<form id="adjust-form" class="contents" onsubmit={(e) => { e.preventDefault(); handleAdjustStock(); }}>
+			<div class="fld full"><span>Change</span>
+				<div class="seg3">
+					<button type="button" class:on={adjustmentType === 'add'} onclick={() => (adjustmentType = 'add')}>Add pieces</button>
+					<button type="button" class:on={adjustmentType === 'subtract'} onclick={() => (adjustmentType = 'subtract')}>Remove pieces</button>
 				</div>
-
-				<!-- Modal Body -->
-				<form
-					onsubmit={(e) => {
-						e.preventDefault();
-						handleAdjustStock();
-					}}
-					class="space-y-4 p-6"
-				>
-					<!-- Item Info Card -->
-					<div
-						class="flex items-center gap-3 rounded-xl border border-gray-200/60 bg-gray-50 p-3.5"
-					>
-						{#if adjustingItem.picture}
-							<img
-								src={adjustingItem.picture}
-								alt={adjustingItem.name}
-								class="h-10 w-10 rounded-lg object-cover ring-2 ring-pink-100"
-							/>
-						{:else}
-							<div
-								class="flex h-10 w-10 items-center justify-center rounded-lg bg-pink-50 text-pink-600"
-							>
-								<Package class="h-5 w-5" />
-							</div>
-						{/if}
-						<div class="min-w-0 flex-1">
-							<h3 class="truncate text-xs font-bold text-gray-900 uppercase">
-								{adjustingItem.name}
-							</h3>
-							<p class="mt-0.5 text-[10px] text-gray-500">
-								Current Stock: <span class="font-bold text-pink-600"
-									>{adjustingItem.currentCount ??
-										getCurrentCount(adjustingItem.quantity, adjustingItem.donations ?? 0)}</span
-								> {(adjustingItem.currentCount ?? getCurrentCount(adjustingItem.quantity, adjustingItem.donations ?? 0)) === 1 ? 'item' : 'items'}
-							</p>
-						</div>
-					</div>
-
-					<!-- Adjustment Type (Segmented Control) -->
-					<div class="space-y-1.5">
-						<span class="block text-xs font-bold tracking-wide text-gray-700 uppercase"
-							>Adjustment Type</span
-						>
-						<div class="grid grid-cols-2 gap-2 rounded-xl border border-gray-200 bg-gray-100 p-1">
-							<button
-								type="button"
-								onclick={() => (adjustmentType = 'add')}
-								class="flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition-all {adjustmentType ===
-								'add'
-									? 'border border-gray-200/50 bg-white text-emerald-700 shadow-xs'
-									: 'text-gray-500 hover:text-gray-700'}"
-							>
-								<span class="h-2 w-2 rounded-full bg-emerald-500"></span>
-								Add pieces
-							</button>
-							<button
-								type="button"
-								onclick={() => (adjustmentType = 'subtract')}
-								class="flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition-all {adjustmentType ===
-								'subtract'
-									? 'border border-gray-200/50 bg-white text-red-700 shadow-xs'
-									: 'text-gray-500 hover:text-gray-700'}"
-							>
-								<span class="h-2 w-2 rounded-full bg-red-500"></span>
-								Deduct / Subtract Stock
-							</button>
-						</div>
-					</div>
-
-					<!-- Quantity Input -->
-					<div class="space-y-1.5">
-						<label
-							for="adjustQuantity"
-							class="block text-xs font-bold tracking-wide text-gray-700 uppercase"
-							>Quantity to Adjust *</label
-						>
-						<div class="relative">
-							<input
-								id="adjustQuantity"
-								type="number"
-								min="1"
-								required
-								bind:value={adjustmentQuantity}
-								class="block w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-sm text-gray-900 shadow-xs transition-all focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-								placeholder="e.g. 3"
-							/>
-						</div>
-					</div>
-
-					<!-- Reason Input -->
-					<div class="space-y-1.5">
-						<label
-							for="adjustReason"
-							class="block text-xs font-bold tracking-wide text-gray-700 uppercase"
-							>Reason <span class="text-red-500">*</span></label
-						>
-						<textarea
-							id="adjustReason"
-							rows="3"
-							required
-							placeholder="Why is the count changing? e.g. new purchase, broken during class, found during count"
-							bind:value={adjustmentReason}
-							class="block w-full resize-none rounded-xl border border-gray-300 px-3.5 py-2.5 text-sm text-gray-900 shadow-xs transition-all focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-						></textarea>
-					</div>
-
-					<!-- Modal Footer -->
-					<div class="flex items-center justify-end gap-3 border-t border-gray-100 pt-3">
-						<button
-							type="button"
-							onclick={closeAdjustStock}
-							class="rounded-xl border border-gray-300 bg-white px-4 py-2.5 text-xs font-semibold text-gray-700 shadow-sm transition-all hover:bg-gray-50 active:scale-[0.98]"
-							disabled={adjustStockLoading}
-						>
-							Cancel
-						</button>
-						<button
-							type="submit"
-							class="flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-md transition-all active:scale-[0.98] {adjustmentType ===
-							'add'
-								? 'bg-linear-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 focus:ring-emerald-500/20'
-								: 'bg-linear-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 focus:ring-red-500/20'}"
-							disabled={adjustStockLoading}
-						>
-							{#if adjustStockLoading}
-								<svg class="h-3.5 w-3.5 animate-spin text-white" fill="none" viewBox="0 0 24 24">
-									<circle
-										class="opacity-25"
-										cx="12"
-										cy="12"
-										r="10"
-										stroke="currentColor"
-										stroke-width="4"
-									/>
-									<path
-										class="opacity-75"
-										fill="currentColor"
-										d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-									/>
-								</svg>
-								Adjusting...
-							{:else}
-								{adjustmentType === 'add' ? 'Add' : 'Deduct'} {adjustmentQuantity} {adjustmentQuantity === 1 ? 'Item' : 'Items'}
-							{/if}
-						</button>
-					</div>
-				</form>
 			</div>
-		</div>
-	</div>
+			<label class="fld full"><span>How many</span><input type="number" min="1" required bind:value={adjustmentQuantity} /></label>
+			<label class="fld full"><span>Reason</span><textarea rows="3" required bind:value={adjustmentReason} placeholder="e.g. Found in storage, broken during class"></textarea><small>Shown in the equipment history.</small></label>
+		</form>
+		{#snippet footer()}
+			<button type="button" class="btn" onclick={closeAdjustStock} disabled={adjustStockLoading}>Cancel</button>
+			<button type="submit" form="adjust-form" class="btn primary" disabled={adjustStockLoading}>{#if adjustStockLoading}<Loader2 size={15} class="animate-spin" />Saving…{:else}<Check size={15} />Save change{/if}</button>
+		{/snippet}
+	</Dialog>
 {/if}
 
 <!-- Add New Item / Edit Item Modal -->
-{#if showAddItemModal}
-	<div
-		class="fixed inset-0 z-50 overflow-y-auto"
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="add-item-modal-title"
-	>
-		<div
-			class="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm transition-opacity"
-			role="button"
-			tabindex="0"
-			aria-label="Close add item modal"
-			onclick={closeAddItemModal}
-			onkeydown={(e) => {
-				if (e.key === 'Enter' || e.key === ' ') {
-					e.preventDefault();
-					closeAddItemModal();
-				}
-			}}
-		></div>
-		<div class="flex min-h-full items-center justify-center p-4">
-			<div class="animate-scaleIn relative z-50 w-full max-w-2xl rounded-xl bg-white shadow-2xl">
-				<!-- Modal Header -->
-				<div class="flex items-center justify-between border-b border-gray-200 px-6 py-4">
-					<div>
-						<h2 id="add-item-modal-title" class="text-lg font-semibold text-gray-900">
-							{editingItemId ? 'Edit Item' : 'Add New Item'}
-						</h2>
-						<p class="mt-0.5 text-sm text-gray-500">
-							Enter details for the {editingItemId ? 'updated' : 'new'} inventory item
-						</p>
-					</div>
-					<button
-						onclick={closeAddItemModal}
-						class="rounded-lg p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
-						aria-label="Close modal"
-						disabled={loading}
-					>
-						<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M6 18L18 6M6 6l12 12"
-							/>
-						</svg>
-					</button>
-				</div>
-
-				<!-- Modal Body -->
-				<div class="max-h-[75vh] overflow-y-auto px-6 py-6">
-					<form id="add-item-form" onsubmit={handleAddItem} class="space-y-5">
-						<div class="grid grid-cols-1 gap-5 sm:grid-cols-2">
-							<div>
-								<label for="itemName" class="block text-sm font-medium text-gray-700"
-									>Item Name *</label
-								>
-								<input
-									type="text"
-									id="itemName"
-									bind:value={newItem.name}
-									required
-									class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-									placeholder="e.g., Chef Knife Set"
-								/>
-							</div>
-
-							<div>
-								<label for="modalCategory" class="block text-sm font-medium text-gray-700"
-									>Category *</label
-								>
-								<select
-									id="modalCategory"
-									bind:value={newItem.categoryId}
-									onchange={(e) => {
-										const target = e.target as HTMLSelectElement;
-										const selectedCat = categories.find((c) => c.id === target.value);
-										if (selectedCat) newItem.category = selectedCat.name;
-									}}
-									required
-									class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-								>
-									<option value="">Select a category</option>
-									{#each categories as category}
-										<option value={category.id}>{category.name}</option>
-									{/each}
-								</select>
-							</div>
-
-							<div>
-								<label for="modalSpecification" class="block text-sm font-medium text-gray-700"
-									>Specification</label
-								>
-								<input
-									type="text"
-									id="modalSpecification"
-									bind:value={newItem.specification}
-									class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-									placeholder="e.g., Stainless steel, 8-piece"
-								/>
-							</div>
-
-							<div>
-								<label for="modalToolsOrEquipment" class="block text-sm font-medium text-gray-700"
-									>Tools / Equipment</label
-								>
-								<input
-									type="text"
-									id="modalToolsOrEquipment"
-									bind:value={newItem.toolsOrEquipment}
-									class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-									placeholder="e.g., Power adapter, Sheath"
-								/>
-							</div>
-
-							<div>
-								<label for="modalQuantity" class="block text-sm font-medium text-gray-700"
-									>Current Count *</label
-								>
-								<input
-									type="number"
-									id="modalQuantity"
-									bind:value={newItem.quantity}
-									required
-									min="0"
-									class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-									placeholder="0"
-								/>
-							</div>
-
-							<div>
-								<label for="modalEomCount" class="block text-sm font-medium text-gray-700"
-									>Last month's count</label
-								>
-								<input
-									type="number"
-									id="modalEomCount"
-									bind:value={newItem.eomCount}
-									min="0"
-									class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-									placeholder="0"
-								/>
-							</div>
-							<div>
-								<label for="modalReorder" class="block text-sm font-medium text-gray-700">Reorder level <span class="font-normal text-gray-400">(optional)</span></label>
-								<input id="modalReorder" type="number" min="0" step="1" bind:value={newItem.reorderLevel} placeholder="e.g. 5" class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none" />
-								<p class="mt-1 text-xs text-gray-500">Get a running-low alert at this number. Leave empty for no alert.</p>
-							</div>
-						</div>
-
-						<!-- required Item Checkbox -->
-						<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
-							<label class="flex cursor-pointer items-start gap-3">
-								<input
-									type="checkbox"
-									bind:checked={newItem.isrequired}
-									class="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
-								/>
-								<div class="flex-1">
-									<span class="text-sm font-medium text-gray-900">Mark as required Item</span>
-									<p class="mt-0.5 text-xs text-gray-600">
-										required items always appear on student request forms.
-									</p>
-								</div>
-							</label>
-
-							{#if newItem.isrequired}
-								<div class="mt-3 border-t border-emerald-200 pt-3">
-									<label
-										for="maxQuantityPerRequest"
-										class="mb-1 block text-sm font-medium text-gray-900"
-									>
-										Maximum Quantity Per Request
-										<span class="text-xs font-normal text-gray-500">(Optional)</span>
-									</label>
-									<input
-										type="number"
-										id="maxQuantityPerRequest"
-										bind:value={newItem.maxQuantityPerRequest}
-										min="1"
-										step="1"
-										placeholder="e.g., 5 (leave empty for unlimited)"
-										class="block w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none"
-									/>
-									<p class="mt-1 text-xs text-gray-600">
-										Set the maximum quantity students can request per transaction. Leave empty for
-										unlimited requests.
-									</p>
-								</div>
-							{/if}
-						</div>
-
-						<!-- Image Upload -->
-						<div
-							class="flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3"
-							aria-live="polite"
-						>
-							<button
-								type="button"
-								onclick={() => pictureInput?.click()}
-								aria-label="Upload item image"
-								class="inline-flex items-center gap-2 rounded-lg bg-gray-700 px-3 py-2 text-sm font-medium text-white hover:bg-gray-800 focus:ring-2 focus:ring-gray-500 focus:outline-none disabled:opacity-50"
-								disabled={uploadingImage || loading}
-							>
-								{#if uploadingImage}
-									<div
-										class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
-									></div>
-									Uploading...
-								{:else}
-									<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-										><path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V7M16 3l-4 4-4-4"
-										/></svg
-									>
-									Upload Image
-								{/if}
-							</button>
-							<span class="flex-1 truncate text-sm text-gray-500"
-								>{newItem.pictureFile ? newItem.pictureFile.name : 'No file chosen'}</span
-							>
-							{#if newItem.picture}
-								<img
-									src={newItem.picture}
-									alt="preview"
-									class="h-12 w-12 rounded-lg border border-gray-200 object-cover"
-								/>
-								<button
-									type="button"
-									onclick={() => {
-										try {
-											URL.revokeObjectURL(newItem.picture);
-										} catch (e) {}
-										newItem.picture = '';
-										newItem.pictureFile = null;
-									}}
-									class="text-sm text-red-500 hover:text-red-700"
-									aria-label="Remove image">Remove</button
-								>
-							{/if}
-							<input
-								id="modalPicture"
-								type="file"
-								accept="image/*"
-								onchange={handlePictureChange}
-								bind:this={pictureInput}
-								class="hidden"
-							/>
-						</div>
-					</form>
-				</div>
-
-				<!-- Modal Footer -->
-				<div
-					class="flex items-center justify-end gap-2 border-t border-gray-200 px-4 py-3 sm:gap-3 sm:px-6 sm:py-4"
-				>
-					<button
-						type="button"
-						onclick={closeAddItemModal}
-						class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-medium whitespace-nowrap text-gray-700 hover:bg-gray-50 focus:ring-2 focus:ring-pink-500 focus:ring-offset-2 focus:outline-none disabled:opacity-50 sm:text-sm"
-						disabled={loading}
-					>
-						Cancel
-					</button>
-					<button
-						type="submit"
-						form="add-item-form"
-						class="inline-flex items-center rounded-lg bg-pink-600 px-4 py-2 text-xs font-medium whitespace-nowrap text-white shadow-sm hover:bg-pink-700 focus:ring-2 focus:ring-pink-500 focus:ring-offset-2 focus:outline-none disabled:opacity-50 sm:text-sm"
-						disabled={loading || uploadingImage}
-					>
-						{#if loading}
-							<div
-								class="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
-							></div>
-						{:else}
-							<svg class="mr-2 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M5 13l4 4L19 7"
-								/>
-							</svg>
-						{/if}
-						{editingItemId ? 'Update Item' : 'Add Item'}
-					</button>
-				</div>
-			</div>
+<Dialog
+	open={showAddItemModal}
+	title={editingItemId ? 'Edit equipment' : 'Add equipment'}
+	subtitle={editingItemId ? `${newItem.name || 'Equipment'} · change its details` : 'A new piece of equipment for the inventory.'}
+	tone="pink"
+	busy={loading}
+	onclose={closeAddItemModal}
+>
+	{#snippet icon()}{#if editingItemId}<Pencil size={22} />{:else}<Plus size={22} />{/if}{/snippet}
+	<form id="add-item-form" class="contents" onsubmit={handleAddItem}>
+		<label class="fld full"><span>Equipment name <em>*</em></span><input type="text" bind:value={newItem.name} required placeholder="e.g. Baking pan round" /></label>
+		<label class="fld"><span>Category <em>*</em></span>
+			<select bind:value={newItem.categoryId} required onchange={(e) => { const c = categories.find((x) => x.id === e.currentTarget.value); if (c) newItem.category = c.name; }}>
+				<option value="">Choose a category</option>
+				{#each categories as category (category.id)}<option value={category.id}>{category.name}</option>{/each}
+			</select>
+		</label>
+		<label class="fld"><span>Size or specification</span><input type="text" bind:value={newItem.specification} placeholder={'e.g. 10" × 3"'} /></label>
+		<label class="fld"><span>Tools or equipment</span>
+			<select bind:value={newItem.toolsOrEquipment}>
+				<option value="">Not set</option>
+				<option value="Tools">Tools</option>
+				<option value="Equipment">Equipment</option>
+				{#if newItem.toolsOrEquipment && !['Tools', 'Equipment'].includes(newItem.toolsOrEquipment)}<option value={newItem.toolsOrEquipment}>{newItem.toolsOrEquipment}</option>{/if}
+			</select>
+		</label>
+		<label class="fld"><span>Current count <em>*</em></span><input type="number" min="0" required bind:value={newItem.quantity} placeholder="0" /></label>
+		<label class="fld"><span>Last month's count</span><input type="number" min="0" bind:value={newItem.eomCount} placeholder="0" /><small>Starting point for the monthly count.</small></label>
+		<div class="setrow">
+			<div><b>Required equipment</b><small>Students must include it; you can limit how many per request</small></div>
+			<button type="button" class="tog" class:on={newItem.isrequired} role="switch" aria-checked={!!newItem.isrequired} aria-label="Required equipment" onclick={() => (newItem.isrequired = !newItem.isrequired)}></button>
 		</div>
-	</div>
-{/if}
+		{#if newItem.isrequired}
+			<label class="fld full"><span>Most pieces per request</span><input type="number" min="1" step="1" bind:value={newItem.maxQuantityPerRequest} placeholder="Leave empty for no limit" /></label>
+		{/if}
+		<div class="drop" role="button" tabindex="0" aria-live="polite" onclick={() => pictureInput?.click()} onkeydown={(e) => { if (e.key === 'Enter') pictureInput?.click(); }}>
+			{#if newItem.picture}
+				<img src={newItem.picture} alt="" />
+				<small>{newItem.pictureFile ? newItem.pictureFile.name : 'Current photo'} · <button type="button" class="link" onclick={(e) => { e.stopPropagation(); try { URL.revokeObjectURL(newItem.picture); } catch {} newItem.picture = ''; newItem.pictureFile = null; }}>Remove</button></small>
+			{:else}
+				<span class="dic">{#if uploadingImage}<Loader2 size={20} class="animate-spin" />{:else}<Camera size={20} />{/if}</span>
+				Drop a photo here or <span class="link">choose a file</span>
+			{/if}
+		</div>
+		<input type="file" accept="image/*" class="hidden" onchange={handlePictureChange} bind:this={pictureInput} />
+	</form>
+	{#snippet footer()}
+		<button type="button" class="btn" onclick={closeAddItemModal} disabled={loading}>Cancel</button>
+		<button type="submit" form="add-item-form" class="btn primary" disabled={loading || uploadingImage}>{#if loading}<Loader2 size={15} class="animate-spin" />Saving…{:else}<Check size={15} />{editingItemId ? 'Save changes' : 'Add equipment'}{/if}</button>
+	{/snippet}
+</Dialog>
 
 <!-- Import Modal -->
-{#if showImportModal}
-	<div class="fixed inset-0 z-50 overflow-y-auto">
-		<div
-			class="fixed inset-0 cursor-default bg-black/40 backdrop-blur-sm transition-opacity"
-			role="button"
-			tabindex="0"
-			aria-label="Close import modal"
-			onclick={closeImportModal}
-			onkeydown={(e) => {
-				if (e.key === 'Enter' || e.key === ' ') {
-					e.preventDefault();
-					closeImportModal();
-				}
-			}}
-		></div>
-		<div class="flex min-h-full items-end justify-center sm:items-center sm:p-4">
-			<div
-				class="animate-scaleIn relative w-full max-w-4xl overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
-			>
-				<!-- Header -->
-				<div
-					class="sticky top-0 z-10 border-b border-gray-200 bg-white/95 px-4 py-4 backdrop-blur-sm sm:px-8 sm:py-6"
-				>
-					<div class="flex items-start justify-between gap-3">
-						<div class="flex min-w-0 flex-1 items-start gap-3">
-							<div
-								class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-linear-to-br from-pink-500 to-pink-600 shadow-lg shadow-pink-500/30 sm:h-12 sm:w-12"
-							>
-								<svg
-									class="h-5 w-5 text-white sm:h-6 sm:w-6"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2.5"
-										d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"
-									/>
-								</svg>
-							</div>
-							<div class="min-w-0 flex-1">
-								<h2
-									id="import-modal-title"
-									class="text-lg font-bold text-gray-900 sm:text-xl md:text-2xl"
-								>
-									Import Inventory Items
-								</h2>
-								<p class="mt-0.5 text-xs font-medium text-gray-500 sm:text-sm">
-									{#if importStep === 'upload'}
-										Upload a CSV or Excel file to bulk import items. Use sheet tab name for category
-										(e.g., "Hot Kitchen")
-									{:else if importStep === 'preview'}
-										Review and confirm import
-									{:else}
-										Import complete
-									{/if}
-								</p>
-							</div>
-						</div>
-						<button
-							onclick={closeImportModal}
-							aria-label="Close modal"
-							class="rounded-xl p-2 text-gray-400 transition-all hover:bg-gray-100 hover:text-gray-600 active:scale-95 sm:p-2.5"
-						>
-							<svg
-								class="h-5 w-5 sm:h-6 sm:w-6"
-								fill="none"
-								stroke="currentColor"
-								viewBox="0 0 24 24"
-							>
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M6 18L18 6M6 6l12 12"
-								/>
-							</svg>
-						</button>
-					</div>
-				</div>
-
-				<!-- Content -->
-				<div class="max-h-[70vh] overflow-y-auto px-4 py-5 sm:px-8 sm:py-8">
+<Dialog
+	open={showImportModal}
+	size="wide"
+	title="Import equipment"
+	subtitle={importStep === 'upload' ? 'Add or update equipment in bulk from a spreadsheet.' : importStep === 'preview' ? 'Check the changes before they are saved.' : 'Import finished.'}
+	tone="teal"
+	steps={['Upload', 'Review', 'Done']}
+	step={importStep === 'upload' ? 0 : importStep === 'preview' ? 1 : 2}
+	onclose={closeImportModal}
+>
+	{#snippet icon()}<Upload size={22} />{/snippet}
+	<div class="imp min-w-0">
 					{#if importStep === 'upload'}
 						<!-- Upload Step -->
-						<div class="space-y-6">
+						<div class="space-y-4">
+							{#if !importFile}
+								<label
+									class="drop"
+									class:over={isDraggingOver}
+									style="padding:40px"
+									ondragenter={handleDragEnter}
+									ondragover={handleDragOver}
+									ondragleave={handleDragLeave}
+									ondrop={handleDrop}
+								>
+									<span class="dic"><Upload size={22} /></span>
+									<b>{isDraggingOver ? 'Drop the file here' : 'Drop a file here or choose one'}</b><br />
+									<small>CSV, XLSX, XLS, or a ZIP with photos</small>
+									<input id="importFileInput" type="file" accept=".csv,.xlsx,.xls,.zip" onchange={handleImportFileSelect} class="hidden" />
+								</label>
+							{:else}
+								<div class="mctx">
+									<span class="micon" style="--tc:#0d9488;width:44px;height:44px"><FileSpreadsheet size={22} /></span>
+									<div class="mctx-t"><b title={importFile.name}>{importFile.name}</b><small>{formatFileSize(importFile.size || 0)} · {getFileIcon(importFile.name) === 'zip' ? 'ZIP with photos' : getFileIcon(importFile.name) === 'csv' ? 'CSV file' : 'Excel file'}</small></div>
+									<button type="button" class="btn sm" onclick={removeImportFile}>Choose another file</button>
+								</div>
+							{/if}
+							<div class="callout" style="margin:0;border-color:var(--line);background:var(--hover);color:var(--text2)">
+								<FileText size={16} />
+								<span>Not sure about the columns? Download the template: name, category, specification, count, last month's count, photo.</span>
+								<button type="button" class="btn sm" onclick={downloadTemplate}>Download template</button>
+							</div>
 							<!-- Collapsible Format Guide -->
 							<div class="overflow-hidden rounded-lg border border-gray-200 bg-white">
 								<!-- Accordion Header -->
@@ -6467,191 +4542,6 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 								{/if}
 							</div>
 
-							<!-- Template Download -->
-							<div
-								class="flex items-center justify-between rounded-lg border-2 border-dashed border-gray-300 bg-gray-50 p-4"
-							>
-								<div class="flex items-center gap-3">
-									<svg
-										class="h-8 w-8 text-gray-400"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-										/>
-									</svg>
-									<div>
-										<p class="font-medium text-gray-900">Need a template?</p>
-										<p class="text-sm text-gray-500">Download our sample CSV file to get started</p>
-									</div>
-								</div>
-								<button
-									onclick={downloadTemplate}
-									class="inline-flex items-center gap-2 rounded-lg bg-gray-600 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700"
-								>
-									<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
-										/>
-									</svg>
-									Download Template
-								</button>
-							</div>
-
-							<!-- File Upload -->
-							<div>
-								<label for="importFileInput" class="mb-2 block text-sm font-medium text-gray-700">
-									Upload File
-								</label>
-
-								{#if !importFile}
-									<!-- Upload Drop Zone -->
-									<label
-										class="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 py-12 transition-all duration-200"
-										class:border-emerald-500={isDraggingOver}
-										class:bg-emerald-50={isDraggingOver}
-										class:border-gray-300={!isDraggingOver}
-										class:bg-gray-50={!isDraggingOver}
-										class:hover:border-emerald-500={!isDraggingOver}
-										class:hover:bg-emerald-50={!isDraggingOver}
-										ondragenter={handleDragEnter}
-										ondragover={handleDragOver}
-										ondragleave={handleDragLeave}
-										ondrop={handleDrop}
-									>
-										<svg
-											class="mb-3 h-12 w-12 transition-colors"
-											class:text-emerald-500={isDraggingOver}
-											class:text-gray-400={!isDraggingOver}
-											fill="none"
-											stroke="currentColor"
-											viewBox="0 0 24 24"
-										>
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												stroke-width="2"
-												d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
-											/>
-										</svg>
-										<span
-											class="text-sm font-medium transition-colors"
-											class:text-emerald-700={isDraggingOver}
-											class:text-gray-700={!isDraggingOver}
-										>
-											{#if isDraggingOver}
-												Drop file here
-											{:else}
-												Click to upload or drag and drop
-											{/if}
-										</span>
-										<span class="mt-1 text-xs text-gray-500"
-											>CSV, XLSX, XLS, or ZIP files (with images)</span
-										>
-										<input
-											id="importFileInput"
-											type="file"
-											accept=".csv,.xlsx,.xls,.zip"
-											onchange={handleImportFileSelect}
-											class="hidden"
-										/>
-									</label>
-									{:else if importFile}
-										<!-- File Preview Card -->
-										<div class="rounded-lg border-2 border-emerald-500 bg-white p-4 transition-all">
-											<div class="flex items-start gap-4">
-												<!-- File Icon -->
-												<div class="shrink-0">
-													{#if importFile && getFileIcon(importFile.name) === 'csv'}
-													<div
-														class="flex h-12 w-12 items-center justify-center rounded-lg bg-green-100"
-													>
-														<svg
-															class="h-7 w-7 text-green-600"
-															fill="currentColor"
-															viewBox="0 0 20 20"
-														>
-															<path
-																fill-rule="evenodd"
-																d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z"
-																clip-rule="evenodd"
-															/>
-														</svg>
-													</div>
-												{:else if importFile && getFileIcon(importFile.name) === 'excel'}
-													<div
-														class="flex h-12 w-12 items-center justify-center rounded-lg bg-emerald-100"
-													>
-														<svg
-															class="h-7 w-7 text-emerald-600"
-															fill="currentColor"
-															viewBox="0 0 20 20"
-														>
-															<path
-																fill-rule="evenodd"
-																d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z"
-																clip-rule="evenodd"
-															/>
-														</svg>
-													</div>
-												{:else if importFile && getFileIcon(importFile.name) === 'zip'}
-													<div
-														class="flex h-12 w-12 items-center justify-center rounded-lg bg-purple-100"
-													>
-														<svg
-															class="h-7 w-7 text-purple-600"
-															fill="currentColor"
-															viewBox="0 0 20 20"
-														>
-															<path
-																d="M4 4a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2V8a2 2 0 00-2-2h-5L9 4H4z"
-															/>
-														</svg>
-													</div>
-												{/if}
-											</div>
-
-											<!-- File Info -->
-											<div class="min-w-0 flex-1">
-												<div class="flex items-start justify-between gap-4">
-													<div class="min-w-0 flex-1">
-														<p
-															class="truncate text-sm font-medium text-gray-900"
-															title={importFile?.name}
-														>
-															{importFile?.name}
-														</p>
-														<p class="mt-1 text-xs text-gray-500">
-															{formatFileSize(importFile?.size || 0)}
-														</p>
-													</div>
-													<button
-														onclick={removeImportFile}
-														class="shrink-0 text-gray-400 transition-colors hover:text-red-600"
-														title="Remove file"
-													>
-														<svg class="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
-															<path
-																fill-rule="evenodd"
-																d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z"
-																clip-rule="evenodd"
-															/>
-														</svg>
-													</button>
-												</div>
-											</div>
-										</div>
-									</div>
-								{/if}
-							</div>
 
 
 {#if importing}
@@ -7123,83 +5013,22 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 							<p class="text-sm text-gray-500">Items have been added to your inventory</p>
 						</div>
 					{/if}
-				</div>
-
-				<!-- Footer -->
-				<div
-					class="sticky bottom-0 flex items-center justify-between border-t border-gray-200 bg-white/95 px-4 py-4 backdrop-blur-sm sm:px-8"
-				>
-					<button
-						onclick={closeImportModal}
-						class="rounded-xl border-2 border-gray-300 bg-white px-6 py-2.5 text-sm font-semibold text-gray-700 shadow-sm transition-all hover:border-gray-400 hover:bg-gray-50 focus:ring-2 focus:ring-pink-500 focus:ring-offset-2 focus:outline-none active:scale-95"
-					>
-						{importing ? 'Hide' : importStep === 'complete' ? 'Close' : 'Cancel'}
-					</button>
-
-					{#if importStep === 'upload' && processedImportPreviewData.length > 0}
-						<!-- Next button for upload step -->
-						<button
-							onclick={() => {
-								importStep = 'preview';
-							}}
-							class="inline-flex items-center gap-2 rounded-xl bg-linear-to-r from-emerald-600 to-emerald-700 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-500/30 transition-all hover:-translate-y-0.5 hover:shadow-xl hover:shadow-emerald-500/40 focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:outline-none active:scale-95 disabled:pointer-events-none disabled:opacity-50"
-							disabled={importing}
-						>
-							Continue to Preview
-							<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2"
-									d="M9 5l7 7-7 7"
-								/>
-							</svg>
-						</button>
-					{:else if importStep === 'preview'}
-						<div class="flex gap-3">
-							<button
-								onclick={() => {
-									importStep = 'upload';
-								}}
-								class="inline-flex items-center gap-2 rounded-xl border-2 border-gray-300 bg-white px-6 py-2.5 text-sm font-semibold text-gray-700 shadow-sm transition-all hover:border-gray-400 hover:bg-gray-50 focus:ring-2 focus:ring-gray-500 focus:ring-offset-2 focus:outline-none active:scale-95 disabled:pointer-events-none disabled:opacity-50"
-								disabled={importing}
-							>
-								Back
-							</button>
-							<button
-								onclick={handleImportConfirm}
-								class="inline-flex items-center gap-2 rounded-xl bg-linear-to-r from-emerald-600 to-emerald-700 px-6 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-500/30 transition-all hover:-translate-y-0.5 hover:shadow-xl hover:shadow-emerald-500/40 focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:outline-none active:scale-95 disabled:pointer-events-none disabled:opacity-50"
-								disabled={importing ||
-									processedImportPreviewData.filter(
-										(i) => i._importAction === 'create' || i._importAction === 'update'
-									).length === 0}
-							>
-								{#if importing}
-									<div
-										class="h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white"
-									></div>
-									Importing...
-								{:else}
-									<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M5 13l4 4L19 7"
-										/>
-									</svg>
-									Apply {processedImportPreviewData.filter(
-										(i) => i._importAction === 'create' || i._importAction === 'update'
-									).length} Changes
-								{/if}
-							</button>
-						</div>
-					{/if}
-				</div>
-			</div>
-		</div>
 	</div>
-{/if}
+	{#snippet footer()}
+		{@const changes = processedImportPreviewData.filter((i) => i._importAction === 'create' || i._importAction === 'update').length}
+		{#if importStep === 'preview'}
+			<button type="button" class="btn" onclick={() => (importStep = 'upload')} disabled={importing}>Back</button>
+		{/if}
+		<button type="button" class="btn" onclick={closeImportModal}>{importing ? 'Hide' : importStep === 'complete' ? 'Close' : 'Cancel'}</button>
+		{#if importStep === 'upload'}
+			<button type="button" class="btn primary" onclick={() => (importStep = 'preview')} disabled={importing || processedImportPreviewData.length === 0}><Check size={15} />Continue to review</button>
+		{:else if importStep === 'preview'}
+			<button type="button" class="btn primary" onclick={handleImportConfirm} disabled={importing || changes === 0}>
+				{#if importing}<Loader2 size={15} class="animate-spin" />Importing…{:else}<Check size={15} />Save {changes} {changes === 1 ? 'change' : 'changes'}{/if}
+			</button>
+		{/if}
+	{/snippet}
+</Dialog>
 
 <ExportModal
 	bind:show={showExportModal}
@@ -7264,14 +5093,6 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 	</div>
 {/if}
 
-{#if showStockModal}
-	<InventoryStockModal {items} mode={stockModalMode} onClose={() => (showStockModal = false)} />
-{/if}
-
-{#if showReleasedModal}
-	<ReleasedItemsModal onClose={() => (showReleasedModal = false)} />
-{/if}
-
 {#if showBorrowersModal && selectedBorrowersItem}
 	<ItemBorrowersModal
 		item={selectedBorrowersItem}
@@ -7284,63 +5105,24 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 
 <!-- Stock reconciliation -->
 {#if reconcileItem}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
-		<button
-			type="button"
-			class="fixed inset-0 bg-black/40 backdrop-blur-sm"
-			onclick={closeReconcileModal}
-			aria-label="Close"
-			tabindex="-1"
-		></button>
-		<div class="relative w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-			<h2 class="text-lg font-bold text-gray-900">Fix the count</h2>
-			<p class="mt-1 text-sm text-gray-600">{reconcileItem.name}</p>
-
-			<div class="mt-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-800 ring-1 ring-rose-600/10">
-				<strong>{reconcileItem.stockDiscrepancy}</strong>
-				unit{(reconcileItem.stockDiscrepancy ?? 0) === 1 ? '' : 's'} were handed out that the
-				recorded count could not cover. Count the shelf and enter what is actually there.
-			</div>
-
-			<label for="reconcileCount" class="mt-4 block text-sm font-medium text-gray-700">
-				Counted quantity on hand
-			</label>
-			<input
-				id="reconcileCount"
-				type="number"
-				min="0"
-				bind:value={reconcileCount}
-				class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-			/>
-
-			<label for="reconcileNotes" class="mt-3 block text-sm font-medium text-gray-700">
-				Notes <span class="font-normal text-gray-400">(optional)</span>
-			</label>
-			<textarea
-				id="reconcileNotes"
-				rows="2"
-				bind:value={reconcileNotes}
-				placeholder="e.g. two pans found in the back cupboard"
-				class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none"
-			></textarea>
-
-			<div class="mt-5 flex justify-end gap-2">
-				<button
-					type="button"
-					onclick={closeReconcileModal}
-					class="rounded-lg px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-100"
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					onclick={submitReconcile}
-					disabled={reconcileSaving}
-					class="rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold text-white hover:bg-pink-700 disabled:opacity-50"
-				>
-					{reconcileSaving ? 'Saving…' : 'Save count'}
-				</button>
-			</div>
-		</div>
-	</div>
+	{@const rStock = stockOf(reconcileItem)}
+	<Dialog
+		open={!!reconcileItem}
+		size="sm"
+		title="Fix the count"
+		subtitle="{reconcileItem.name} · records say {rStock.onShelf} on the shelf, but {reconcileItem.stockDiscrepancy ?? 0} {(reconcileItem.stockDiscrepancy ?? 0) === 1 ? 'is' : 'are'} not there"
+		tone="amber"
+		busy={reconcileSaving}
+		onclose={closeReconcileModal}
+	>
+		{#snippet icon()}<Pencil size={22} />{/snippet}
+		{#snippet context()}{@render eqCard(reconcileItem!, [['Records say', rStock.onShelf]], getItemStatus(reconcileItem!))}{/snippet}
+		<label class="fld full"><span>Counted on the shelf</span><input type="number" min="0" bind:value={reconcileCount} /></label>
+		<label class="fld full"><span>Note</span><textarea rows="3" bind:value={reconcileNotes} placeholder="Optional"></textarea></label>
+		{#snippet footer()}
+			<button type="button" class="btn" onclick={closeReconcileModal} disabled={reconcileSaving}>Cancel</button>
+			<button type="button" class="btn primary" onclick={submitReconcile} disabled={reconcileSaving}>{#if reconcileSaving}<Loader2 size={15} class="animate-spin" />Saving…{:else}<Check size={15} />Save count{/if}</button>
+		{/snippet}
+	</Dialog>
 {/if}
+

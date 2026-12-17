@@ -7,6 +7,7 @@
 	 * 2. Nothing changes until someone approves it. Approval writes each
 	 *    difference to the stock ledger; rejecting leaves stock as it is.
 	 */
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
 	import {
 		stockCountsAPI,
 		type InventoryItem,
@@ -15,6 +16,11 @@
 	} from '$lib/api/inventory';
 	import { toastStore } from '$lib/stores/toast';
 	import { confirmStore } from '$lib/stores/confirm';
+	import { formatDate, formatDateTime } from '$lib/utils/dates';
+	import { sizedItemImage } from '$lib/utils/itemImage';
+	import SidePanel from '$lib/components/ui/SidePanel.svelte';
+	import { Plus, Search, ChevronRight, ClipboardList, Clock, Check, X } from 'lucide-svelte';
+	import '$lib/styles/redesign.css';
 
 	interface Props {
 		items: InventoryItem[];
@@ -49,15 +55,14 @@
 		void loadCounts();
 	});
 
-	const STATUS: Record<string, { label: string; cls: string }> = {
-		submitted: { label: 'Waiting for approval', cls: 'bg-amber-50 text-amber-800 ring-amber-600/20' },
-		approved: { label: 'Approved', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20' },
-		rejected: { label: 'Rejected', cls: 'bg-gray-100 text-gray-700 ring-gray-500/20' }
+	const STATUS: Record<string, { label: string; tone: string }> = {
+		submitted: { label: 'Waiting for approval', tone: 't-amber' },
+		approved: { label: 'Approved', tone: 't-green' },
+		rejected: { label: 'Rejected', tone: 't-gray' }
 	};
+	const thisYear = new Date().getFullYear();
+	const short = (iso: string | null) => formatDate(iso).replace(`, ${thisYear}`, '');
 
-	function when(iso: string | null): string {
-		return iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
-	}
 
 	// ── Sheet ──────────────────────────────────────────────────────────────
 	let sheetLocation = $state('');
@@ -214,178 +219,186 @@
 	}
 </script>
 
-<div class="p-4 sm:p-6">
-	{#if view === 'list'}
-		<div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-			<div>
-				<h2 class="text-base font-semibold text-gray-900">Physical counts</h2>
-				<p class="text-sm text-gray-600">Count what is really on the shelves. Differences change the inventory only after approval.</p>
-			</div>
+<div>
+	{#if view !== 'sheet'}
+		<div class="tools" style="justify-content:space-between;align-items:center">
+			<span class="s" style="margin:0">Count what is really on the shelves. Differences change the inventory only after approval.</span>
 			{#if canSubmit}
-				<button type="button" onclick={startSheet} class="inline-flex min-h-11 items-center justify-center rounded-lg bg-pink-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-pink-700">
-					Start a count
-				</button>
+				<button type="button" class="btn primary" onclick={startSheet}><Plus size={16} />Start a count</button>
 			{/if}
 		</div>
-
 		{#if listLoading && counts.length === 0}
-			<p class="rounded-xl border border-gray-200 p-6 text-center text-sm text-gray-500">Loading counts…</p>
+			<div class="tw"><p class="empty">Loading counts…</p></div>
 		{:else if counts.length === 0}
-			<div class="rounded-xl border border-dashed border-gray-300 p-8 text-center">
-				<p class="text-sm font-semibold text-gray-900">No counts yet</p>
-				<p class="mt-1 text-sm text-gray-600">
-					{canSubmit ? 'Start a count to check the shelves against the system.' : 'Counts submitted by the custodian appear here for review.'}
-				</p>
-			</div>
+			<div class="tw"><p class="empty">{canSubmit ? 'No counts yet. Start a count to check the shelves against the system.' : 'No counts yet. Counts submitted by the custodian appear here for review.'}</p></div>
 		{:else}
-			<ul class="divide-y divide-gray-100 rounded-xl border border-gray-200">
-				{#each counts as c (c.id)}
-					<li>
-						<button type="button" onclick={() => openDetail(c.id)} class="flex w-full flex-col gap-1 p-4 text-left hover:bg-gray-50 sm:flex-row sm:items-center sm:justify-between">
-							<div class="min-w-0">
-								<p class="font-semibold text-gray-900">{c.reference} · {c.scopeLabel || 'All items'}</p>
-								<p class="text-sm text-gray-600">
-									{c.itemCount ?? 0} counted · {c.differenceCount ?? 0} {(c.differenceCount ?? 0) === 1 ? 'difference' : 'differences'}
-									{#if (c.netDifference ?? 0) !== 0} ({(c.netDifference ?? 0) > 0 ? '+' : ''}{c.netDifference} units){/if}
-								</p>
-								<p class="text-xs text-gray-500">By {c.countedBy} · {when(c.submittedAt)}</p>
-							</div>
-							<span class="inline-flex w-fit shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ring-1 {STATUS[c.status]?.cls}">{STATUS[c.status]?.label ?? c.status}</span>
-						</button>
-					</li>
-				{/each}
-			</ul>
+			<div class="tw">
+				<table>
+					<colgroup><col style="width:40%" /><col style="width:18%" /><col style="width:22%" /><col style="width:18%" /><col style="width:36px" /></colgroup>
+					<thead><tr><th>Count</th><th>Counted</th><th>Differences</th><th>Status</th><th></th></tr></thead>
+					<tbody>
+						{#each counts as c (c.id)}
+							<tr class="r" tabindex="0" onclick={() => openDetail(c.id)} onkeydown={(e) => { if (e.key === 'Enter') openDetail(c.id); }}>
+								<td data-l="Count"><span class="b">{c.reference} · {c.scopeLabel || 'All equipment'}</span><span class="s">{c.countedBy ?? '—'} · {short(c.submittedAt)}</span></td>
+								<td data-l="Counted">{c.itemCount ?? 0} equipment</td>
+								<td data-l="Differences">
+									{#if c.differenceCount}
+										<span class="b {(c.netDifference ?? 0) < 0 ? 'c-red' : 'c-green'}">{c.differenceCount}{#if c.netDifference} ({c.netDifference > 0 ? '+' : '−'}{Math.abs(c.netDifference)} pieces){/if}</span>
+									{:else}0{/if}
+								</td>
+								<td data-l="Status"><span class="badge {STATUS[c.status]?.tone}">{STATUS[c.status]?.label ?? c.status}</span></td>
+								<td class="chev"><ChevronRight size={16} /></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+				<div class="foot"><span>{counts.length} {counts.length === 1 ? 'count' : 'counts'} · click a row for the full details</span></div>
+			</div>
 		{/if}
-	{:else if view === 'sheet'}
-		<div class="mb-4 flex flex-wrap items-center justify-between gap-2">
-			<button type="button" onclick={() => (view = 'list')} class="min-h-10 text-sm font-semibold text-pink-600 hover:text-pink-700">← Back to counts</button>
-			<button type="button" onclick={printSheet} class="min-h-10 rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-700 hover:bg-gray-50">Print blank sheet</button>
+	{:else}
+		<div class="top" style="margin-bottom:14px">
+			<div>
+				<button type="button" class="link" onclick={() => (view = 'list')}>← Back to counts</button>
+				<h2 style="margin:6px 0 0;font-size:18px;font-weight:700">New count</h2>
+				<p class="sub">Count what is really on the shelves. Differences change the inventory only after approval.</p>
+			</div>
 		</div>
-		<h2 class="text-base font-semibold text-gray-900">New count</h2>
-		<p class="text-sm text-gray-600">Choose what to count, then enter the number on the shelf. Leave an item empty to skip it.</p>
-
-		<div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-			<select bind:value={sheetLocation} aria-label="Location" class="min-h-11 rounded-lg border border-gray-300 bg-white px-3 text-sm">
+		<div class="tools">
+			<select bind:value={sheetLocation} aria-label="Location">
 				<option value="">All locations</option>
-				{#each locations as l}<option value={l}>{l}</option>{/each}
+				{#each locations as l (l)}<option value={l}>{l}</option>{/each}
 				<option value="__none">No location set</option>
 			</select>
-			<select bind:value={sheetCategory} aria-label="Category" class="min-h-11 rounded-lg border border-gray-300 bg-white px-3 text-sm">
+			<select bind:value={sheetCategory} aria-label="Category">
 				<option value="">All categories</option>
-				{#each categories as c}<option value={c}>{c}</option>{/each}
+				{#each categories as c (c)}<option value={c}>{c}</option>{/each}
 			</select>
-			<input type="search" bind:value={sheetSearch} placeholder="Find an item" aria-label="Find an item" class="min-h-11 rounded-lg border border-gray-300 px-3 text-sm" />
+			<label class="search"><Search size={16} /><input type="search" bind:value={sheetSearch} placeholder="Find equipment" aria-label="Find equipment" /></label>
+			<button type="button" class="btn" onclick={printSheet}>Print blank sheet</button>
 		</div>
-
-		<ul class="mt-4 divide-y divide-gray-100 rounded-xl border border-gray-200">
-			{#each sheetItems as i (i.id)}
-				{@const value = counted[i.id] ?? ''}
-				{@const diff = value === '' ? 0 : Math.floor(Number(value)) - shelfOf(i)}
-				<li class="grid grid-cols-1 gap-2 p-3 sm:grid-cols-[1fr_120px_1fr] sm:items-center sm:gap-4">
-					<div class="min-w-0">
-						<p class="font-medium text-gray-900">
-							{i.name}{#if i.specification}<span class="font-normal text-gray-500"> · {i.specification}</span>{/if}
-						</p>
-						<p class="text-xs text-gray-500">{i.location || 'No location'} · system says {shelfOf(i)} {i.unit || 'pcs'}</p>
-					</div>
-					<div class="flex items-center gap-2">
-						<input
-							type="number"
-							min="0"
-							inputmode="numeric"
-							aria-label="Counted for {i.name}"
-							value={value}
-							oninput={(e) => (counted = { ...counted, [i.id]: e.currentTarget.value })}
-							class="min-h-11 w-full rounded-lg border px-3 text-sm {diff !== 0 ? 'border-amber-400 bg-amber-50' : 'border-gray-300'}"
-						/>
-						{#if value !== '' && diff !== 0}
-							<span class="shrink-0 text-sm font-bold {diff > 0 ? 'text-emerald-700' : 'text-red-700'}">{diff > 0 ? '+' : ''}{diff}</span>
-						{/if}
-					</div>
-					{#if value !== '' && diff !== 0}
-						<input
-							type="text"
-							maxlength="255"
-							placeholder="Why different? (required)"
-							aria-label="Reason for {i.name}"
-							value={reasons[i.id] ?? ''}
-							oninput={(e) => (reasons = { ...reasons, [i.id]: e.currentTarget.value })}
-							class="min-h-11 rounded-lg border px-3 text-sm {(reasons[i.id] ?? '').trim() ? 'border-gray-300' : 'border-red-300'}"
-						/>
+		<div class="tw">
+			<table>
+				<colgroup><col style="width:42%" /><col style="width:14%" /><col style="width:16%" /><col style="width:28%" /></colgroup>
+				<thead><tr><th>Equipment</th><th>Expected</th><th>Counted</th><th>Why different</th></tr></thead>
+				<tbody>
+					{#each sheetItems as i (i.id)}
+						{@const value = counted[i.id] ?? ''}
+						{@const diff = value === '' ? 0 : Math.floor(Number(value)) - shelfOf(i)}
+						<tr>
+							<td data-l="Equipment">
+								<div class="who">
+									<EquipmentPhoto name={i.name} picture={i.picture} size={32} itemId={i.id} />
+									<div><span class="b">{i.name}</span><span class="s">{[i.specification, i.location].filter(Boolean).join(' · ') || '—'}</span></div>
+								</div>
+							</td>
+							<td data-l="Expected">{shelfOf(i)}</td>
+							<td data-l="Counted">
+								<span class="sheet-in">
+									<input type="number" min="0" inputmode="numeric" aria-label="Counted for {i.name}" value={value} oninput={(e) => (counted = { ...counted, [i.id]: e.currentTarget.value })} style="width:70px;{diff !== 0 ? 'border-color:#f59e0b' : ''}" />
+									{#if value !== '' && diff !== 0}<span class="b {diff > 0 ? 'c-green' : 'c-red'}">{diff > 0 ? '+' : '−'}{Math.abs(diff)}</span>{/if}
+								</span>
+							</td>
+							<td data-l="Why different">
+								{#if value !== '' && diff !== 0}
+									<input type="text" maxlength="255" placeholder="Required" aria-label="Reason for {i.name}" value={reasons[i.id] ?? ''} oninput={(e) => (reasons = { ...reasons, [i.id]: e.currentTarget.value })} style="width:100%;{(reasons[i.id] ?? '').trim() ? '' : 'border-color:#f59e0b'}" />
+								{:else}<span class="s">—</span>{/if}
+							</td>
+						</tr>
 					{:else}
-						<span class="hidden sm:block"></span>
-					{/if}
-				</li>
-			{:else}
-				<li class="p-6 text-center text-sm text-gray-500">No items match.</li>
-			{/each}
-		</ul>
-
-		<label for="countNotes" class="mt-4 block text-sm font-medium text-gray-700">Notes <span class="font-normal text-gray-400">(optional)</span></label>
-		<textarea id="countNotes" rows="2" bind:value={sheetNotes} placeholder="e.g. counted with the lab assistant" class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></textarea>
-
-		<!-- Stays in view on long sheets -->
-		<div class="sticky bottom-0 mt-4 flex flex-col gap-2 rounded-xl border border-gray-200 bg-white/95 p-3 shadow-lg backdrop-blur sm:flex-row sm:items-center sm:justify-between">
-			<p class="text-sm text-gray-700">
-				<span class="font-semibold">{countedLines.length}</span> counted ·
-				<span class="font-semibold">{differences.length}</span> {differences.length === 1 ? 'difference' : 'differences'}
-				{#if missingReasons.length > 0}<span class="text-red-700"> · {missingReasons.length} need a reason</span>{/if}
-			</p>
-			<button type="button" onclick={submitSheet} disabled={submitting || countedLines.length === 0} class="min-h-11 rounded-lg bg-pink-600 px-5 text-sm font-semibold text-white hover:bg-pink-700 disabled:opacity-50">
-				{submitting ? 'Submitting…' : 'Submit for approval'}
-			</button>
+						<tr><td colspan="4"><p class="empty">No equipment match.</p></td></tr>
+					{/each}
+				</tbody>
+			</table>
 		</div>
-	{:else}
-		<button type="button" onclick={() => (view = 'list')} class="mb-4 min-h-10 text-sm font-semibold text-pink-600 hover:text-pink-700">← Back to counts</button>
+		<label class="sheet-note">Note <span class="s" style="display:inline">(optional)</span>
+			<textarea rows="2" bind:value={sheetNotes} placeholder="e.g. counted with the lab assistant"></textarea>
+		</label>
+		<div class="sheet-bar">
+			<span class="s" style="margin:0">{countedLines.length} counted · {differences.length} {differences.length === 1 ? 'difference' : 'differences'}{#if missingReasons.length > 0}<span class="c-red"> · {missingReasons.length} {missingReasons.length === 1 ? 'needs' : 'need'} a reason</span>{/if}</span>
+			<button type="button" class="btn primary" onclick={submitSheet} disabled={submitting || countedLines.length === 0}>{submitting ? 'Submitting…' : 'Submit for approval'}</button>
+		</div>
+	{/if}
+
+	<SidePanel
+		open={view === 'detail'}
+		title={detail ? `${detail.reference} · ${detail.scopeLabel || 'All equipment'}` : 'Count'}
+		tone={detail?.status === 'submitted' ? 'amber' : detail?.status === 'approved' ? 'green' : 'gray'}
+		onclose={() => (view = 'list')}
+	>
+		{#snippet media()}<span class="picon"><ClipboardList size={24} /></span>{/snippet}
+		{#snippet subtitle()}{#if detail}Counted by {detail.countedBy ?? '—'} · {short(detail.submittedAt)}{/if}{/snippet}
+		{#snippet badges()}{#if detail}<span class="badge {STATUS[detail.status]?.tone}">{STATUS[detail.status]?.label}</span>{/if}{/snippet}
 		{#if detailLoading || !detail}
-			<p class="rounded-xl border border-gray-200 p-6 text-center text-sm text-gray-500">Loading…</p>
+			<p class="pnote" style="margin-top:16px">Loading…</p>
 		{:else}
 			{@const diffs = detail.lines.filter((l) => l.difference !== 0)}
-			<div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-				<div>
-					<h2 class="text-base font-semibold text-gray-900">{detail.reference} · {detail.scopeLabel || 'All items'}</h2>
-					<p class="text-sm text-gray-600">Counted by {detail.countedBy} · {when(detail.submittedAt)}</p>
-					{#if detail.notes}<p class="mt-1 text-sm text-gray-700">“{detail.notes}”</p>{/if}
-					{#if detail.reviewedAt}
-						<p class="mt-1 text-sm text-gray-600">{detail.status === 'approved' ? 'Approved' : 'Rejected'} by {detail.reviewedBy} · {when(detail.reviewedAt)}{detail.reviewNote ? ` · “${detail.reviewNote}”` : ''}</p>
-					{/if}
-				</div>
-				<span class="inline-flex w-fit rounded-full px-2.5 py-1 text-xs font-semibold ring-1 {STATUS[detail.status]?.cls}">{STATUS[detail.status]?.label}</span>
+			{@const short_ = diffs.filter((l) => l.difference < 0).reduce((a, l) => a + l.difference, 0)}
+			<div class="mtiles ptiles">
+				<div class="mtile" style="--tc:#2563eb"><span><i></i>Equipment counted</span><b>{detail.lines.length}</b></div>
+				<div class="mtile" style="--tc:{diffs.length ? '#dc2626' : '#059669'}"><span><i></i>Differences</span><b>{diffs.length}</b></div>
+				<div class="mtile" style="--tc:{short_ ? '#dc2626' : '#059669'}"><span><i></i>Pieces short</span><b>{short_ ? `−${Math.abs(short_)}` : 0}</b></div>
 			</div>
-
-			<p class="mt-4 text-sm font-semibold text-gray-900">{diffs.length} {diffs.length === 1 ? 'difference' : 'differences'} out of {detail.lines.length} counted</p>
-			<ul class="mt-2 divide-y divide-gray-100 rounded-xl border border-gray-200">
-				{#each [...diffs, ...detail.lines.filter((l) => l.difference === 0)] as l (l.id)}
-					<li class="flex items-start justify-between gap-3 p-3 {l.difference !== 0 ? 'bg-amber-50/40' : ''}">
-						<div class="min-w-0">
-							<p class="font-medium text-gray-900">{l.itemName}</p>
-							<p class="text-xs text-gray-500">{l.location || 'No location'} · system {l.expected} · counted {l.counted}</p>
-							{#if l.reason}<p class="text-sm text-gray-700">{l.reason}</p>{/if}
-							{#if l.applied !== null && l.applied !== l.difference}
-								<p class="text-xs text-amber-800">Applied {l.applied > 0 ? '+' : ''}{l.applied} (not enough on the shelf to take the full amount).</p>
-							{/if}
-						</div>
-						<span class="shrink-0 text-sm font-bold {l.difference > 0 ? 'text-emerald-700' : l.difference < 0 ? 'text-red-700' : 'text-gray-400'}">
-							{l.difference === 0 ? 'Matches' : (l.difference > 0 ? '+' : '') + l.difference}
-						</span>
-					</li>
-				{/each}
-			</ul>
-
+			<section>
+				<h4>Differences</h4>
+				{#if diffs.length}
+					<ul class="plines">
+						{#each diffs as l (l.id)}
+							{@const it = items.find((x) => String(x.id) === String(l.itemId))}
+							<li>
+								<span class="eqi">
+									<EquipmentPhoto name={l.itemName} picture={it?.picture} size={32} itemId={l.itemId} />
+									<span class="eqt"><span class="eqn">{l.itemName}</span><small>{l.expected} expected · {l.counted} counted{l.applied !== null && l.applied !== l.difference ? ` · applied ${l.applied > 0 ? '+' : ''}${l.applied}` : ''}</small></span>
+								</span>
+								<span class="b {l.difference < 0 ? 'c-red' : 'c-green'}">{l.difference > 0 ? '+' : '−'}{Math.abs(l.difference)}</span>
+							</li>
+						{/each}
+					</ul>
+				{:else}
+					<p class="pnote">Every counted piece of equipment matched the records.</p>
+				{/if}
+			</section>
+			{#if diffs.some((l) => l.reason) || detail.notes}
+				<section>
+					<h4>Reasons</h4>
+					{#if detail.notes}<p class="pnote">“{detail.notes}”</p>{/if}
+					{#each diffs.filter((l) => l.reason) as l (l.id)}<p class="pnote"><b>{l.itemName}:</b> {l.reason}</p>{/each}
+				</section>
+			{/if}
+			<section>
+				<h4>History</h4>
+				<ol class="tl">
+					<li style="--tc:#2563eb"><span class="tld"><ClipboardList size={13} /></span><div><b>Counted by {detail.countedBy ?? '—'}</b><small>{formatDateTime(detail.submittedAt)}</small></div></li>
+					{#if detail.status === 'submitted'}
+						<li style="--tc:#d97706"><span class="tld"><Clock size={13} /></span><div><b>Waiting for approval</b><small>Counts change only after approval</small></div></li>
+					{:else}
+						<li style="--tc:{detail.status === 'approved' ? '#059669' : '#6b7280'}"><span class="tld">{#if detail.status === 'approved'}<Check size={13} />{:else}<X size={13} />{/if}</span><div><b>{detail.status === 'approved' ? 'Approved and counts updated' : 'Rejected, nothing changed'}</b><small>By {detail.reviewedBy ?? '—'} · {formatDateTime(detail.reviewedAt)}{detail.reviewNote ? ` · “${detail.reviewNote}”` : ''}</small></div></li>
+					{/if}
+				</ol>
+			</section>
 			{#if detail.status === 'submitted' && canApprove}
-				<div class="mt-4 rounded-xl border border-gray-200 p-4">
-					<label for="reviewNote" class="block text-sm font-medium text-gray-700">Note <span class="font-normal text-gray-400">(required to reject)</span></label>
-					<input id="reviewNote" type="text" maxlength="500" bind:value={reviewNote} class="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 text-sm" />
-					<div class="mt-3 flex flex-wrap justify-end gap-2">
-						<button type="button" onclick={reject} disabled={reviewing} class="min-h-11 rounded-lg border border-gray-300 bg-white px-4 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50">Reject</button>
-						<button type="button" onclick={approve} disabled={reviewing} class="min-h-11 rounded-lg bg-emerald-600 px-4 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
-							{reviewing ? 'Saving…' : 'Approve and update counts'}
-						</button>
-					</div>
-				</div>
+				<section>
+					<h4>Note</h4>
+					<input type="text" maxlength="500" bind:value={reviewNote} placeholder="Required to reject" aria-label="Review note" style="width:100%" />
+				</section>
 			{:else if detail.status === 'submitted'}
-				<p class="mt-4 text-sm text-gray-600">Waiting for the custodian, superadmin or admin to approve.</p>
+				<p class="pnote" style="margin-top:12px">Waiting for the custodian, superadmin or admin to approve.</p>
 			{/if}
 		{/if}
-	{/if}
+		{#snippet footer()}
+			{#if detail && detail.status === 'submitted' && canApprove}
+				<button type="button" class="btn primary" onclick={approve} disabled={reviewing}>{reviewing ? 'Saving…' : 'Approve and update counts'}</button>
+				<button type="button" class="btn danger" onclick={reject} disabled={reviewing}>Reject</button>
+			{:else}
+				<button type="button" class="btn" onclick={() => (view = 'list')}>Close</button>
+			{/if}
+		{/snippet}
+	</SidePanel>
 </div>
+
+<style>
+	.sheet-in { display: inline-flex; align-items: center; gap: 8px; }
+	.sheet-note { display: flex; flex-direction: column; gap: 5px; margin-top: 14px; font-size: 13px; font-weight: 600; color: var(--text2); }
+	.sheet-note textarea { font: inherit; font-size: 13px; font-weight: 400; border: 1px solid var(--line2); border-radius: 10px; padding: 9px 12px; background: var(--card); color: var(--text); resize: vertical; }
+	.sheet-bar { position: sticky; bottom: 0; margin-top: 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); box-shadow: 0 -6px 20px rgba(16, 24, 40, 0.08); }
+	.sheet-in input, td input[type='text'] { font: inherit; font-size: 13px; border: 1px solid var(--line2); border-radius: 10px; padding: 7px 10px; background: var(--card); color: var(--text); min-height: 34px; }
+</style>

@@ -544,7 +544,10 @@ export const inventoryItemsAPI = {
 	 */
 	async getAllBorrowers(): Promise<{
 		borrowers: Array<{
-			borrow_request_id: number;
+			/** null for a walk-in (see source/reference). */
+			borrow_request_id: number | null;
+			source?: 'walk_in';
+			reference?: string;
 			item_id: number;
 			item_name: string;
 			item_specification: string;
