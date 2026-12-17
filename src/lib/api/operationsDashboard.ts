@@ -23,6 +23,67 @@ export interface OperationsQueueItem {
 	isOverdue: boolean;
 }
 
+/** One request in the "Needs you now" list. */
+export interface DashboardTask {
+	id: string;
+	kind: 'overdue' | 'check' | 'prepare' | 'pickup';
+	status: string;
+	studentId: string | null;
+	studentName: string | null;
+	studentPhotoUrl: string | null;
+	classLabel: string | null;
+	pieces: number;
+	borrowDate: string | null;
+	returnDate: string | null;
+	daysOverdue: number;
+}
+
+export interface WatchedStudent {
+	studentId: string;
+	studentName: string;
+	studentPhotoUrl: string | null;
+	studentNumber: string | null;
+	overdueDays: number;
+	overduePieces: number;
+	owes: number;
+	owesItem: string | null;
+	lateTimes: number;
+}
+
+export interface StockRow {
+	id: string;
+	name: string;
+	category: string | null;
+	specification: string | null;
+	picture: string | null;
+	onShelf: number;
+	owned: number;
+	reorderLevel: number;
+	level: 'out' | 'low';
+}
+
+export interface EquipmentOutRow {
+	id: string | null;
+	name: string;
+	category: string | null;
+	picture: string | null;
+	out: number;
+	owned: number;
+	overdue: number;
+	studentCount: number;
+	students: { name: string | null; photoUrl: string | null }[];
+}
+
+export interface MostBorrowedRow {
+	id: string | null;
+	name: string;
+	category: string | null;
+	picture: string | null;
+	pieces: number;
+	/** Pieces compared with the month before. */
+	change: number;
+}
+
 export interface OperationsOverview {
 	pipeline: {
 		underReview: number;
@@ -49,6 +110,15 @@ export interface OperationsOverview {
 		readyForPickup: OperationsQueueItem[];
 		borrowed: OperationsQueueItem[];
 	};
+	/** The redesigned cards. Each is null when its read failed (or on an older server). */
+	kpiHistory?: Record<'underReview' | 'approved' | 'out' | 'overdue' | 'replacements', number[]> | null;
+	tasks?: { counts: Record<DashboardTask['kind'], number>; rows: Record<DashboardTask['kind'], DashboardTask[]> } | null;
+	watch?: { counts: { all: number; overdue: number; replace: number; late: number }; rows: WatchedStudent[]; avgDaysToSettle: number | null } | null;
+	stockRows?: StockRow[] | null;
+	equipmentOut?: { pieces: number; students: number; overdueItems: number; rows: EquipmentOutRow[] } | null;
+	mostBorrowed?: { thisMonth: MostBorrowedRow[]; lastMonth: MostBorrowedRow[] } | null;
+	trend?: { current: { date: string; pieces: number }[]; previous: { date: string; pieces: number }[] } | null;
+	walkInsOut?: number | null;
 	generatedAt: string;
 }
 
