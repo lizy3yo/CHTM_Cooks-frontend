@@ -1,1457 +1,542 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
-	import { browser } from '$app/environment';
+	/**
+	 * Student history (preview c_student.js PAGES.st_history + myRows/myPanel).
+	 * Every finished request, newest first: returned, replaced, missing,
+	 * declined, cancelled or not picked up. "By equipment" lists every piece.
+	 * Clicking a row opens the request with where it ended up.
+	 */
+	import '$lib/styles/redesign.css';
+	import { onMount } from 'svelte';
+	import { page as navState } from '$app/state';
+	import { goto } from '$app/navigation';
 	import { borrowRequestsAPI, type BorrowRequestRecord } from '$lib/api/borrowRequests';
 	import { toastStore } from '$lib/stores/toast';
-	import { loadingStore } from '$lib/stores/loading';
-	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
-	import {
-		Clock,
-		Package,
-		CheckCircle2,
-		XCircle,
-		CalendarDays,
-		User,
-		ShieldCheck,
-		FileText,
-		UserCircle,
-		X,
-		ClipboardList,
-		FileCheck,
-		PackageCheck,
-		CircleAlert,
-		Info,
-		Filter,
-		Search,
-		RotateCcw,
-		CircleX,
-		BookOpen,
-		QrCode,
-		CornerDownLeft
-	} from 'lucide-svelte';
-	import Pagination from '$lib/components/ui/Pagination.svelte';
-	import RequestTimeline from '$lib/components/ui/RequestTimeline.svelte';
-	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
+	import SidePanel from '$lib/components/ui/SidePanel.svelte';
+	import { openEquipment } from '$lib/stores/details.svelte';
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
+	import { shownStatus, statusTone, statusText, panelTone, reqCode, pieces } from '$lib/components/requests/requestModel';
+	import { buildRequestTimeline, inspectionUnits } from '$lib/utils/requestTimeline';
+	import { formatDate, formatDateTime } from '$lib/utils/dates';
+	import { statusLabel } from '$lib/utils/statusDisplay';
+	import { Search, ClipboardList, ChevronRight, ChevronLeft } from 'lucide-svelte';
 
-	// Where the user was on this page last time (status, search, layout, page);
+	type ViewMode = 'by-request' | 'by-item';
+
+	// Where the student was on this page last time (status, search, layout, page);
 	// empty on a fresh load and on the server, so those use the defaults.
-	const saved = recallView<{
-		page: number;
-		search: string;
-		statusFilter: string;
-		viewMode: 'by-request' | 'by-item';
-	}>();
+	const saved = recallView<{ page: number; search: string; statusFilter: string; viewMode: ViewMode }>();
 
-	// First screen from the client cache (instant revisits) or from the data the
-	// server rendered this page with (first load), instead of a skeleton.
-	// Must mirror the query loadHistory() sends for the same view (defaults: no
-	// status filter, no search, page 1, limit 10) so the cache key and URL match.
-	const initialStatusFilter = saved.statusFilter ?? '';
-	const initialHistory = borrowRequestsAPI.peekCachedList({
-		statuses: (!initialStatusFilter
-			? ['returned', 'resolved', 'cancelled', 'rejected', 'expired']
-			: initialStatusFilter === 'cancelled'
-				? ['cancelled', 'rejected']
-				: [initialStatusFilter]) as any,
-		search: saved.search || undefined,
-		sortBy: 'createdAt',
-		page: saved.page ?? 1,
-		limit: 10
-	});
+	/** Every finished status. 'missing' is last so the read without it (the page seed) is a prefix. */
+	const FINISHED = ['returned', 'resolved', 'cancelled', 'rejected', 'expired', 'missing'] as BorrowRequestRecord['status'][];
+
+	function statusesFor(filter: string): BorrowRequestRecord['status'][] {
+		if (!filter) return FINISHED;
+		// Older records stored a student's cancellation as a decline.
+		if (filter === 'cancelled') return ['cancelled', 'rejected'];
+		return [filter as BorrowRequestRecord['status']];
+	}
+
+	const LIMIT = 10;
+	function query(filter: string, q: string, p: number, statuses = statusesFor(filter)) {
+		return { statuses, search: q || undefined, sortBy: 'createdAt' as const, page: p, limit: LIMIT };
+	}
+
+	// First screen from the client cache or the data the server rendered this
+	// page with, instead of an empty table.
+	const initialFilter = saved.statusFilter ?? '';
+	const initialQuery = query(initialFilter, saved.search ?? '', saved.page ?? 1);
+	const initialHistory = borrowRequestsAPI.peekCachedList(initialQuery);
 
 	let history = $state<BorrowRequestRecord[]>(initialHistory?.requests ?? []);
 	let total = $state(initialHistory?.total ?? 0);
 	let page = $state(saved.page ?? 1);
-	let limit = $state(10);
 	let search = $state(saved.search ?? '');
-	let statusFilter = $state(initialStatusFilter);
+	let statusFilter = $state(initialFilter);
+	let viewMode = $state<ViewMode>(saved.viewMode ?? 'by-request');
 	let loading = $state(!initialHistory);
-	let byRequestLoading = $state(!initialHistory);
-	let byItemLoading = $state(!initialHistory);
-	let inFlightLoadId = 0;
-
-	let unsubscribeSSE: (() => void) | null = null;
-	let viewMode = $state<'by-request' | 'by-item'>(saved.viewMode ?? 'by-request');
-	let showDetailModal = $state(false);
-	let selectedRequest = $state<any>(null);
+	let selected = $state<BorrowRequestRecord | null>(null);
+	let classLabels = $state<Map<string, string>>(new Map());
+	let inFlight = 0;
 
 	rememberView(() => ({ page, search, statusFilter, viewMode }));
 
-	const activeLoading = $derived(viewMode === 'by-request' ? byRequestLoading : byItemLoading);
-
 	const statusOptions = [
-		{ value: '', label: 'All Statuses' },
-		{ value: 'returned', label: 'Returned' },
-		{ value: 'resolved', label: 'Resolved' },
-		{ value: 'cancelled', label: 'Cancelled' },
-		{ value: 'rejected', label: 'Rejected' },
-		{ value: 'expired', label: 'Not Picked Up' }
+		{ value: '', label: 'Any status' },
+		{ value: 'returned', label: statusLabel('returned') },
+		{ value: 'resolved', label: statusLabel('resolved') },
+		{ value: 'missing', label: statusLabel('missing') },
+		{ value: 'rejected', label: statusLabel('rejected') },
+		{ value: 'cancelled', label: statusLabel('cancelled') },
+		{ value: 'expired', label: statusLabel('expired') }
 	];
 
-	async function loadHistoryProgressive(forceRefresh = true) {
-		const loadId = ++inFlightLoadId;
+	async function loadHistory(opts: { forceRefresh?: boolean; silent?: boolean } = {}) {
+		const id = ++inFlight;
+		if (!opts.silent && history.length === 0) loading = true;
 		try {
-			let apiStatuses: string[];
-			if (!statusFilter) {
-				apiStatuses = ['returned', 'resolved', 'cancelled', 'rejected', 'expired'];
-			} else if (statusFilter === 'cancelled') {
-				apiStatuses = ['cancelled', 'rejected'];
-			} else {
-				apiStatuses = [statusFilter];
+			const res = await borrowRequestsAPI.list(query(statusFilter, search, page), { forceRefresh: opts.forceRefresh });
+			if (id !== inFlight) return;
+			history = res.requests;
+			total = res.total;
+			// A page past the end (after a filter shrank the list) goes back to the last page.
+			if (res.requests.length === 0 && page > 1 && res.total > 0) {
+				page = Math.max(1, Math.ceil(res.total / LIMIT));
+				loadHistory(opts);
 			}
-
-			const promise = borrowRequestsAPI.list(
-				{
-					statuses: apiStatuses as any,
-					search: search || undefined,
-					page,
-					limit,
-					sortBy: 'createdAt'
-				},
-				{ forceRefresh }
-			);
-
-			const results = await Promise.allSettled([promise]);
-
-			if (loadId !== inFlightLoadId) return;
-
-			const listRes = results[0];
-			if (listRes.status === 'fulfilled') {
-				history = listRes.value.requests;
-				total = listRes.value.total;
-			}
-
-			byRequestLoading = false;
-
-			await new Promise((r) => setTimeout(r, 120));
-			if (loadId !== inFlightLoadId) return;
-			byItemLoading = false;
-		} catch (err: any) {
+		} catch (err) {
+			if (id !== inFlight) return;
 			console.error('Failed to load history:', err);
-			toastStore.error(err.message || 'Failed to load history');
-			history = [];
-			total = 0;
+			if (!opts.silent) toastStore.error(err instanceof Error ? err.message : 'Could not load your history.', 'History');
 		} finally {
-			if (loadId === inFlightLoadId) {
-				loading = false;
-				byRequestLoading = false;
-				byItemLoading = false;
-			}
+			if (id === inFlight) loading = false;
 		}
 	}
 
-	async function loadHistory(showLoader = true) {
-		if (showLoader) {
-			if (history.length === 0) {
-				if (viewMode === 'by-request') byRequestLoading = true;
-				else byItemLoading = true;
+	/** "HME 116 · 2B" for each class the student is in (requests carry only the id). */
+	async function loadClassLabels() {
+		try {
+			const res = await fetch('/api/class-codes/my-classes', { credentials: 'include' });
+			if (!res.ok) return;
+			const data = await res.json();
+			const map = new Map<string, string>();
+			for (const c of data.classCodes ?? []) {
+				map.set(String(c.id), [c.courseCode, c.section].filter(Boolean).join(' · ') || c.code || '');
 			}
-			await loadHistoryProgressive(true);
-		} else {
-			try {
-				let apiStatuses: string[];
-				if (!statusFilter) {
-					apiStatuses = ['returned', 'resolved', 'cancelled', 'rejected', 'expired'];
-				} else if (statusFilter === 'cancelled') {
-					apiStatuses = ['cancelled', 'rejected'];
-				} else {
-					apiStatuses = [statusFilter];
-				}
-
-				const response = await borrowRequestsAPI.list({
-					statuses: apiStatuses as any,
-					search: search || undefined,
-					page,
-					limit,
-					sortBy: 'createdAt'
-				});
-				history = response.requests;
-				total = response.total;
-			} catch (err: any) {
-				console.error('Silent load failed', err);
-			}
+			classLabels = map;
+		} catch {
+			/* the class row is left out */
 		}
+	}
+
+	// A link to one request (?id=…, from a request number anywhere) opens it.
+	let openedFor = '';
+	$effect(() => {
+		const id = navState.url.searchParams.get('id')?.trim() ?? '';
+		if (!id || id === openedFor) return;
+		openedFor = id;
+		const listed = history.find((r) => String(r.id) === id);
+		if (listed) selected = listed;
+		else
+			borrowRequestsAPI
+				.getById(id)
+				.then((r) => (selected = r))
+				.catch(() => {});
+	});
+
+	function closeSelected() {
+		selected = null;
+		if (!navState.url.searchParams.has('id')) return;
+		const url = new URL(navState.url);
+		url.searchParams.delete('id');
+		openedFor = '';
+		void goto(url.pathname + url.search, { replaceState: true, noScroll: true, keepFocus: true });
 	}
 
 	onMount(() => {
 		loadHistory();
-		unsubscribeSSE = borrowRequestsAPI.subscribeToChanges(() => {
-			loadHistory(false);
-		});
+		loadClassLabels();
+		const unsub = borrowRequestsAPI.subscribeToChanges(() => loadHistory({ silent: true }));
+		return () => {
+			unsub();
+			clearTimeout(searchTimer);
+		};
 	});
 
-	onDestroy(() => {
-		if (unsubscribeSSE) unsubscribeSSE();
-	});
-
-	function formatDate(date: string) {
-		return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(
-			new Date(date)
-		);
+	let searchTimer: ReturnType<typeof setTimeout>;
+	function onSearchInput(value: string) {
+		search = value;
+		page = 1;
+		clearTimeout(searchTimer);
+		searchTimer = setTimeout(() => loadHistory(), 300);
 	}
 
-	function formatDateShort(date: string) {
-		return new Intl.DateTimeFormat('en-US', {
-			month: 'short',
-			day: 'numeric',
-			year: 'numeric'
-		}).format(new Date(date));
-	}
-
-	function getStatusColor(status: string) {
-		const map: Record<string, string> = {
-			pending: 'bg-yellow-100 text-yellow-800 border-yellow-200',
-			approved: 'bg-blue-100 text-blue-800 border-blue-200',
-			ready: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-			'picked-up': 'bg-violet-100 text-violet-800 border-violet-200',
-			'pending-return': 'bg-orange-100 text-orange-800 border-orange-200',
-			missing: 'bg-rose-100 text-rose-800 border-rose-200',
-			returned: 'bg-teal-100 text-teal-800 border-teal-200',
-			resolved: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-			cancelled: 'bg-slate-100 text-slate-800 border-slate-200',
-			rejected: 'bg-red-100 text-red-800 border-red-200'
-		};
-		return map[status] || 'bg-gray-100 text-gray-800 border-gray-200';
-	}
-
-	function statusIcon(status: string) {
-		const map: Record<string, any> = {
-			returned: CheckCircle2,
-			resolved: ShieldCheck,
-			cancelled: XCircle,
-			rejected: XCircle
-		};
-		return map[status] || Clock;
-	}
-
-	let StatusIcon = $derived.by(() =>
-		selectedRequest ? statusIcon(selectedRequest.status) : Clock
+	// Back to page 1 when the status filter changes (not on open: that would
+	// undo a remembered page number).
+	onViewChange(
+		() => [statusFilter],
+		() => {
+			page = 1;
+			history = [];
+			loadHistory();
+		}
 	);
 
-	function isCancelledRequest(
-		status: BorrowRequestRecord['status'],
-		rejectionReason?: string
-	): boolean {
-		if (status === 'cancelled') return true;
-		if (!rejectionReason) return false;
-		return rejectionReason.toLowerCase().includes('cancel');
+	const totalPages = $derived(Math.max(1, Math.ceil(total / LIMIT)));
+	function goToPage(p: number) {
+		if (p < 1 || p > totalPages || p === page) return;
+		page = p;
+		loadHistory();
+	}
+	function pageList(cur: number, n: number): (number | '…')[] {
+		if (n <= 7) return Array.from({ length: n }, (_, i) => i + 1);
+		const out: (number | '…')[] = [1];
+		if (cur > 3) out.push('…');
+		for (let p = Math.max(2, cur - 1); p <= Math.min(n - 1, cur + 1); p++) out.push(p);
+		if (cur < n - 2) out.push('…');
+		out.push(n);
+		return out;
 	}
 
-	function toUiStatus(status: BorrowRequestRecord['status'], rejectionReason?: string): string {
-		if (isCancelledRequest(status, rejectionReason)) return 'cancelled';
-		const map: Record<string, string> = {
-			pending_instructor: 'pending',
-			approved_instructor: 'approved',
-			ready_for_pickup: 'ready',
-			borrowed: 'picked-up',
-			pending_return: 'pending-return',
-			missing: 'missing',
-			resolved: 'resolved',
-			returned: 'returned',
-			cancelled: 'cancelled',
-			rejected: 'rejected',
-			expired: 'expired'
-		};
-		return map[status] ?? status;
+	/** Every piece of every request on this page, for "By equipment". */
+	const itemRows = $derived(history.flatMap((r) => r.items.map((line, k) => ({ r, line, key: `${r.id}-${line.itemId}-${k}` }))));
+
+	// ── Words ──────────────────────────────────────────────────────────────
+	const filtersOn = $derived(!!search || !!statusFilter);
+
+	/** "replace by Dec 23" when the request still owes equipment. */
+	function owedBy(r: BorrowRequestRecord): string | null {
+		if (r.status !== 'missing') return null;
+		const due = r.items.map((i) => i.inspection?.dueDate).filter(Boolean).sort()[0];
+		return due ? `replace by ${formatDate(due).replace(/, \d{4}$/, '')}` : 'replace it';
 	}
 
-	function toStatusLabel(s: string): string {
-		const labels: Record<string, string> = {
-			pending: 'Under Review',
-			approved: 'Approved',
-			ready: 'Ready for Pickup',
-			'picked-up': 'Borrowed',
-			'pending-return': 'Return Initiated',
-			missing: 'Missing',
-			resolved: 'Resolved',
-			returned: 'Returned',
-			cancelled: 'Cancelled',
-			rejected: 'Rejected',
-			expired: 'Not Picked Up'
-		};
-		return labels[s] ?? s;
-	}
-
-	function formatRequestCode(id: string) {
-		return `REQ-${id.slice(-6).toUpperCase()}`;
-	}
-
-	let itemPictureCache = $state<Map<string, string>>(new Map());
-
-	function openDetailModal(request: any) {
-		selectedRequest = {
-			...request,
-			raw: request,
-			rawId: request.id,
-			id: formatRequestCode(request.id),
-			items: request.items.map((item: any) => ({
-				name: item.name,
-				itemId: item.itemId,
-				picture: item.picture || null,
-				code: item.itemId.slice(-6).toUpperCase(),
-				quantity: item.quantity,
-				inspection: item.inspection || null
-			})),
-			status: toUiStatus(request.status, request.rejectReason),
-			requestDate: request.createdAt,
-			borrowDate: request.borrowDate,
-			returnDate: request.returnDate,
-			purpose: request.purpose,
-			instructor: request.instructor?.fullName || 'Pending',
-			instructorData: request.instructor ?? null,
-			custodianData: request.custodian ?? null,
-			classCodeId: request.classCodeId,
-			classCode: (request as any).classCode,
-			approvedDate: request.approvedAt,
-			releasedDate: request.releasedAt,
-			pickedUpDate: request.pickedUpAt,
-			returnedAt: request.returnedAt,
-			rejectionReason: request.rejectReason,
-			rejectionNotes: request.rejectionNotes,
-			appealReason: request.appealReason,
-			appealCount: request.appealCount ?? 0
-		};
-		showDetailModal = true;
-	}
-
-	function closeDetailModal() {
-		showDetailModal = false;
-		selectedRequest = null;
-	}
-
-	function getRequestsStatusLabel(status: string): string {
-		const labels: Record<string, string> = {
-			pending: 'Under Review',
-			approved: 'Approved',
-			ready: 'Ready for Pickup',
-			'picked-up': 'Borrowed',
-			'pending-return': 'Return Initiated',
-			missing: 'Missing',
-			returned: 'Returned',
-			resolved: 'Resolved',
-			cancelled: 'Cancelled',
-			rejected: 'Rejected',
-			appealed: 'Appeal Submitted'
-		};
-		return labels[status] ?? status;
-	}
-
-	function getRequestsStatusColor(status: string): string {
-		switch (status) {
-			case 'pending':
-				return 'bg-amber-100 text-amber-800';
-			case 'approved':
-				return 'bg-blue-100 text-blue-800';
-			case 'ready':
-				return 'bg-emerald-100 text-emerald-800';
-			case 'picked-up':
-				return 'bg-violet-100 text-violet-800';
-			case 'pending-return':
-				return 'bg-orange-100 text-orange-800';
-			case 'missing':
-				return 'bg-rose-100 text-rose-800';
-			case 'returned':
-				return 'bg-teal-100 text-teal-800';
-			case 'resolved':
-				return 'bg-emerald-100 text-emerald-800';
-			case 'cancelled':
-				return 'bg-slate-100 text-slate-800';
-			case 'expired':
-				return 'bg-gray-200 text-gray-700';
-			case 'rejected':
-				return 'bg-red-100 text-red-800';
-			case 'appealed':
-				return 'bg-violet-100 text-violet-800';
-			default:
-				return 'bg-gray-100 text-gray-800';
+	function lineText(r: BorrowRequestRecord, line: BorrowRequestRecord['items'][number]): { text: string; red: boolean } {
+		const st = shownStatus(r);
+		if (!line.inspection) {
+			if (st === 'returned' || st === 'resolved') return { text: 'Returned', red: false };
+			return { text: 'Not borrowed', red: false };
 		}
+		const u = inspectionUnits(line);
+		const bad = [u.missing ? `${u.missing} missing` : '', u.damaged ? `${u.damaged} damaged` : ''].filter(Boolean).join(', ');
+		if (!bad) return { text: 'Returned in good condition', red: false };
+		if (st === 'missing') {
+			const due = line.inspection.dueDate ? ` · replace by ${formatDate(line.inspection.dueDate)}` : ' · replace it';
+			return { text: bad + due, red: true };
+		}
+		return { text: `${bad} · you replaced it`, red: false };
 	}
 
-	function getRequestsStatusIconComponent(status: string) {
-		switch (status) {
-			case 'pending':
-				return Clock;
-			case 'approved':
-				return CheckCircle2;
-			case 'ready':
-				return PackageCheck;
-			case 'picked-up':
-				return PackageCheck;
-			case 'pending-return':
-				return CornerDownLeft;
-			case 'missing':
-				return CircleAlert;
-			case 'returned':
-				return CheckCircle2;
-			case 'resolved':
-				return FileCheck;
-			case 'cancelled':
-				return CircleX;
-			case 'expired':
-				return CircleX;
-			case 'rejected':
-				return CircleX;
-			case 'appealed':
-				return RotateCcw;
-			default:
-				return Clock;
+	function noteFor(r: BorrowRequestRecord): string {
+		const st = shownStatus(r);
+		if (st === 'returned') {
+			const issue = r.items.some((i) => i.inspection && i.inspection.status !== 'good');
+			return issue ? 'Returned. The custodian noted a problem with some pieces.' : 'Returned in good condition. Thank you!';
 		}
+		if (st === 'resolved') return 'You replaced the missing or damaged equipment. This request is closed.';
+		if (st === 'missing') {
+			const due = owedBy(r);
+			return `Replace the missing equipment${due && due !== 'replace it' ? ` ${due.replace('replace ', '')}` : ''} to borrow again. Missing or damaged equipment can lead to disciplinary action.`;
+		}
+		if (st === 'rejected') {
+			return canAppeal(r)
+				? 'Your instructor declined this request. You can appeal once, before the borrow date, from Request equipment.'
+				: 'Your instructor declined this request.';
+		}
+		if (st === 'cancelled') return 'You cancelled this request.';
+		if (st === 'expired') return 'Nobody picked this up on the booked day, so it was closed.';
+		return '';
 	}
 
-	function getRequestsStatusBorderColor(status: string): string {
-		switch (status) {
-			case 'pending':
-				return 'border-amber-400';
-			case 'approved':
-				return 'border-blue-500';
-			case 'ready':
-				return 'border-emerald-500';
-			case 'picked-up':
-				return 'border-violet-500';
-			case 'pending-return':
-				return 'border-orange-500';
-			case 'missing':
-				return 'border-rose-600';
-			case 'returned':
-				return 'border-teal-500';
-			case 'resolved':
-				return 'border-emerald-500';
-			case 'cancelled':
-				return 'border-slate-400';
-			case 'expired':
-				return 'border-gray-400';
-			case 'rejected':
-				return 'border-red-500';
-			case 'appealed':
-				return 'border-violet-500';
-			default:
-				return 'border-gray-200';
-		}
+	function canAppeal(r: BorrowRequestRecord): boolean {
+		return shownStatus(r) === 'rejected' && (r.appealCount ?? 0) === 0 && new Date(r.borrowDate).getTime() > Date.now();
 	}
 
-	function getDetailModalStatusLabel(request: any): string {
-		if (!request) return '';
-		if (request.status === 'resolved' || request.status === 'returned') {
-			return getRequestsStatusLabel(request.status);
-		}
-		if (
-			request.status === 'missing' ||
-			request.items?.some(
-				(item: any) =>
-					item.inspection?.status === 'missing' || item.inspection?.status === 'damaged'
-			)
-		) {
-			const hasMissing =
-				request.status === 'missing' ||
-				request.items?.some((item: any) => item.inspection?.status === 'missing');
-			const hasDamaged = request.items?.some((item: any) => item.inspection?.status === 'damaged');
-
-			if (hasMissing && hasDamaged) {
-				return 'Unresolved Incidents';
-			} else if (hasMissing) {
-				return 'Missing';
-			} else if (hasDamaged) {
-				return 'Item Damaged';
-			}
-		}
-		return getRequestsStatusLabel(request.status);
+	function when(r: BorrowRequestRecord): string {
+		const a = formatDate(r.borrowDate);
+		const b = formatDate(r.returnDate);
+		return !r.returnDate || a === b ? `${a} · 8:00 AM – 5:00 PM` : `${a} to ${b}`;
 	}
 
-	function getDetailModalStatusColor(request: any): string {
-		if (!request) return 'bg-gray-100 text-gray-800';
-		if (request.status === 'resolved' || request.status === 'returned') {
-			return getRequestsStatusColor(request.status);
-		}
-		if (
-			request.status === 'missing' ||
-			request.items?.some(
-				(item: any) =>
-					item.inspection?.status === 'missing' || item.inspection?.status === 'damaged'
-			)
-		) {
-			const hasMissing =
-				request.status === 'missing' ||
-				request.items?.some((item: any) => item.inspection?.status === 'missing');
-			const hasDamaged = request.items?.some((item: any) => item.inspection?.status === 'damaged');
+	const stepClass = (s: string) => (s === 'complete' ? 'done' : s === 'current' ? 'now' : s === 'upcoming' ? 'todo' : 'bad');
 
-			if (hasMissing && hasDamaged) {
-				return 'bg-rose-100 text-rose-800';
-			} else if (hasMissing) {
-				return 'bg-rose-100 text-rose-800';
-			} else if (hasDamaged) {
-				return 'bg-amber-100 text-amber-800';
-			}
-		}
-		return getRequestsStatusColor(request.status);
-	}
-
-	function getDetailModalStatusIcon(request: any): any {
-		if (!request) return Clock;
-		if (request.status === 'resolved' || request.status === 'returned') {
-			return getRequestsStatusIconComponent(request.status);
-		}
-		if (
-			request.status === 'missing' ||
-			request.items?.some(
-				(item: any) =>
-					item.inspection?.status === 'missing' || item.inspection?.status === 'damaged'
-			)
-		) {
-			return CircleAlert;
-		}
-		return getRequestsStatusIconComponent(request.status);
-	}
-
-	const SelectedStatusIcon = $derived.by(() =>
-		selectedRequest ? getDetailModalStatusIcon(selectedRequest) : Clock
-	);
-
+	const selSt = $derived(selected ? shownStatus(selected) : '');
+	const selSteps = $derived(selected ? buildRequestTimeline(selected, { viewer: 'student' }) : []);
+	const selClass = $derived(selected ? classLabels.get(String(selected.classCodeId)) : undefined);
 </script>
 
 <svelte:head>
-	<title>History - Account - Student Portal</title>
+	<title>History - Student Portal</title>
+	<meta name="description" content="Every request you finished: returned, replaced, declined, cancelled or not picked up." />
 </svelte:head>
 
-{#if activeLoading && history.length === 0}
-	<!-- Skeleton mirrors the real layout (header + filter bar + card list) so it
-	     never introduces a wide table / horizontal scrollbar. -->
-	<div class="space-y-4 animate-pulse sm:space-y-6">
-		<!-- Header -->
+{#snippet badge(r: BorrowRequestRecord)}
+	{@const st = shownStatus(r)}
+	<span class="badge {statusTone(st)}">{statusText(st)}</span>
+{/snippet}
+
+<div class="rd w-full min-w-0">
+	<div class="top">
 		<div>
-			<div class="h-8 w-40 rounded bg-gray-200"></div>
-			<div class="mt-2 h-4 w-64 rounded bg-gray-100"></div>
-		</div>
-
-		<!-- Filters bar -->
-		<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-			<div
-				class="flex flex-col items-center justify-between gap-4 border-b border-gray-200 bg-gray-50/50 p-4 sm:flex-row"
-			>
-				<div class="flex w-full flex-col gap-3 sm:flex-1 sm:flex-row sm:items-center">
-					<div class="h-10 w-full rounded-lg bg-gray-100 sm:w-48"></div>
-					<div class="h-10 w-full rounded-lg bg-gray-100 sm:max-w-md sm:flex-1"></div>
-				</div>
-				<div class="h-9 w-full rounded-lg bg-gray-100 sm:w-40"></div>
-			</div>
-		</div>
-
-		<!-- Results list -->
-		<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-			<div class="border-b border-gray-100 bg-gray-50/30 px-6 py-3">
-				<div class="h-4 w-40 rounded bg-gray-100"></div>
-			</div>
-			<div class="divide-y divide-gray-200">
-				{#each Array(5) as _}
-					<div class="p-5">
-						<div class="flex items-start gap-4">
-							<div class="hidden shrink-0 sm:block">
-								<div class="h-14 w-14 rounded-xl bg-gray-200"></div>
-							</div>
-							<div class="min-w-0 flex-1 space-y-3">
-								<div class="flex items-start justify-between gap-3">
-									<div class="space-y-2">
-										<div class="h-4 w-40 rounded bg-gray-200 sm:w-48"></div>
-										<div class="h-3 w-24 rounded bg-gray-100"></div>
-									</div>
-									<div class="h-6 w-24 shrink-0 rounded-full bg-gray-100"></div>
-								</div>
-								<div class="h-3 w-2/3 rounded bg-gray-100"></div>
-								<div class="flex flex-wrap gap-4">
-									<div class="h-3 w-24 rounded bg-gray-100"></div>
-									<div class="h-3 w-28 rounded bg-gray-100"></div>
-								</div>
-							</div>
-						</div>
-					</div>
-				{/each}
-			</div>
+			<h1>History</h1>
+			<p class="sub">Every finished request: returned, replaced, declined, cancelled or not picked up.</p>
 		</div>
 	</div>
-{:else}
-	<div class="space-y-4 sm:space-y-6">
-		<!-- Header -->
-		<div>
-			<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">History</h1>
-			<p class="mt-1 text-sm text-gray-600">View your complete borrowing history</p>
+
+	<div class="tools">
+		<label class="search">
+			<Search size={16} />
+			<input
+				type="search"
+				placeholder="Search by purpose or equipment"
+				aria-label="Search your history"
+				value={search}
+				oninput={(e) => onSearchInput(e.currentTarget.value)}
+			/>
+		</label>
+		<select bind:value={statusFilter} aria-label="Status">
+			{#each statusOptions as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+		</select>
+		<div class="seg tight" role="group" aria-label="Show">
+			<button type="button" class:on={viewMode === 'by-request'} aria-pressed={viewMode === 'by-request'} onclick={() => (viewMode = 'by-request')}>By request</button>
+			<button type="button" class:on={viewMode === 'by-item'} aria-pressed={viewMode === 'by-item'} onclick={() => (viewMode = 'by-item')}>By equipment</button>
 		</div>
+	</div>
 
-		<!-- Filters -->
-		<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-			<div
-				class="flex flex-col items-center justify-between gap-4 border-b border-gray-200 bg-gray-50/50 p-4 sm:flex-row"
-			>
-				<!-- Left: Filters -->
-				<div class="flex w-full flex-col gap-3 sm:flex-1 sm:flex-row sm:items-center">
-					<!-- Status Dropdown -->
-					<div class="w-full sm:w-48">
-						<div class="relative">
-							<div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-								<Filter size={16} class="text-gray-400" />
-							</div>
-							<select
-								id="status-filter"
-								bind:value={statusFilter}
-								onchange={() => {
-									page = 1;
-									loadHistory();
-								}}
-								class="block w-full appearance-none rounded-lg border border-gray-300 bg-white py-2 pr-10 pl-10 text-sm font-medium text-gray-900 shadow-sm transition-all focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-							>
-								{#each statusOptions as opt}
-									<option value={opt.value}>{opt.label}</option>
-								{/each}
-							</select>
-							<div class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
-								<svg
-									class="h-4 w-4 text-gray-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M19 9l-7 7-7-7"
-									/>
-								</svg>
-							</div>
-						</div>
-					</div>
-
-					<!-- Search Input -->
-					<div class="w-full sm:max-w-md sm:flex-1">
-						<div class="relative">
-							<div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-								<Search size={16} class="text-gray-400" />
-							</div>
-							<input
-								type="text"
-								id="search"
-								placeholder="Search by purpose or item..."
-								bind:value={search}
-								onkeydown={(e) => e.key === 'Enter' && loadHistory()}
-								class="block w-full rounded-lg border border-gray-300 bg-white py-2 pr-3 pl-10 text-sm placeholder-gray-400 shadow-sm transition-all focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-							/>
-						</div>
-					</div>
-				</div>
-
-				<!-- Right: View Mode Toggle -->
-				<div class="flex w-full items-center justify-center sm:w-auto sm:justify-end">
-					<div class="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 shadow-sm">
-						<button
-							onclick={() => (viewMode = 'by-request')}
-							class="rounded-md px-3 py-1.5 text-xs font-semibold transition-all {viewMode ===
-							'by-request'
-								? 'bg-white text-gray-900 shadow-sm'
-								: 'text-gray-600 hover:text-gray-900'}"
-						>
-							By Request
-						</button>
-						<button
-							onclick={() => (viewMode = 'by-item')}
-							class="rounded-md px-3 py-1.5 text-xs font-semibold transition-all {viewMode ===
-							'by-item'
-								? 'bg-white text-gray-900 shadow-sm'
-								: 'text-gray-600 hover:text-gray-900'}"
-						>
-							By Item
-						</button>
-					</div>
-				</div>
-			</div>
-		</div>
-
-		<!-- Content -->
-		{#if !history || history.length === 0}
-			<div class="rounded-xl border border-gray-200 bg-white shadow-sm">
-				<div class="px-6 py-16 text-center">
-					<div
-						class="mb-4 inline-flex h-16 w-16 items-center justify-center rounded-full bg-gray-100"
-					>
-						<Clock size={32} class="text-gray-400" />
-					</div>
-					<h3 class="text-base font-semibold text-gray-900">No history found</h3>
-					<p class="mt-2 text-sm text-gray-500">
-						You have no completed, cancelled, or declined requests yet.
-					</p>
-				</div>
-			</div>
-		{:else}
-			<!-- Results Info -->
-			<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-				<div class="border-b border-gray-100 bg-gray-50/30 px-6 py-3">
-					<p class="text-sm text-gray-700">
-						Showing <span class="font-semibold">{history.length}</span> of
-						<span class="font-semibold">{total}</span>
-						{total === 1 ? 'request' : 'requests'}
-					</p>
-				</div>
-
-				<div class="divide-y divide-gray-200">
-					{#if viewMode === 'by-request'}
-						{#each history as req, i}
-							{@const uiStatus = toUiStatus(req.status, req.rejectReason)}
-							{@const Icon = statusIcon(uiStatus)}
-							<button
-								onclick={() => openDetailModal(req)}
-								class="group w-full p-5 text-left transition-colors hover:bg-gray-50"
-							>
-								<div class="flex items-start gap-4">
-									<!-- Row number -->
-									<span
-										class="mt-1 hidden h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[10px] font-semibold text-gray-500 sm:inline-flex"
-										>{(page - 1) * limit + i + 1}</span
-									>
-
-									<!-- Item Images -->
-									<div class="hidden shrink-0 sm:flex sm:-space-x-3">
-										{#each req.items.slice(0, 3) as item}
-											{#if item.picture}
-												<img
-													src={item.picture}
-													alt={item.name}
-													class="h-14 w-14 rounded-xl object-cover ring-2 ring-white"
-												/>
-											{:else}
-												<div
-													class="flex h-14 w-14 items-center justify-center rounded-xl bg-gray-100 ring-2 ring-white"
-												>
-													<Package size={20} class="text-gray-400" />
-												</div>
-											{/if}
-										{/each}
-										{#if req.items.length > 3}
-											<div
-												class="flex h-14 w-14 items-center justify-center rounded-xl bg-linear-to-br from-pink-50 to-violet-50 ring-2 ring-white"
-											>
-												<span class="text-sm font-semibold text-gray-700"
-													>+{req.items.length - 3}</span
-												>
-											</div>
-										{/if}
-									</div>
-
-									<!-- Content -->
-									<div class="min-w-0 flex-1">
-										<div class="flex items-start justify-between gap-3">
-											<div class="min-w-0 flex-1">
-												<h3
-													class="text-base font-semibold text-gray-900 transition-colors group-hover:text-pink-600"
-												>
-													{req.purpose}
-												</h3>
-												<p class="mt-0.5 font-mono text-xs text-gray-500">
-													{formatRequestCode(req.id)}
-												</p>
-											</div>
-											<span
-												class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium {getStatusColor(
-													uiStatus
-												)}"
-											>
-												<Icon size={12} />
-												{toStatusLabel(uiStatus)}
-											</span>
-										</div>
-
-										<!-- Items List -->
-										<div class="mt-3 space-y-1.5">
-											{#each req.items as item}
-												<div class="flex items-center gap-2 text-sm">
-													<div
-														class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gray-50 sm:hidden"
-													>
-														{#if item.picture}
-															<img
-																src={item.picture}
-																alt={item.name}
-																class="h-8 w-8 rounded-lg object-cover"
-															/>
-														{:else}
-															<Package size={14} class="text-gray-400" />
-														{/if}
-													</div>
-													<span class="text-gray-900">{item.name}</span>
-													<span class="text-gray-400">×</span>
-													<span class="font-medium text-gray-700">{item.quantity}</span>
-												</div>
-											{/each}
-										</div>
-
-										<!-- Meta Info -->
-										<div
-											class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-gray-600"
-										>
-											<div class="flex items-center gap-1.5">
-												<CalendarDays size={14} class="text-gray-400" />
-												<span>{formatDateShort(req.createdAt)}</span>
-											</div>
-											{#if req.instructor?.fullName}
-												<div class="flex items-center gap-1.5">
-													<User size={14} class="text-gray-400" />
-													<span>{req.instructor.fullName}</span>
-												</div>
-											{/if}
-											{#if req.custodian?.fullName}
-												<div class="flex items-center gap-1.5">
-													<ShieldCheck size={14} class="text-gray-400" />
-													<span>{req.custodian.fullName}</span>
-												</div>
-											{/if}
-										</div>
-									</div>
-								</div>
-							</button>
+	<div class="stlist">
+		<div class="tw">
+			{#if loading && history.length === 0}
+				<p class="empty">Loading your history…</p>
+			{:else if history.length === 0}
+				<p class="empty">
+					{filtersOn ? 'Nothing matches. Try another search or status.' : 'No finished requests yet. They show up here once they are returned, declined or cancelled.'}
+					{#if filtersOn}<br /><button type="button" class="link" onclick={() => { statusFilter = ''; onSearchInput(''); }}>Clear filters</button>{/if}
+				</p>
+			{:else if viewMode === 'by-request'}
+				<table>
+					<colgroup><col style="width:14%" /><col style="width:38%" /><col style="width:26%" /><col style="width:14%" /><col style="width:36px" /></colgroup>
+					<thead><tr><th>Request</th><th>Equipment</th><th>Purpose</th><th>Status</th><th></th></tr></thead>
+					<tbody>
+						{#each history as r (r.id)}
+							<tr class="r" class:tone-red={r.status === 'missing'} tabindex="0" onclick={() => (selected = r)} onkeydown={(e) => e.key === 'Enter' && (selected = r)}>
+								<td data-l="Request"><span class="b mono">{reqCode(r.id)}</span><span class="s">{formatDate(r.borrowDate)}</span></td>
+								<td data-l="Equipment">
+									<span class="thumbs">
+										{#each r.items.slice(0, 3) as line, k (k)}<EquipmentPhoto name={line.name} picture={line.picture} size={30} itemId={line.itemId} />{/each}
+									</span>
+									<span class="s eqnames">{r.items.map((i) => `${i.name} × ${i.quantity}`).join(', ')}</span>
+								</td>
+								<td data-l="Purpose">{r.purpose || '—'}</td>
+								<td data-l="Status">
+									{@render badge(r)}
+									{#if owedBy(r)}<span class="s owed">{owedBy(r)}</span>{/if}
+								</td>
+								<td class="chev"><ChevronRight size={16} /></td>
+							</tr>
 						{/each}
-					{:else}
-						{#each history as req, i}
-							{@const uiStatus = toUiStatus(req.status, req.rejectReason)}
-							{@const Icon = statusIcon(uiStatus)}
-							{#each req.items as item, j}
-								<button
-									onclick={() => openDetailModal(req)}
-									class="group w-full p-5 text-left transition-colors hover:bg-gray-50"
-								>
-									<div class="flex items-start gap-4">
-										<!-- Row number -->
-										<span
-											class="mt-1 hidden h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[10px] font-semibold text-gray-500 sm:inline-flex"
-											>{(page - 1) * limit + i + 1}.{j + 1}</span
-										>
-
-										<!-- Item Image -->
-										<div class="shrink-0">
-											{#if item.picture}
-												<img
-													src={item.picture}
-													alt={item.name}
-													class="h-16 w-16 rounded-xl object-cover sm:h-20 sm:w-20"
-												/>
-											{:else}
-												<div
-													class="flex h-16 w-16 items-center justify-center rounded-xl bg-gray-100 sm:h-20 sm:w-20"
-												>
-													<Package size={24} class="text-gray-400" />
-												</div>
-											{/if}
-										</div>
-
-										<!-- Content -->
-										<div class="min-w-0 flex-1">
-											<div class="flex items-start justify-between gap-3">
-												<div class="min-w-0 flex-1">
-													<h3
-														class="text-base font-semibold text-gray-900 transition-colors group-hover:text-pink-600"
-													>
-														{item.name}
-													</h3>
-													<p class="mt-0.5 text-sm text-gray-600">Quantity: {item.quantity}</p>
-												</div>
-												<span
-													class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium {getStatusColor(
-														uiStatus
-													)}"
-												>
-													<Icon size={12} />
-													{toStatusLabel(uiStatus)}
-												</span>
-											</div>
-
-											<div class="mt-2 text-sm text-gray-700">
-												<span class="font-medium">Purpose:</span>
-												{req.purpose}
-											</div>
-
-											<!-- Meta Info -->
-											<div
-												class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-gray-600"
-											>
-												<div class="flex items-center gap-1.5">
-													<CalendarDays size={14} class="text-gray-400" />
-													<span>{formatDateShort(req.createdAt)}</span>
-												</div>
-												{#if req.instructor?.fullName}
-													<div class="flex items-center gap-1.5">
-														<User size={14} class="text-gray-400" />
-														<span>{req.instructor.fullName}</span>
-													</div>
-												{/if}
-												{#if req.custodian?.fullName}
-													<div class="flex items-center gap-1.5">
-														<ShieldCheck size={14} class="text-gray-400" />
-														<span>{req.custodian.fullName}</span>
-													</div>
-												{/if}
-											</div>
-										</div>
+					</tbody>
+				</table>
+			{:else}
+				<table>
+					<colgroup><col style="width:32%" /><col style="width:16%" /><col style="width:34%" /><col style="width:14%" /><col style="width:36px" /></colgroup>
+					<thead><tr><th>Equipment</th><th>Request</th><th>Purpose</th><th>Status</th><th></th></tr></thead>
+					<tbody>
+						{#each itemRows as row (row.key)}
+							<tr class="r" class:tone-red={row.r.status === 'missing'} tabindex="0" onclick={() => (selected = row.r)} onkeydown={(e) => e.key === 'Enter' && (selected = row.r)}>
+								<td data-l="Equipment">
+									<div class="who">
+										<EquipmentPhoto name={row.line.name} picture={row.line.picture} size={40} itemId={row.line.itemId} />
+										<div><span class="b">{row.line.name}</span><span class="s">× {row.line.quantity}</span></div>
 									</div>
-								</button>
+								</td>
+								<td data-l="Request"><span class="b mono">{reqCode(row.r.id)}</span><span class="s">{formatDate(row.r.borrowDate)}</span></td>
+								<td data-l="Purpose">{row.r.purpose || '—'}</td>
+								<td data-l="Status">{@render badge(row.r)}</td>
+								<td class="chev"><ChevronRight size={16} /></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			{/if}
+			{#if history.length}
+				<div class="foot">
+					<span>Showing {(page - 1) * LIMIT + 1}–{(page - 1) * LIMIT + history.length} of {total} {total === 1 ? 'request' : 'requests'} · click a row for the full details</span>
+					{#if totalPages > 1}
+						<span class="pages">
+							<button type="button" disabled={page < 2} aria-label="Previous page" onclick={() => goToPage(page - 1)}><ChevronLeft size={14} /></button>
+							{#each pageList(page, totalPages) as p, i (i)}
+								{#if p === '…'}<span class="gap">…</span>{:else}<button type="button" class={p === page ? 'on' : ''} onclick={() => goToPage(p)}>{p}</button>{/if}
 							{/each}
-						{/each}
+							<button type="button" disabled={page >= totalPages} aria-label="Next page" onclick={() => goToPage(page + 1)}><ChevronRight size={14} /></button>
+						</span>
 					{/if}
 				</div>
-
-				<!-- Pagination -->
-				{#if total > limit}
-					<Pagination
-						currentPage={page}
-						totalPages={Math.ceil(total / limit)}
-						totalItems={total}
-						itemsPerPage={limit}
-						onPageChange={(p) => {
-							page = p;
-							loadHistory();
-						}}
-					/>
-				{/if}
-			</div>
-		{/if}
-	</div>
-{/if}
-
-<!-- Detail Modal -->
-{#if showDetailModal && selectedRequest}
-	<div class="fixed inset-0 z-50 overflow-y-auto">
-		<div
-			class="fixed inset-0 bg-black/40 backdrop-blur-sm transition-opacity"
-			onclick={closeDetailModal}
-			role="button"
-			tabindex="0"
-			onkeydown={(e) => {
-				if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') closeDetailModal();
-			}}
-			aria-label="Close details modal"
-		></div>
-		<div class="flex min-h-full items-end justify-center sm:items-center sm:p-4">
-			<div
-				class="animate-scaleIn relative w-full max-w-3xl overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
-			>
-				<!-- Header -->
-				<div
-					class="sticky top-0 z-10 border-b border-gray-200 bg-white/95 px-4 py-4 backdrop-blur-sm sm:px-8 sm:py-6"
-				>
-					<div class="flex items-start justify-between gap-3">
-						<div class="flex min-w-0 flex-1 items-start gap-3">
-							<div
-								class="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-linear-to-br from-pink-500 to-pink-600 shadow-lg shadow-pink-500/30 sm:h-12 sm:w-12"
-							>
-								<ClipboardList size={20} class="text-white sm:hidden" strokeWidth={2.5} />
-								<ClipboardList size={24} class="hidden text-white sm:block" strokeWidth={2.5} />
-							</div>
-							<div class="min-w-0 flex-1">
-								<h2 class="text-lg font-bold text-gray-900 sm:text-xl md:text-2xl">
-									Request Details
-								</h2>
-								<p class="mt-0.5 font-mono text-xs font-semibold text-pink-600 sm:text-sm">
-									{selectedRequest.id}
-								</p>
-								<div
-									class="mt-2 inline-flex items-center gap-2 rounded-full px-2.5 py-1 sm:px-3 sm:py-1.5 {getDetailModalStatusColor(
-										selectedRequest
-									)} shadow-sm ring-1 ring-black/5"
-								>
-									<SelectedStatusIcon size={12} strokeWidth={2.5} class="sm:hidden" />
-									<SelectedStatusIcon size={14} strokeWidth={2.5} class="hidden sm:block" />
-									<span class="text-[10px] font-bold sm:text-xs"
-										>{getDetailModalStatusLabel(selectedRequest)}</span
-									>
-								</div>
-							</div>
-						</div>
-						<div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
-							<button
-								onclick={closeDetailModal}
-								class="rounded-xl p-2 text-gray-400 transition-all hover:bg-gray-100 hover:text-gray-600 active:scale-95 sm:p-2.5"
-							>
-								<X size={18} class="sm:hidden" />
-								<X size={22} class="hidden sm:block" />
-							</button>
-						</div>
-					</div>
-				</div>
-
-				<!-- Content -->
-				<div class="max-h-[70vh] overflow-y-auto px-4 py-5 sm:px-8 sm:py-8">
-					<div class="space-y-6 sm:space-y-8">
-						<!-- Request lifecycle, submission to return -->
-						<RequestTimeline record={selectedRequest.raw} viewer="student" />
-
-						<!-- Request Information -->
-						<div>
-							<h3
-								class="mb-4 flex items-center gap-2 text-sm font-bold tracking-wider text-gray-900 uppercase"
-							>
-								<div class="h-1 w-1 rounded-full bg-pink-500"></div>
-								Request Information
-							</h3>
-							<div class="grid grid-cols-2 gap-3 sm:gap-4">
-								<div
-									class="group rounded-xl border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:p-4"
-								>
-									<div class="mb-2 flex items-center gap-1.5 sm:gap-2">
-										<CalendarDays size={14} class="text-pink-500 sm:hidden" />
-										<CalendarDays size={16} class="hidden text-pink-500 sm:block" />
-										<p
-											class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-										>
-											Request Date
-										</p>
-									</div>
-									<p class="text-sm font-bold text-gray-900 sm:text-base">
-										{new Date(selectedRequest.requestDate).toLocaleDateString('en-US', {
-											month: 'short',
-											day: 'numeric',
-											year: 'numeric'
-										})}
-									</p>
-								</div>
-								<div
-									class="group rounded-xl border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:p-4"
-								>
-									<div class="mb-2 flex items-center gap-1.5 sm:gap-2">
-										<CalendarDays size={14} class="text-pink-500 sm:hidden" />
-										<CalendarDays size={16} class="hidden text-pink-500 sm:block" />
-										<p
-											class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-										>
-											Borrow Period
-										</p>
-									</div>
-									<p class="text-sm font-bold text-gray-900 sm:text-base">
-										{new Date(selectedRequest.borrowDate).toLocaleDateString('en-US', {
-											month: 'short',
-											day: 'numeric'
-										})} – {new Date(selectedRequest.returnDate).toLocaleDateString('en-US', {
-											month: 'short',
-											day: 'numeric'
-										})}
-									</p>
-								</div>
-								<div
-									class="group rounded-xl border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:p-4"
-								>
-									<div class="mb-2 flex items-center gap-1.5 sm:gap-2">
-										<BookOpen size={14} class="text-pink-500 sm:hidden" />
-										<BookOpen size={16} class="hidden text-pink-500 sm:block" />
-										<p
-											class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-										>
-											Class Code
-										</p>
-									</div>
-									{#if selectedRequest.classCode}
-										<p class="text-sm font-bold text-gray-900 sm:text-base">
-											{selectedRequest.classCode.courseCode}
-										</p>
-										<p class="mt-0.5 truncate text-[10px] text-gray-500 sm:text-xs">
-											{selectedRequest.classCode.courseName}
-										</p>
-									{:else if selectedRequest.classCodeId}
-										<p class="text-sm font-bold text-gray-400 sm:text-base">Loading...</p>
-										<p class="mt-0.5 text-[10px] text-gray-400 sm:text-xs">
-											ID: {selectedRequest.classCodeId.slice(0, 8)}
-										</p>
-									{:else}
-										<p class="text-sm font-bold text-gray-400 sm:text-base">—</p>
-									{/if}
-								</div>
-								<div
-									class="group rounded-xl border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:p-4"
-								>
-									<div class="mb-2 flex items-center gap-1.5 sm:gap-2">
-										<UserCircle size={14} class="text-pink-500 sm:hidden" />
-										<UserCircle size={16} class="hidden text-pink-500 sm:block" />
-										<p
-											class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-										>
-											Instructor
-										</p>
-									</div>
-									{#if selectedRequest.instructorData}
-										<div class="flex items-center gap-2.5">
-											<div
-												class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-pink-100 text-xs font-semibold text-pink-700 ring-1 ring-pink-200"
-											>
-												{#if selectedRequest.instructorData.profilePhotoUrl}
-													<img
-														src={selectedRequest.instructorData.profilePhotoUrl}
-														alt={selectedRequest.instructorData.fullName}
-														class="h-full w-full object-cover"
-														loading="lazy"
-													/>
-												{:else}
-													{(selectedRequest.instructorData.fullName ?? 'I').charAt(0).toUpperCase()}
-												{/if}
-											</div>
-											<p class="text-sm font-bold text-gray-900 sm:text-base">
-												{selectedRequest.instructorData.fullName}
-											</p>
-										</div>
-									{:else}
-										<p class="text-sm font-bold text-gray-900 sm:text-base">
-											{selectedRequest.instructor}
-										</p>
-									{/if}
-								</div>
-								{#if selectedRequest.custodianData}
-									<div
-										class="group rounded-xl border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:p-4"
-									>
-										<div class="mb-2 flex items-center gap-1.5 sm:gap-2">
-											<UserCircle size={14} class="text-pink-500 sm:hidden" />
-											<UserCircle size={16} class="hidden text-pink-500 sm:block" />
-											<p
-												class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-											>
-												Custodian
-											</p>
-										</div>
-										<div class="flex items-center gap-2.5">
-											<div
-												class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-pink-100 text-xs font-semibold text-pink-700 ring-1 ring-pink-200"
-											>
-												{#if selectedRequest.custodianData.profilePhotoUrl}
-													<img
-														src={selectedRequest.custodianData.profilePhotoUrl}
-														alt={selectedRequest.custodianData.fullName}
-														class="h-full w-full object-cover"
-														loading="lazy"
-													/>
-												{:else}
-													{(selectedRequest.custodianData.fullName ?? 'C').charAt(0).toUpperCase()}
-												{/if}
-											</div>
-											<p class="text-sm font-bold text-gray-900 sm:text-base">
-												{selectedRequest.custodianData.fullName}
-											</p>
-										</div>
-									</div>
-								{/if}
-								<div
-									class="group col-span-2 rounded-xl border border-gray-200 bg-linear-to-br from-white to-gray-50 p-3 transition-all hover:border-pink-200 hover:shadow-md sm:p-4"
-								>
-									<div class="mb-2 flex items-center gap-1.5 sm:gap-2">
-										<FileText size={14} class="text-pink-500 sm:hidden" />
-										<FileText size={16} class="hidden text-pink-500 sm:block" />
-										<p
-											class="text-[10px] font-bold tracking-wider text-gray-500 uppercase sm:text-xs"
-										>
-											Purpose
-										</p>
-									</div>
-									<p class="text-sm font-bold text-gray-900 sm:text-base">
-										{selectedRequest.purpose}
-									</p>
-								</div>
-							</div>
-						</div>
-
-						<!-- Requested Items -->
-						<div>
-							<h3
-								class="mb-4 flex items-center gap-2 text-sm font-bold tracking-wider text-gray-900 uppercase"
-							>
-								<div class="h-1 w-1 rounded-full bg-pink-500"></div>
-								Requested Items
-							</h3>
-							<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-								<!-- Desktop Table Header -->
-								<div
-									class="hidden grid-cols-12 border-b border-gray-200 bg-gray-50 px-4 py-2.5 text-[11px] font-semibold tracking-wide text-gray-500 uppercase sm:grid"
-								>
-									<span class="col-span-8">Item</span>
-									<span class="col-span-2 text-center">Code</span>
-									<span class="col-span-2 text-center">Qty</span>
-								</div>
-
-								<!-- Table Rows -->
-								<div class="divide-y divide-gray-100">
-									{#each selectedRequest.items as item}
-										{@const pic = item.picture ?? itemPictureCache.get(item.itemId)}
-										{@const code =
-											item.code ?? (item.itemId ? item.itemId.slice(-6).toUpperCase() : 'N/A')}
-										<div
-											class="grid items-center gap-3 bg-white p-3 transition-colors hover:bg-gray-50/50 sm:grid-cols-12 sm:p-4"
-										>
-											<!-- Item Info -->
-											<div class="col-span-12 flex min-w-0 items-center gap-3 sm:col-span-8">
-												{#if pic}
-													<img
-														src={pic}
-														alt={item.name}
-														class="h-10 w-10 shrink-0 rounded-lg object-cover ring-1 ring-gray-200"
-														loading="lazy"
-													/>
-												{:else}
-													<div
-														class="h-10 w-10 shrink-0 overflow-hidden rounded-lg ring-1 ring-gray-200"
-													>
-														<ItemImagePlaceholder size="sm" />
-													</div>
-												{/if}
-												<div class="flex min-w-0 flex-col gap-1">
-													<span class="truncate text-sm font-semibold text-gray-900"
-														>{item.name}</span
-													>
-
-													{#if item.inspection}
-														{@const isGood = item.inspection.status === 'good'}
-														{@const isDamaged = item.inspection.status === 'damaged'}
-														{@const isMissing = item.inspection.status === 'missing'}
-														<div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-															{#if isGood}
-																<span
-																	class="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 ring-1 ring-emerald-200/50"
-																>
-																	<span class="h-1 w-1 rounded-full bg-emerald-500"></span>
-																	Good
-																</span>
-															{/if}
-															{#if isDamaged}
-																<span
-																	class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-700 ring-1 ring-amber-200/50"
-																>
-																	<span class="h-1 w-1 rounded-full bg-amber-500"></span>
-																	Damaged
-																</span>
-															{/if}
-															{#if isMissing}
-																<span
-																	class="inline-flex items-center gap-1 rounded-md bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-700 ring-1 ring-rose-200/50"
-																>
-																	<span class="h-1 w-1 rounded-full bg-rose-500"></span>
-																	Missing
-																</span>
-															{/if}
-														</div>
-													{/if}
-												</div>
-											</div>
-
-											<!-- Mobile/Desktop Details -->
-											<div
-												class="col-span-6 flex items-center justify-between border-t border-gray-100 pt-3 sm:col-span-2 sm:justify-center sm:border-0 sm:pt-0"
-											>
-												<span class="text-[10px] font-semibold text-gray-500 uppercase sm:hidden"
-													>Code</span
-												>
-												<span class="font-mono text-sm font-medium text-gray-600">{code}</span>
-											</div>
-											<div
-												class="col-span-6 flex items-center justify-between border-t border-l border-gray-100 pt-3 pl-3 sm:col-span-2 sm:justify-center sm:border-0 sm:pt-0 sm:pl-0"
-											>
-												<span class="text-[10px] font-semibold text-gray-500 uppercase sm:hidden"
-													>Qty</span
-												>
-												<span class="text-sm font-bold text-gray-900 tabular-nums"
-													>{item.quantity}</span
-												>
-											</div>
-										</div>
-									{/each}
-								</div>
-							</div>
-						</div>
-
-						<!-- Replacement Obligations Table -->
-						{#if selectedRequest.items.some((item: any) => item.inspection && (item.inspection.replacementQuantity || 0) > 0)}
-							<div class="animate-fadeIn mt-8">
-								<h3
-									class="mb-4 flex items-center gap-2 text-sm font-bold tracking-wider text-gray-900 uppercase"
-								>
-									<div class="h-1 w-1 rounded-full bg-amber-500"></div>
-									Replacement Obligations
-								</h3>
-								<div class="overflow-hidden rounded-xl border border-amber-200 bg-white shadow-sm">
-									<!-- Desktop Table Header -->
-									<div
-										class="hidden grid-cols-12 border-b border-amber-100 bg-amber-50/50 px-4 py-2.5 text-[11px] font-semibold tracking-wide text-amber-900 uppercase sm:grid"
-									>
-										<span class="col-span-6">Item to Replace</span>
-										<span class="col-span-3 text-center">Qty Required</span>
-										<span class="col-span-3 text-right">Due Date</span>
-									</div>
-
-									<!-- Table Rows -->
-									<div class="divide-y divide-amber-100/50">
-										{#each selectedRequest.items.filter((item: any) => item.inspection && (item.inspection.replacementQuantity || 0) > 0) as item}
-											{@const pic = item.picture ?? itemPictureCache.get(item.itemId)}
-											{@const code =
-												item.code ?? (item.itemId ? item.itemId.slice(-6).toUpperCase() : 'N/A')}
-											<div
-												class="grid items-center gap-3 bg-white p-3 transition-colors hover:bg-amber-50/30 sm:grid-cols-12 sm:p-4"
-											>
-												<div class="col-span-12 flex min-w-0 items-center gap-3 sm:col-span-6">
-													{#if pic}
-														<img
-															src={pic}
-															alt={item.name}
-															class="h-10 w-10 shrink-0 rounded-lg object-cover ring-1 ring-amber-200/50"
-															loading="lazy"
-														/>
-													{:else}
-														<div
-															class="h-10 w-10 shrink-0 overflow-hidden rounded-lg text-amber-500/50 ring-1 ring-amber-200/50"
-														>
-															<ItemImagePlaceholder size="sm" />
-														</div>
-													{/if}
-													<div class="flex min-w-0 flex-col gap-1">
-														<span class="truncate text-sm font-semibold text-gray-900"
-															>{item.name}</span
-														>
-														<span class="text-[10px] font-semibold text-amber-600/80 uppercase"
-															>{code}</span
-														>
-														{#if item.inspection?.notes?.replace(/^\[Unit breakdown:[^\]]+\]\s*/i, '')}
-															<span
-																class="text-amber-855 border-amber-250/30 mt-1 w-fit max-w-full rounded-lg border bg-amber-50/50 px-2.5 py-1 text-[11px] leading-relaxed font-medium shadow-xs"
-															>
-																<span class="text-amber-955 font-bold">Note:</span>
-																{item.inspection.notes.replace(
-																	/^\[Unit breakdown:[^\]]+\]\s*/i,
-																	''
-																)}
-															</span>
-														{/if}
-													</div>
-												</div>
-												<div
-													class="col-span-6 flex items-center justify-between border-t border-amber-100/50 pt-3 sm:col-span-3 sm:justify-center sm:border-0 sm:pt-0"
-												>
-													<span class="text-[10px] font-semibold text-amber-800 uppercase sm:hidden"
-														>Qty Required</span
-													>
-													<span class="text-sm font-bold text-amber-700 tabular-nums"
-														>{item.inspection.replacementQuantity}</span
-													>
-												</div>
-												<div
-													class="col-span-6 flex items-center justify-between border-t border-l border-amber-100/50 pt-3 pl-3 sm:col-span-3 sm:justify-end sm:border-0 sm:pt-0 sm:pl-0"
-												>
-													<span class="text-[10px] font-semibold text-amber-800 uppercase sm:hidden"
-														>Due Date</span
-													>
-													<span class="text-xs font-semibold text-gray-700">
-														{item.inspection.dueDate
-															? new Date(item.inspection.dueDate).toLocaleDateString('en-US', {
-																	month: 'short',
-																	day: 'numeric',
-																	year: 'numeric'
-																})
-															: 'Not set'}
-													</span>
-												</div>
-											</div>
-										{/each}
-									</div>
-								</div>
-							</div>
-						{/if}
-
-						<!-- Decline Reason -->
-						{#if selectedRequest.status === 'rejected' && (selectedRequest.rejectionReason || selectedRequest.rejectionNotes)}
-							<div
-								class="rounded-2xl border-2 border-red-200 bg-linear-to-br from-red-50 to-red-100/50 p-5"
-							>
-								<div class="flex gap-3">
-									<div
-										class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-500"
-									>
-										<CircleAlert size={20} class="text-white" />
-									</div>
-									<div class="min-w-0 flex-1">
-										<p class="text-sm font-bold text-red-900">Decline Reason</p>
-										{#if selectedRequest.rejectionReason}
-											<p class="mt-1 text-sm font-semibold text-red-800 leading-relaxed">
-												{selectedRequest.rejectionReason}
-											</p>
-										{/if}
-										{#if selectedRequest.rejectionNotes && selectedRequest.rejectionNotes !== selectedRequest.rejectionReason}
-											<div class="mt-2.5 rounded-xl border border-red-200/80 bg-red-100/60 p-3">
-												<p class="text-[11px] font-bold text-red-900 uppercase tracking-wider">
-													Instructor Note
-												</p>
-												<p class="mt-0.5 text-xs text-red-800 leading-relaxed whitespace-pre-wrap">
-													{selectedRequest.rejectionNotes}
-												</p>
-											</div>
-										{/if}
-									</div>
-								</div>
-							</div>
-						{/if}
-
-						<!-- Appeal Submitted Banner -->
-						{#if selectedRequest.status === 'appealed' && selectedRequest.appealReason}
-							<div
-								class="rounded-2xl border-2 border-violet-200 bg-linear-to-br from-violet-50 to-violet-100/50 p-5"
-							>
-								<div class="flex gap-3">
-									<div
-										class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500"
-									>
-										<RotateCcw size={20} class="text-white" />
-									</div>
-									<div class="min-w-0 flex-1">
-										<p class="text-sm font-bold text-violet-900">Appeal Submitted</p>
-										<p class="mt-0.5 text-xs text-violet-700">
-											Your appeal is under instructor review.
-										</p>
-										<p class="mt-2 text-sm leading-relaxed text-violet-800">
-											{selectedRequest.appealReason}
-										</p>
-									</div>
-								</div>
-							</div>
-						{/if}
-					</div>
-				</div>
-
-				<!-- Footer -->
-				{#if !(selectedRequest.status === 'missing' || selectedRequest.items?.some((item: any) => item.inspection?.status === 'missing' || item.inspection?.status === 'damaged'))}
-					<div
-						class="safe-area-bottom sticky bottom-0 border-t border-gray-200 bg-white/95 px-4 py-3.5 backdrop-blur-sm sm:px-8 sm:py-4"
-					>
-						<div
-							class="flex flex-col items-stretch justify-end gap-2 sm:flex-row sm:items-center sm:gap-3"
-						>
-							{#if selectedRequest.status === 'returned' || selectedRequest.status === 'resolved'}
-								<div
-									class="animate-fadeIn flex flex-1 items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-700"
-								>
-									<CheckCircle2 size={14} class="shrink-0 text-emerald-400" />
-									<span>This request has been successfully returned and resolved. Thank you!</span>
-								</div>
-							{:else if selectedRequest.status === 'cancelled'}
-								<div
-									class="animate-fadeIn flex flex-1 items-center gap-2.5 rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-xs text-gray-600"
-								>
-									<Info size={14} class="shrink-0 text-gray-400" />
-									<span>This request was cancelled.</span>
-								</div>
-							{:else if selectedRequest.status === 'rejected'}
-								<div
-									class="animate-fadeIn flex-1 rounded-xl border border-pink-200 bg-pink-50 px-4 py-2.5 text-xs text-pink-700"
-								>
-									<div class="flex items-center gap-2">
-										<Info size={14} class="shrink-0 text-pink-400" />
-										<span>This request was rejected by your instructor.</span>
-									</div>
-								</div>
-							{/if}
-							<button
-								onclick={closeDetailModal}
-								class="shrink-0 rounded-xl bg-linear-to-r from-gray-900 to-gray-800 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition-all hover:from-gray-800 hover:to-gray-700 active:scale-[0.98] sm:px-6 sm:py-3"
-							>
-								Close
-							</button>
-						</div>
-					</div>
-				{/if}
-			</div>
+			{/if}
 		</div>
 	</div>
-{/if}
+</div>
+
+<SidePanel open={!!selected} title={selected ? reqCode(selected.id) : ''} tone={panelTone(selSt)} onclose={closeSelected} label="Request details">
+	{#snippet media()}<span class="picon"><ClipboardList size={22} /></span>{/snippet}
+	{#snippet subtitle()}{selected ? when(selected) : ''}{/snippet}
+	{#snippet badges()}{#if selected}{@render badge(selected)}{/if}{/snippet}
+
+	{#if selected}
+		<section>
+			<h4>Where it is now</h4>
+			<ol class="steps">
+				{#each selSteps as s, k (k)}
+					<li class={stepClass(s.state)}>
+						<span class="sd"></span>
+						<div>
+							<b>{s.label}</b>
+							<span>{s.actor ?? (s.state === 'upcoming' ? 'Not yet' : '')}{s.note ? `${s.actor ? ' · ' : ''}${s.note}` : ''}</span>
+							{#if s.at}<small>{formatDateTime(s.at)}</small>{/if}
+						</div>
+					</li>
+				{/each}
+			</ol>
+			{#if noteFor(selected)}<p class="pnote">{noteFor(selected)}</p>{/if}
+		</section>
+
+		<section>
+			<h4>Equipment · {pieces(selected)} {pieces(selected) === 1 ? 'piece' : 'pieces'}</h4>
+			{#each selected.items as line, k (k)}
+				{@const lt = lineText(selected, line)}
+				<button type="button" class="pickrow still eqlink" onclick={() => openEquipment(line.itemId)} aria-label="See the details of {line.name}">
+					<EquipmentPhoto name={line.name} picture={line.picture} size={36} itemId={line.itemId} />
+					<div class="pkt"><b>{line.name}</b><small class:c-red={lt.red}>{lt.text}</small></div>
+					<b class="pkq">× {line.quantity}</b>
+					<ChevronRight size={16} class="text-gray-400" />
+				</button>
+			{/each}
+		</section>
+
+		<section>
+			<h4>Request</h4>
+			<dl class="pfacts">
+				{#if selClass}<div><dt>Class</dt><dd>{selClass}</dd></div>{/if}
+				<div><dt>Instructor</dt><dd>{selected.instructor?.fullName ?? '—'}</dd></div>
+				<div><dt>Purpose</dt><dd>{selected.purpose || '—'}</dd></div>
+				<div><dt>Used</dt><dd>{selected.usageLocation === 'outdoor' ? 'Outside school' : 'In school'}</dd></div>
+				<div><dt>Sent on</dt><dd>{formatDateTime(selected.createdAt)}</dd></div>
+			</dl>
+		</section>
+	{/if}
+
+	{#snippet footer()}
+		{#if selected && canAppeal(selected)}
+			<a class="btn primary" href="/student/request">Appeal from Request equipment</a>
+		{/if}
+	{/snippet}
+</SidePanel>
+
+<style>
+	/* the segmented switch (preview .seg / .seg.tight) */
+	.seg {
+		display: inline-flex;
+		flex-wrap: wrap;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		overflow: hidden;
+		background: var(--card);
+	}
+	.seg button {
+		border: 0;
+		background: none;
+		font-size: 13px;
+		padding: 8px 14px;
+		cursor: pointer;
+		color: var(--text2);
+		border-left: 1px solid var(--line);
+	}
+	.seg button:first-child {
+		border-left: 0;
+	}
+	.seg button:hover {
+		background: var(--soft);
+	}
+	.seg button.on {
+		background: var(--sel);
+		color: var(--pink);
+		font-weight: 600;
+	}
+	.thumbs {
+		display: inline-flex;
+		vertical-align: middle;
+		margin-right: 8px;
+	}
+	.thumbs > :global(*) {
+		margin-left: -8px;
+		border: 2px solid var(--card) !important;
+		border-radius: 8px !important;
+	}
+	.thumbs > :global(*:first-child) {
+		margin-left: 0;
+	}
+	.eqnames {
+		display: inline;
+	}
+	.owed {
+		display: block;
+		color: #dc2626;
+		margin-top: 4px;
+	}
+	:global(html.dark) .owed {
+		color: #fca5a5;
+	}
+	.pickrow.still {
+		cursor: default;
+	}
+	.pkt {
+		min-width: 0;
+	}
+	.pkq {
+		margin-left: auto;
+		flex-shrink: 0;
+	}
+	.c-red {
+		color: #dc2626 !important;
+	}
+	:global(html.dark) .c-red {
+		color: #fca5a5 !important;
+	}
+
+	/* phone cards: code and status on top, equipment and purpose below */
+	@media (max-width: 900px) {
+		.stlist :global(tr.r) {
+			grid-template-columns: 1fr auto;
+			padding: 12px 34px 12px 0;
+		}
+		.stlist :global(td[data-l='Request']) {
+			grid-column: 1;
+			order: 1;
+		}
+		.stlist :global(td[data-l='Status']) {
+			grid-column: 2;
+			order: 2;
+			align-self: start;
+			padding-top: 6px;
+			text-align: right;
+		}
+		.stlist :global(td[data-l='Equipment']) {
+			grid-column: 1 / -1;
+			order: 3;
+		}
+		.stlist :global(td[data-l='Purpose']) {
+			grid-column: 1 / -1;
+			order: 4;
+		}
+		.stlist :global(td[data-l='Equipment'] .who) {
+			margin: 0;
+		}
+		.stlist :global(td[data-l='Status']::before),
+		.stlist :global(td[data-l='Equipment']::before) {
+			display: none !important;
+		}
+		.eqnames {
+			display: block;
+			margin-top: 4px;
+		}
+	}
+	@media (max-width: 599px) {
+		.tools .search {
+			flex: 1 1 100%;
+		}
+		.tools select {
+			flex: 1 1 calc(50% - 5px);
+			min-width: 0;
+		}
+		.tools .seg.tight {
+			flex: 1 1 calc(50% - 5px);
+			display: flex;
+		}
+		.tools .seg.tight button {
+			flex: 1;
+			min-height: 36px;
+			padding: 8px 4px;
+			white-space: nowrap;
+			font-size: 12.5px;
+		}
+	}
+</style>
