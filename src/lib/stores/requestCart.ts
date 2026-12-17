@@ -21,7 +21,8 @@ interface RequestCartState {
 
 type AddItemPayload = Omit<RequestCartItem, 'quantity'> & { quantity?: number };
 
-type AddItemResult = 'added' | 'incremented' | 'capped';
+/** 'unchanged': the item was already in the cart and the add asked to leave it (ifAbsent). */
+type AddItemResult = 'added' | 'incremented' | 'capped' | 'unchanged';
 
 const initialState: RequestCartState = {
 	items: [],
