@@ -6,6 +6,7 @@
 	 * One list at a time, one line per borrowing; a row opens its details panel.
 	 */
 	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import ReportWho from './ReportWho.svelte';
 	import StatCard from '$lib/components/ui/StatCard.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import ListSwitch from './ListSwitch.svelte';
@@ -139,7 +140,7 @@
 					{#each shown as r (key(r))}
 						{@const t = list === 'out' ? timeLeft(r) : result(r)}
 						<tr class="rrow" class:ropen={openKey === key(r)} tabindex="0" onclick={() => show(r)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); show(r); } }}>
-							<td data-label="Borrower"><span class="font-semibold">{r.borrower.name}</span><span class="rsub">{borrowerSub(r)}</span></td>
+							<td data-label="Borrower"><ReportWho id={r.borrower.id} name={r.borrower.name} photo={r.borrower.photo} sub={borrowerSub(r)} equipment={r.items} /></td>
 							<td data-label="Due">{formatDate(r.dueAt)}</td>
 							<td data-label={list === 'out' ? 'Time left' : 'Result'} class="font-semibold {t.tone}">{t.text}</td>
 							<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>

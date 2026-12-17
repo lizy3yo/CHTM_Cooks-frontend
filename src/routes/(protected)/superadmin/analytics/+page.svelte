@@ -3,7 +3,6 @@
 </script>
 
 <ReportsAnalytics
-	title="Reports"
-	subtitle="System-wide insights across borrowing, inventory, loss/damage, and student risk"
-	documentTitle="Analytics & Reports - Admin Portal"
+	documentTitle="Reports & Analytics - Superadmin"
+	tourId="superadmin-analytics"
 />
