@@ -30,7 +30,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { confirmStore } from '$lib/stores/confirm';
 	import Skeleton from '$lib/components/ui/Skeleton.svelte';
-	import ReplacementObligationModal from '$lib/components/custodian/ReplacementObligationModal.svelte';
+	import ReplacementCasePanel from '$lib/components/replacement/ReplacementCasePanel.svelte';
 	import { catalogAPI } from '$lib/api/catalog';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import { Package, AlertCircle, CheckCircle2, TrendingUp } from 'lucide-svelte';
@@ -4250,12 +4250,17 @@
 	</div>
 {/if}
 
-<!-- Replacement Obligation Modal -->
-{#if selectedObligation}
-	<ReplacementObligationModal
-		obligation={selectedObligation}
-		itemPictures={itemPictureCache}
-		onResolve={handleResolveObligation}
-		onCancel={() => (selectedObligation = null)}
-	/>
-{/if}
+<!-- Replacement case: the same panel as Requests → Unresolved equipment -->
+<ReplacementCasePanel
+	kase={selectedObligation}
+	role="custodian"
+	onclose={() => (selectedObligation = null)}
+	onchanged={(c) => {
+		const ob = selectedObligation;
+		if (c) selectedObligation = c;
+		if (ob) {
+			void updateInventoryCacheForItem(ob.itemId);
+			void updateSingleObligation(ob.id);
+		}
+	}}
+/>
