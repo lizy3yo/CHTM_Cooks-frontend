@@ -1,40 +1,32 @@
-﻿<script lang="ts">
+﻿<!--
+  Security (preview PAGES.sa_security in more-preview/a_superadmin.js):
+  four numbers, then one tab per job: who is signed in now, failed sign-ins,
+  and the sign-in rules with blocked addresses. The risk number opens the
+  last security check. Signing someone out and clearing the failed sign-ins
+  ask first in a dialog (preview sa_kick, sa_clearfail).
+-->
+<script lang="ts">
+	import '$lib/styles/redesign.css';
 	import { onMount } from 'svelte';
-	import {
-		Shield,
-		Users,
-		TriangleAlert,
-		Lock,
-		Search,
-		Laptop,
-		Smartphone,
-		Globe,
-		LogOut,
-		ShieldAlert,
-		CircleCheck,
-		CircleX,
-		ShieldCheck,
-		ToggleLeft,
-		ToggleRight,
-		Trash2,
-		Plus,
-		Clock
-	} from 'lucide-svelte';
+	import { Shield, Search, Download, ChevronLeft, ChevronRight, Trash2, Plus, LogOut, TriangleAlert, FileText, Check } from 'lucide-svelte';
 	import { usersAPI, type UserResponse } from '$lib/api/users';
 	import { seeded } from '$lib/ssr/pageSeed';
 	import { toastStore } from '$lib/stores/toast';
-	import { confirmStore } from '$lib/stores/confirm';
 	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { describeUserAgent } from '$lib/utils/userAgent';
+	import { formatDate, formatDateTime } from '$lib/utils/dates';
+	import { downloadCsv } from '$lib/utils/csv';
+	import SidePanel from '$lib/components/ui/SidePanel.svelte';
+	import Dialog from '$lib/components/ui/Dialog.svelte';
 
 	type Tab = 'sessions' | 'failed-logins' | 'access-control';
-	const saved = recallView<{ activeTab: Tab; searchQuery: string }>();
+	const saved = recallView<{ activeTab: Tab; searchQuery: string; sessPage: number; failPage: number }>();
 
 	// ─── Tab state ────────────────────────────────────────────────────────────────
 	let activeTab = $state<Tab>(saved.activeTab ?? 'sessions');
 
 	// First render (server and hydration): start from the cache or the server
-	// seed for the three reads onMount makes, so the page renders with data.
+	// seed for the reads onMount makes, so the page renders with data.
 	const initialUsers = usersAPI.peekCachedUsers({ limit: 500 });
 	const initialFailedLogins = seeded<any>('/api/security/failed-logins');
 	const initialSettings = seeded<any>('/api/security/settings');
@@ -43,9 +35,12 @@
 
 	// ─── UI state ─────────────────────────────────────────────────────────────────
 	let searchQuery = $state(saved.searchQuery ?? '');
+	let sessPage = $state(saved.sessPage ?? 1);
+	let failPage = $state(saved.failPage ?? 1);
 	let loading = $state(!initialUsers);
+	const PER = 10;
 
-	rememberView(() => ({ activeTab, searchQuery }));
+	rememberView(() => ({ activeTab, searchQuery, sessPage, failPage }));
 
 	// ─── Users / sessions ─────────────────────────────────────────────────────────
 	let allUsers = $state<UserResponse[]>(initialUsers?.users ?? []);
@@ -63,7 +58,7 @@
 		new Map((initialSessions?.sessions ?? []).map((s) => [s.userId, s]))
 	);
 
-	// ─── Security audit ("Run Security Audit") ───────────────────────────────────
+	// ─── Security check ("Run security check") ───────────────────────────────────
 	interface AuditCheck {
 		id: string;
 		title: string;
@@ -93,16 +88,24 @@
 	);
 	const auditPassed = $derived((auditReport?.checks ?? []).filter((c) => c.status === 'pass'));
 
-	const RISK_STYLE = {
-		high: { label: 'High', text: 'text-red-600', bg: 'bg-red-50', icon: 'text-red-600' },
-		medium: { label: 'Medium', text: 'text-amber-600', bg: 'bg-amber-50', icon: 'text-amber-600' },
-		low: { label: 'Low', text: 'text-emerald-600', bg: 'bg-emerald-50', icon: 'text-emerald-600' }
+	const RISK = {
+		high: { label: 'High', dot: 'd-red', color: '#dc2626' },
+		medium: { label: 'Medium', dot: 'd-amber', color: '#d97706' },
+		low: { label: 'Low', dot: 'd-green', color: '#059669' }
 	} as const;
-	const SEVERITY_BADGE = {
-		high: 'bg-red-50 text-red-700 border-red-200',
-		medium: 'bg-amber-50 text-amber-700 border-amber-200',
-		low: 'bg-sky-50 text-sky-700 border-sky-200'
-	} as const;
+	const SEVERITY_TONE = { high: 't-red', medium: 't-amber', low: 't-gray' } as const;
+
+	/** The last saved security check (read only; running one is runAudit). */
+	async function loadLastAudit() {
+		try {
+			const res = await fetch('/api/security/audit', { credentials: 'include' });
+			if (!res.ok) return;
+			const data = await res.json().catch(() => null);
+			if (data?.report && !auditReport) auditReport = data.report;
+		} catch {
+			// Keep "Not checked"; the button still runs a check.
+		}
+	}
 
 	async function runAudit() {
 		if (runningAudit) return;
@@ -116,22 +119,22 @@
 			});
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok || !data.report) {
-				toastStore.error(data.error || 'The security audit could not run.');
+				toastStore.error(data.error || 'The security check could not run.');
 				return;
 			}
 			auditReport = data.report;
 			showPassed = false;
 			showAudit = true;
 			const issues = auditFindings.length;
-			toastStore.success(issues ? `Audit complete: ${issues} issue${issues === 1 ? '' : 's'} found.` : 'Audit complete: no issues found.');
+			toastStore.success(issues ? `Security check done: ${issues} ${issues === 1 ? 'tip' : 'tips'} to look at.` : 'Security check done: nothing to fix.');
 		} catch (err: any) {
-			toastStore.error(err.message || 'The security audit could not run.');
+			toastStore.error(err.message || 'The security check could not run.');
 		} finally {
 			runningAudit = false;
 		}
 	}
 
-	// ─── Failed logins ────────────────────────────────────────────────────────────
+	// ─── Failed sign-ins ──────────────────────────────────────────────────────────
 	interface FailedLogin {
 		id: string;
 		timestamp: string;
@@ -144,7 +147,7 @@
 	);
 	let loadingFailedLogins = $state(false);
 
-	// ─── Access control / settings ────────────────────────────────────────────────
+	// ─── Sign-in rules / blocked addresses ────────────────────────────────────────
 	let blockedIPs = $state<string[]>(initialSettings?.blockedIPs ?? []);
 	let require2FA = $state<boolean>(initialSettings?.require2FA ?? false);
 	let sessionTimeout = $state(String(initialSettings?.sessionTimeoutMinutes ?? 30));
@@ -155,13 +158,11 @@
 
 	// ─── Derived ──────────────────────────────────────────────────────────────────
 	// Users with a live session (signed in, not ended, not timed out).
-	let activeUsers = $derived(allUsers.filter((u) => sessionsByUser.has(u.id)));
-
-	let stats = $derived({
-		activeSessions: activeUsers.length,
-		failedLogins: failedLogins.length,
-		blockedIPs: blockedIPs.length
-	});
+	let activeUsers = $derived(
+		allUsers
+			.filter((u) => sessionsByUser.has(u.id))
+			.sort((a, b) => (sessionsByUser.get(b.id)?.lastActivityAt ?? '').localeCompare(sessionsByUser.get(a.id)?.lastActivityAt ?? ''))
+	);
 
 	let filteredSessions = $derived(
 		activeUsers.filter((u) => {
@@ -170,21 +171,37 @@
 			return (
 				u.firstName?.toLowerCase().includes(q) ||
 				u.lastName?.toLowerCase().includes(q) ||
+				`${u.firstName ?? ''} ${u.lastName ?? ''}`.toLowerCase().includes(q) ||
 				u.email?.toLowerCase().includes(q) ||
 				u.role?.toLowerCase().includes(q)
 			);
 		})
 	);
 
+	const sessPages = $derived(Math.max(1, Math.ceil(filteredSessions.length / PER)));
+	const sessShown = $derived(filteredSessions.slice((sessPage - 1) * PER, sessPage * PER));
+	const failPages = $derived(Math.max(1, Math.ceil(failedLogins.length / PER)));
+	const failShown = $derived(failedLogins.slice((failPage - 1) * PER, failPage * PER));
+	$effect(() => {
+		if (sessPage > sessPages) sessPage = sessPages;
+		if (failPage > failPages) failPage = failPages;
+	});
+	/** How many failed sign-ins came from each address. */
+	const triesByIp = $derived(
+		failedLogins.reduce((m, f) => m.set(f.ip, (m.get(f.ip) ?? 0) + 1), new Map<string, number>())
+	);
+
 	// ─── Lifecycle ────────────────────────────────────────────────────────────────
 	let _pollInterval: ReturnType<typeof setInterval> | null = null;
 
 	onMount(() => {
-		// Already showing server/cached users: refresh without the skeleton.
+		// Already showing server/cached users: refresh without the placeholder.
 		void loadUsers(!!initialUsers);
 		void loadFailedLogins();
 		void loadSettings();
 		void loadSessions();
+		// No server-rendered report (e.g. the seed timed out): read the last one.
+		if (!auditReport) void loadLastAudit();
 
 		_pollInterval = setInterval(() => {
 			void loadFailedLogins();
@@ -203,14 +220,14 @@
 	});
 
 	// ─── Data loaders ─────────────────────────────────────────────────────────────
-	/** `background` keeps the table on screen while it is re-read. */
+	/** `background` keeps the list on screen while it is re-read. */
 	async function loadUsers(background = false) {
 		if (!background) loading = true;
 		try {
 			const res = await usersAPI.getAll({ limit: 500, forceRefresh: true });
 			allUsers = res.users;
 		} catch (err: any) {
-			toastStore.error(err.message || 'Failed to load users');
+			toastStore.error(err.message || 'Could not load the people list.');
 		} finally {
 			loading = false;
 		}
@@ -276,12 +293,12 @@
 				})
 			});
 			if (res.ok) {
-				toastStore.success('Security settings saved successfully.');
+				toastStore.success('Sign-in rules saved.');
 			} else {
-				toastStore.error('Failed to save settings.');
+				toastStore.error('Could not save the sign-in rules.');
 			}
 		} catch (err: any) {
-			toastStore.error(err.message || 'Failed to save settings.');
+			toastStore.error(err.message || 'Could not save the sign-in rules.');
 		} finally {
 			savingSettings = false;
 		}
@@ -291,7 +308,7 @@
 		addIPError = '';
 		const ipRegex = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/;
 		if (!ipRegex.test(newIPInput.trim())) {
-			addIPError = 'Invalid IP address or CIDR range (e.g. 192.168.1.1 or 10.0.0.0/24)';
+			addIPError = 'Type an address like 192.168.1.1, or a range like 10.0.0.0/24.';
 			return;
 		}
 		const ip = newIPInput.trim();
@@ -311,22 +328,24 @@
 		if (!blockedIPs.includes(ip)) {
 			blockedIPs = [...blockedIPs, ip];
 			void saveSettings();
-			toastStore.success(`IP ${ip} has been blocked.`);
+			toastStore.success(`${ip} is blocked.`);
 		} else {
-			toastStore.info(`IP ${ip} is already blocked.`);
+			toastStore.info(`${ip} is already blocked.`);
 		}
 	}
 
+	// ─── Sign someone out (preview sa_kick) ──────────────────────────────────────
+	let kickFor = $state<UserResponse | null>(null);
+	let kicking = $state(false);
+
 	/** Ends every session of the user on every device (they must sign in again). */
-	async function forceLogout(userId: string, name: string) {
-		const confirmed = await confirmStore.danger(
-			`${name} will be signed out on every device and must sign in again.`,
-			'Force logout?',
-			'Force Logout'
-		);
-		if (!confirmed) return;
+	async function forceLogout() {
+		const u = kickFor;
+		if (!u) return;
+		const name = fullName(u);
+		kicking = true;
 		try {
-			const res = await fetch(`/api/security/sessions/${encodeURIComponent(userId)}/revoke`, {
+			const res = await fetch(`/api/security/sessions/${encodeURIComponent(u.id)}/revoke`, {
 				method: 'POST',
 				credentials: 'include',
 				headers: { 'Content-Type': 'application/json' },
@@ -334,62 +353,28 @@
 			});
 			if (!res.ok) {
 				const data = await res.json().catch(() => ({}));
-				toastStore.error(data.error || 'Could not sign this user out.');
+				toastStore.error(data.error || 'Could not sign this person out.');
 				return;
 			}
 			const next = new Map(sessionsByUser);
-			next.delete(userId);
+			next.delete(u.id);
 			sessionsByUser = next;
-			toastStore.success(`${name} has been signed out on every device.`);
+			kickFor = null;
+			if (openSession?.id === u.id) openSession = null;
+			toastStore.success(`${name} is signed out on every device.`);
 		} catch (err: any) {
-			toastStore.error(err.message || 'Could not sign this user out.');
+			toastStore.error(err.message || 'Could not sign this person out.');
+		} finally {
+			kicking = false;
 		}
 	}
 
-	/** Device of the user's last recorded sign-in, or null when none is recorded. */
-	function getDevice(userId: string): { icon: typeof Laptop; label: string } | null {
-		const info = describeUserAgent(sessionsByUser.get(userId)?.userAgent);
-		return info ? { icon: info.mobile ? Smartphone : Laptop, label: info.label } : null;
-	}
-
-	function formatTimeAgo(dateString: string | undefined): string {
-		if (!dateString) return '—';
-		const date = new Date(dateString);
-		const diff = (Date.now() - date.getTime()) / 1000;
-		const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
-		if (diff < 60) return rtf.format(-Math.round(diff), 'second');
-		if (diff < 3600) return rtf.format(-Math.round(diff / 60), 'minute');
-		if (diff < 86400) return rtf.format(-Math.round(diff / 3600), 'hour');
-		return rtf.format(-Math.round(diff / 86400), 'day');
-	}
-
-	function formatReason(reason: string): string {
-		const map: Record<string, string> = {
-			invalid_password: 'Wrong Password',
-			user_not_found: 'Unknown User',
-			account_disabled: 'Account Disabled',
-			too_many_attempts: 'Rate Limited',
-			invalid_credentials: 'Invalid Credentials',
-			expired_token: 'Expired Token'
-		};
-		return map[reason] ?? reason.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-	}
-
-	function getRiskBadge(reason: string): string {
-		const high = ['too_many_attempts', 'account_disabled'];
-		const medium = ['invalid_password', 'invalid_credentials'];
-		if (high.includes(reason)) return 'bg-red-50 text-red-700 border-red-200';
-		if (medium.includes(reason)) return 'bg-amber-50 text-amber-700 border-amber-200';
-		return 'bg-gray-50 text-gray-600 border-gray-200';
-	}
+	// ─── Clear failed sign-ins (preview sa_clearfail) ────────────────────────────
+	let clearOpen = $state(false);
+	let clearing = $state(false);
 
 	async function clearFailedLogins() {
-		const ok = await confirmStore.danger(
-			`Delete all ${failedLogins.length} failed sign-in records? This can't be undone, and the security audit loses this history.`,
-			'Clear failed sign-ins',
-			'Delete records'
-		);
-		if (!ok) return;
+		clearing = true;
 		try {
 			const res = await fetch('/api/security/failed-logins', {
 				method: 'DELETE',
@@ -397,664 +382,553 @@
 			});
 			if (res.ok) {
 				failedLogins = [];
-				toastStore.success('Failed login records cleared.');
+				clearOpen = false;
+				toastStore.success('Failed sign-ins cleared.');
 			} else {
-				toastStore.error('Failed to clear records.');
+				toastStore.error('Could not clear the records.');
 			}
 		} catch (err: any) {
-			toastStore.error(err.message || 'Failed to clear records.');
+			toastStore.error(err.message || 'Could not clear the records.');
+		} finally {
+			clearing = false;
 		}
 	}
+
+	// ─── Panels ───────────────────────────────────────────────────────────────────
+	let openSession = $state<UserResponse | null>(null);
+	let openFail = $state<FailedLogin | null>(null);
+
+	// ─── Wording helpers ─────────────────────────────────────────────────────────
+	const ROLE_TEXT: Record<string, string> = { superadmin: 'Superadmin', admin: 'Admin', custodian: 'Custodian', instructor: 'Instructor', student: 'Student' };
+	const roleText = (r?: string) => (r ? (ROLE_TEXT[r] ?? r.charAt(0).toUpperCase() + r.slice(1)) : '—');
+	const fullName = (u: UserResponse) => `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.email;
+	const initials = (n: string) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? '').join('') || '?';
+	const deviceOf = (userId: string) => describeUserAgent(sessionsByUser.get(userId)?.userAgent)?.label ?? 'Unknown device';
+
+	function timeAgo(dateString: string | undefined): string {
+		if (!dateString) return '—';
+		const diff = (Date.now() - new Date(dateString).getTime()) / 1000;
+		if (diff < 60) return 'Just now';
+		if (diff < 3600) return `${Math.round(diff / 60)} min ago`;
+		if (diff < 86400) {
+			const h = Math.round(diff / 3600);
+			return `${h} ${h === 1 ? 'hour' : 'hours'} ago`;
+		}
+		const d = Math.round(diff / 86400);
+		return d === 1 ? 'Yesterday' : `${d} days ago`;
+	}
+	const timeOf = (iso: string) => formatDateTime(iso).split(' · ')[1] ?? '';
+
+	const REASON: Record<string, [string, string]> = {
+		invalid_password: ['Wrong password', 't-amber'],
+		invalid_credentials: ['Wrong password', 't-amber'],
+		user_not_found: ['Unknown user', 't-gray'],
+		too_many_attempts: ['Too many tries', 't-red'],
+		account_disabled: ['Account disabled', 't-red'],
+		expired_token: ['Sign-in expired', 't-gray']
+	};
+	const reasonText = (r: string) => REASON[r]?.[0] ?? r.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+	const reasonTone = (r: string) => REASON[r]?.[1] ?? 't-gray';
+
+	/** Page numbers to show; 0 stands for a gap. */
+	function pageList(cur: number, total: number): number[] {
+		if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+		const out: number[] = [1];
+		if (cur > 3) out.push(0);
+		for (let p = Math.max(2, cur - 1); p <= Math.min(total - 1, cur + 1); p++) out.push(p);
+		if (cur < total - 2) out.push(0);
+		out.push(total);
+		return out;
+	}
+
+	function setTab(t: Tab) {
+		activeTab = t;
+	}
+
+	/** Downloads the list this tab shows. */
+	function downloadList() {
+		const stamp = new Date().toISOString().slice(0, 10);
+		if (activeTab === 'sessions') {
+			if (!filteredSessions.length) return toastStore.info('Nobody to download with this search.', 'Download');
+			downloadCsv(
+				`chtm-signed-in-${stamp}.csv`,
+				['Person', 'Email', 'Role', 'Device', 'IP address', 'Signed in', 'Last active'],
+				filteredSessions.map((u) => {
+					const s = sessionsByUser.get(u.id);
+					return [fullName(u), u.email, roleText(u.role), deviceOf(u.id), s?.ipAddress ?? '', formatDateTime(s?.signedInAt), formatDateTime(s?.lastActivityAt)];
+				})
+			);
+		} else {
+			if (!failedLogins.length) return toastStore.info('There are no failed sign-ins to download.', 'Download');
+			downloadCsv(
+				`chtm-failed-sign-ins-${stamp}.csv`,
+				['When', 'Email tried', 'IP address', 'Reason', 'Blocked'],
+				failedLogins.map((f) => [formatDateTime(f.timestamp), f.attemptedUser, f.ip, reasonText(f.reason), blockedIPs.includes(f.ip) ? 'Yes' : 'No'])
+			);
+		}
+	}
+
+	const risk = $derived(auditReport ? RISK[auditReport.riskLevel] : null);
 </script>
 
 <svelte:head>
-	<title>Security Management | CHTM Cooks Superadmin</title>
+	<title>Security | CHTM Cooks Superadmin</title>
 </svelte:head>
 
-<div class="space-y-6">
-	<!-- Header -->
-	<div class="flex items-start justify-between gap-3">
-		<div class="min-w-0">
-			<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">Security Management</h1>
-			<p class="mt-0.5 text-sm text-gray-500">
-				Monitor active sessions, failed logins, and manage access control policies.
-			</p>
+{#snippet pager(cur: number, total: number, go: (p: number) => void)}
+	{#if total > 1}
+		<span class="pages">
+			<button type="button" disabled={cur < 2} aria-label="Previous page" onclick={() => go(cur - 1)}><ChevronLeft size={14} /></button>
+			{#each pageList(cur, total) as p, i (i)}
+				{#if p === 0}<span class="gap">…</span>{:else}<button type="button" class={p === cur ? 'on' : ''} onclick={() => go(p)}>{p}</button>{/if}
+			{/each}
+			<button type="button" disabled={cur >= total} aria-label="Next page" onclick={() => go(cur + 1)}><ChevronRight size={14} /></button>
+		</span>
+	{/if}
+{/snippet}
+
+<div class="rd w-full min-w-0">
+	<div class="top">
+		<div>
+			<h1>Security</h1>
+			<p class="sub">Who is signed in, failed sign-ins and the rules for signing in.</p>
 		</div>
-		<button
-			onclick={runAudit}
-			disabled={runningAudit}
-			class="inline-flex shrink-0 items-center gap-2 rounded-lg bg-pink-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-pink-700 focus:outline-none focus:ring-2 focus:ring-pink-500/40 disabled:cursor-not-allowed disabled:opacity-60"
-		>
-			{#if runningAudit}
-				<span class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
-				Running audit...
-			{:else}
-				<ShieldCheck size={16} />
-				Run Security Audit
-			{/if}
-		</button>
+		<div class="acts">
+			<button type="button" class="btn primary" onclick={runAudit} disabled={runningAudit} title="Check accounts and settings for risks">
+				<Shield size={16} />{runningAudit ? 'Checking…' : 'Run security check'}
+			</button>
+		</div>
 	</div>
 
-	<!-- Stat Cards -->
-	<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-		<!-- Active Sessions -->
-		<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-			<div class="flex items-center justify-between">
-				<p class="text-sm font-medium text-gray-500">Active Sessions</p>
-				<span class="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-50">
-					<Users size={18} class="text-emerald-600" />
-				</span>
-			</div>
-			<p class="mt-2 text-3xl font-bold text-gray-900">{stats.activeSessions}</p>
-			<p class="mt-1 text-xs text-gray-400">Signed in right now</p>
-		</div>
-
-		<!-- Failed Logins -->
-		<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-			<div class="flex items-center justify-between">
-				<p class="text-sm font-medium text-gray-500">Failed Logins</p>
-				<span class="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-50">
-					<TriangleAlert size={18} class="text-amber-600" />
-				</span>
-			</div>
-			<p class="mt-2 text-3xl font-bold text-gray-900">{stats.failedLogins}</p>
-			<p class="mt-1 text-xs text-gray-400">Recorded failed attempts</p>
-		</div>
-
-		<!-- Blacklisted IPs -->
-		<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-			<div class="flex items-center justify-between">
-				<p class="text-sm font-medium text-gray-500">Blacklisted IPs</p>
-				<span class="flex h-9 w-9 items-center justify-center rounded-lg bg-red-50">
-					<ShieldAlert size={18} class="text-red-600" />
-				</span>
-			</div>
-			<p class="mt-2 text-3xl font-bold text-gray-900">{stats.blockedIPs}</p>
-			<p class="mt-1 text-xs text-gray-400">IPs currently blocked</p>
-		</div>
-
-		<!-- System Risk Level (latest security audit) -->
-		{#if auditReport}
-			{@const risk = RISK_STYLE[auditReport.riskLevel]}
-			<button
-				type="button"
-				onclick={() => { showPassed = false; showAudit = true; }}
-				class="rounded-xl border border-gray-200 bg-white p-5 text-left shadow-sm transition hover:border-pink-200 hover:shadow-md"
-			>
-				<div class="flex items-center justify-between">
-					<p class="text-sm font-medium text-gray-500">System Risk Level</p>
-					<span class="flex h-9 w-9 items-center justify-center rounded-lg {risk.bg}">
-						<Shield size={18} class={risk.icon} />
-					</span>
-				</div>
-				<p class="mt-2 text-3xl font-bold {risk.text}">{risk.label}</p>
-				<p class="mt-1 text-xs text-gray-400">
-					{auditFindings.length === 0 ? 'No issues found' : `${auditFindings.length} issue${auditFindings.length === 1 ? '' : 's'} found`}
-					· audited {formatTimeAgo(auditReport.ranAt)}
-				</p>
+	<div class="mbar">
+		<button type="button" class="stat" onclick={() => setTab('sessions')}>
+			<p class="ml">{#if activeUsers.length}<span class="dot d-green"></span>{/if}Signed in now</p>
+			<p class="mv">{loading && !activeUsers.length ? '—' : activeUsers.length}</p>
+			<p class="mh">active sessions</p>
+		</button>
+		<button type="button" class="stat" onclick={() => setTab('failed-logins')}>
+			<p class="ml">Failed sign-ins</p>
+			<p class="mv">{failedLogins.length}</p>
+			<p class="mh">recorded attempts</p>
+		</button>
+		<button type="button" class="stat" onclick={() => setTab('access-control')}>
+			<p class="ml">Blocked addresses</p>
+			<p class="mv">{blockedIPs.length}</p>
+			<p class="mh">IPs refused</p>
+		</button>
+		{#if auditReport && risk}
+			<button type="button" class="stat" onclick={() => ((showPassed = false), (showAudit = true))} title="Open the last security check">
+				<p class="ml"><span class="dot {risk.dot}"></span>Risk level</p>
+				<p class="mv"><span class="risk" style="--rc:{auditReport.riskLevel === 'low' ? 'var(--pink)' : risk.color}">{risk.label}</span></p>
+				<p class="mh">{auditFindings.length === 0 ? 'no tips' : `${auditFindings.length} ${auditFindings.length === 1 ? 'tip' : 'tips'}`} · checked {timeAgo(auditReport.ranAt).toLowerCase()}</p>
 			</button>
 		{:else}
-			<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-				<div class="flex items-center justify-between">
-					<p class="text-sm font-medium text-gray-500">System Risk Level</p>
-					<span class="flex h-9 w-9 items-center justify-center rounded-lg bg-gray-100">
-						<Shield size={18} class="text-gray-400" />
-					</span>
-				</div>
-				<p class="mt-2 text-3xl font-bold text-gray-400">Not checked</p>
-				<p class="mt-1 text-xs text-gray-400">Run a security audit to check</p>
-			</div>
+			<button type="button" class="stat" onclick={runAudit} disabled={runningAudit} title="Run the first security check">
+				<p class="ml">Risk level</p>
+				<p class="mv"><span class="risk" style="--rc:var(--muted)">Not checked</span></p>
+				<p class="mh">run a security check</p>
+			</button>
 		{/if}
 	</div>
 
-	<!-- Tab Navigation -->
-	<div class="border-b border-gray-200">
-		<nav class="-mb-px flex space-x-6 overflow-x-auto">
-			<button
-				onclick={() => (activeTab = 'sessions')}
-				class="flex items-center gap-2 whitespace-nowrap border-b-2 px-1 py-3 text-sm font-medium transition-colors {activeTab === 'sessions'
-					? 'border-pink-600 text-pink-600'
-					: 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'}"
-			>
-				<Users size={16} />
-				Active Sessions
-			</button>
-			<button
-				onclick={() => (activeTab = 'failed-logins')}
-				class="flex items-center gap-2 whitespace-nowrap border-b-2 px-1 py-3 text-sm font-medium transition-colors {activeTab === 'failed-logins'
-					? 'border-pink-600 text-pink-600'
-					: 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'}"
-			>
-				<TriangleAlert size={16} />
-				Failed Logins
-			</button>
-			<button
-				onclick={() => (activeTab = 'access-control')}
-				class="flex items-center gap-2 whitespace-nowrap border-b-2 px-1 py-3 text-sm font-medium transition-colors {activeTab === 'access-control'
-					? 'border-pink-600 text-pink-600'
-					: 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'}"
-			>
-				<Lock size={16} />
-				Access Control
-			</button>
-		</nav>
+	<div class="tabs" role="tablist" aria-label="Security tabs">
+		<button type="button" role="tab" class={activeTab === 'sessions' ? 'on' : ''} aria-selected={activeTab === 'sessions'} onclick={() => setTab('sessions')}>Signed in now<span class="n">{activeUsers.length}</span></button>
+		<button type="button" role="tab" class={activeTab === 'failed-logins' ? 'on' : ''} aria-selected={activeTab === 'failed-logins'} onclick={() => setTab('failed-logins')}>Failed sign-ins<span class="n">{failedLogins.length}</span></button>
+		<button type="button" role="tab" class={activeTab === 'access-control' ? 'on' : ''} aria-selected={activeTab === 'access-control'} onclick={() => setTab('access-control')}>Sign-in rules</button>
 	</div>
 
-	<!-- ── Active Sessions Tab ──────────────────────────────────────────────── -->
 	{#if activeTab === 'sessions'}
-		<!-- Search bar -->
-		<div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-			<div class="relative">
-				<Search size={18} class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-				<input
-					type="text"
-					bind:value={searchQuery}
-					placeholder="Search sessions by name, email, or role..."
-					class="w-full rounded-lg border border-gray-300 py-2.5 pl-10 pr-4 text-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
-				/>
-			</div>
+		<div class="tools">
+			<label class="search"><Search size={16} /><input type="search" bind:value={searchQuery} oninput={() => (sessPage = 1)} placeholder="Search by name, email or role" aria-label="Search signed-in people" /></label>
+			<button type="button" class="btn" title="Download this list as a spreadsheet" onclick={downloadList}><Download size={16} />Download</button>
 		</div>
 
-		<!-- Sessions table -->
-		<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+		<div class="tw">
 			{#if loading && activeUsers.length === 0}
-				<!-- Skeleton loader -->
-				<div class="animate-pulse space-y-0 p-0">
-					{#each Array(6) as _}
-						<div class="flex items-center gap-4 border-b border-gray-100 px-6 py-4">
-							<div class="h-9 w-9 shrink-0 rounded-full bg-gray-200"></div>
-							<div class="flex-1 space-y-2">
-								<div class="h-4 w-36 rounded bg-gray-200"></div>
-								<div class="h-3 w-24 rounded bg-gray-200"></div>
-							</div>
-							<div class="h-4 w-28 rounded bg-gray-200"></div>
-							<div class="h-4 w-20 rounded bg-gray-200"></div>
-							<div class="h-4 w-24 rounded bg-gray-200"></div>
-							<div class="h-8 w-28 rounded bg-gray-200"></div>
-						</div>
-					{/each}
-				</div>
+				<p class="empty">Loading who is signed in…</p>
 			{:else if filteredSessions.length === 0}
-				<div class="flex flex-col items-center justify-center p-20 text-center">
-					<Users class="mb-4 h-12 w-12 text-gray-300" />
-					<p class="text-lg font-medium text-gray-900">No active sessions</p>
-					<p class="text-sm text-gray-500">No users have been active in the last 24 hours.</p>
-				</div>
+				<p class="empty">{searchQuery ? `Nobody matches “${searchQuery}”. Try another name, email or role.` : 'Nobody is signed in right now.'}</p>
 			{:else}
-				<div class="overflow-x-auto">
-					<table class="min-w-full divide-y divide-gray-200">
-						<thead class="bg-gray-50">
-							<tr>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>User</th
-								>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>Device</th
-								>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>IP Address</th
-								>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>Last Activity</th
-								>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>Actions</th
-								>
+				<table>
+					<colgroup><col style="width:32%" /><col style="width:28%" /><col style="width:18%" /><col style="width:16%" /><col style="width:150px" /><col style="width:36px" /></colgroup>
+					<thead><tr><th>Person</th><th>Device</th><th>IP address</th><th>Last active</th><th></th><th></th></tr></thead>
+					<tbody>
+						{#each sessShown as user (user.id)}
+							{@const s = sessionsByUser.get(user.id)}
+							<tr class="r {openSession?.id === user.id ? 'sel' : ''}" tabindex="0" onclick={() => (openSession = user)} onkeydown={(e) => e.key === 'Enter' && (openSession = user)}>
+								<td data-l="Person">
+									<div class="who">
+										<span class="av sm">{#if user.profilePhotoUrl}<img src={user.profilePhotoUrl} alt="" loading="lazy" />{:else}{initials(fullName(user))}{/if}</span>
+										<div><span class="b">{fullName(user)}</span><span class="s">{roleText(user.role)}</span></div>
+									</div>
+								</td>
+								<td data-l="Device">{deviceOf(user.id)}</td>
+								<td data-l="IP address">{s?.ipAddress || 'Unknown'}</td>
+								<td data-l="Last active">{timeAgo(s?.lastActivityAt)}</td>
+								<td class="rowact"><button type="button" class="btn sm danger" onclick={(e) => { e.stopPropagation(); kickFor = user; }}>Sign out</button></td>
+								<td class="chev"><ChevronRight size={16} /></td>
 							</tr>
-						</thead>
-						<tbody class="divide-y divide-gray-100 bg-white">
-							{#each filteredSessions as user}
-								{@const device = getDevice(user.id)}
-								<tr class="transition-colors hover:bg-gray-50">
-									<td class="whitespace-nowrap px-6 py-4">
-										<div class="flex items-center gap-3">
-											<div
-												class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-linear-to-br from-pink-500 to-rose-600 text-xs font-bold text-white"
-											>
-												{#if user.profilePhotoUrl}
-													<img
-														src={user.profilePhotoUrl}
-														alt="{user.firstName} {user.lastName}"
-														class="h-full w-full object-cover"
-														loading="lazy"
-													/>
-												{:else}
-													{user.firstName?.[0] ?? ''}{user.lastName?.[0] ?? ''}
-												{/if}
-											</div>
-											<div>
-												<p class="text-sm font-semibold text-gray-900">
-													{user.firstName}
-													{user.lastName}
-												</p>
-												<p class="text-xs text-gray-500">{user.email}</p>
-											</div>
-										</div>
-									</td>
-									<td class="whitespace-nowrap px-6 py-4">
-										{#if device}
-											{@const DeviceIcon = device.icon}
-											<div class="flex items-center gap-2 text-sm text-gray-700">
-												<DeviceIcon size={15} class="text-gray-400" />
-												{device.label}
-											</div>
-										{:else}
-											<span class="text-sm text-gray-400">Unknown device</span>
-										{/if}
-									</td>
-									<td class="whitespace-nowrap px-6 py-4">
-										<div class="flex items-center gap-2 text-sm text-gray-700">
-											<Globe size={14} class="text-gray-400" />
-											{#if sessionsByUser.get(user.id)?.ipAddress}
-												<span class="font-mono text-xs">{sessionsByUser.get(user.id)?.ipAddress}</span>
-											{:else}
-												<span class="text-gray-400">Unknown</span>
-											{/if}
-										</div>
-									</td>
-									<td class="whitespace-nowrap px-6 py-4">
-										<div class="flex items-center gap-1.5 text-sm text-gray-600">
-											<Clock size={13} class="text-gray-400" />
-											{formatTimeAgo(sessionsByUser.get(user.id)?.lastActivityAt)}
-										</div>
-									</td>
-									<td class="whitespace-nowrap px-6 py-4">
-										<button
-											onclick={() => forceLogout(user.id, `${user.firstName} ${user.lastName}`)}
-											class="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
-										>
-											<LogOut size={13} />
-											Force Logout
-										</button>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			{/if}
-		</div>
-	{/if}
-
-	<!-- ── Failed Logins Tab ────────────────────────────────────────────────── -->
-	{#if activeTab === 'failed-logins'}
-		<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-			<!-- Table header row with Clear All -->
-			<div class="flex items-center justify-between border-b border-gray-100 px-6 py-4">
-				<div class="flex items-center gap-2">
-					<TriangleAlert size={16} class="text-amber-500" />
-					<span class="text-sm font-semibold text-gray-700">Failed Login Attempts</span>
-					{#if failedLogins.length > 0}
-						<span
-							class="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700"
-						>
-							{failedLogins.length}
-						</span>
-					{/if}
-				</div>
-				{#if failedLogins.length > 0}
-					<button
-						onclick={clearFailedLogins}
-						class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-600 transition hover:bg-gray-50"
-					>
-						<Trash2 size={13} />
-						Clear All
-					</button>
-				{/if}
-			</div>
-
-			{#if loadingFailedLogins && failedLogins.length === 0}
-				<!-- Loading state -->
-				<div class="animate-pulse space-y-0">
-					{#each Array(5) as _}
-						<div class="flex items-center gap-4 border-b border-gray-100 px-6 py-4">
-							<div class="h-4 w-32 rounded bg-gray-200"></div>
-							<div class="h-4 w-28 rounded bg-gray-200"></div>
-							<div class="flex-1 h-4 w-36 rounded bg-gray-200"></div>
-							<div class="h-6 w-24 rounded bg-gray-200"></div>
-							<div class="h-8 w-24 rounded bg-gray-200"></div>
-						</div>
-					{/each}
-				</div>
-			{:else if failedLogins.length === 0}
-				<div class="flex flex-col items-center justify-center p-20 text-center">
-					<CircleCheck class="mb-4 h-12 w-12 text-emerald-300" />
-					<p class="text-lg font-medium text-gray-900">No failed login attempts</p>
-					<p class="text-sm text-gray-500">The system has not recorded any failed logins.</p>
-				</div>
-			{:else}
-				<div class="overflow-x-auto">
-					<table class="min-w-full divide-y divide-gray-200">
-						<thead class="bg-gray-50">
-							<tr>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>Timestamp</th
-								>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>IP Address</th
-								>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>Attempted User</th
-								>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>Reason</th
-								>
-								<th
-									scope="col"
-									class="px-6 py-4 text-left text-xs font-semibold uppercase tracking-wider text-gray-500"
-									>Action</th
-								>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-gray-100 bg-white">
-							{#each failedLogins as entry}
-								{@const isBlocked = blockedIPs.includes(entry.ip)}
-								<tr class="transition-colors hover:bg-gray-50">
-									<td class="whitespace-nowrap px-6 py-4">
-										<div class="text-sm font-medium text-gray-900">
-											{new Date(entry.timestamp).toLocaleDateString('en-US', {
-												month: 'short',
-												day: 'numeric',
-												year: 'numeric'
-											})}
-										</div>
-										<div class="text-xs text-gray-500">
-											{new Date(entry.timestamp).toLocaleTimeString('en-US', {
-												hour: '2-digit',
-												minute: '2-digit',
-												second: '2-digit'
-											})}
-										</div>
-									</td>
-									<td class="whitespace-nowrap px-6 py-4">
-										<span class="font-mono text-sm text-gray-800">{entry.ip}</span>
-									</td>
-									<td class="whitespace-nowrap px-6 py-4 text-sm text-gray-700">
-										{entry.attemptedUser || '—'}
-									</td>
-									<td class="whitespace-nowrap px-6 py-4">
-										<span
-											class="inline-flex items-center rounded border px-2.5 py-1 text-xs font-semibold {getRiskBadge(
-												entry.reason
-											)}"
-										>
-											{formatReason(entry.reason)}
-										</span>
-									</td>
-									<td class="whitespace-nowrap px-6 py-4">
-										{#if isBlocked}
-											<span
-												class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-semibold text-gray-500"
-											>
-												<CircleX size={13} />
-												Blocked
-											</span>
-										{:else}
-											<button
-												onclick={() => blockIPFromLog(entry.ip)}
-												class="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
-											>
-												<ShieldAlert size={13} />
-												Block IP
-											</button>
-										{/if}
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
-			{/if}
-		</div>
-	{/if}
-
-	<!-- ── Access Control Tab ───────────────────────────────────────────────── -->
-	{#if activeTab === 'access-control'}
-		<div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
-			<!-- Security Policies -->
-			<div class="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
-				<div class="mb-5 flex items-center gap-2">
-					<Shield size={18} class="text-pink-600" />
-					<h2 class="text-base font-semibold text-gray-900">Security Policies</h2>
-				</div>
-
-				<div class="space-y-5">
-					<!-- 2FA Toggle -->
-					<div class="flex items-center justify-between rounded-lg border border-gray-100 bg-gray-50 px-4 py-3">
-						<div>
-							<p class="text-sm font-semibold text-gray-800">Require Two-Factor Authentication</p>
-							<p class="text-xs text-gray-500">Enforce 2FA for all user accounts</p>
-						</div>
-						<button
-							onclick={() => (require2FA = !require2FA)}
-							class="flex items-center transition"
-							aria-label="Toggle 2FA requirement"
-						>
-							{#if require2FA}
-								<ToggleRight size={32} class="text-pink-600" />
-							{:else}
-								<ToggleLeft size={32} class="text-gray-400" />
-							{/if}
-						</button>
-					</div>
-
-					<!-- Session Timeout -->
-					<div class="rounded-lg border border-gray-100 bg-gray-50 px-4 py-3">
-						<label for="session-timeout" class="block text-sm font-semibold text-gray-800"
-							>Session Timeout</label
-						>
-						<p class="mb-2 text-xs text-gray-500">Automatically log out inactive users</p>
-						<select
-							id="session-timeout"
-							bind:value={sessionTimeout}
-							class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20"
-						>
-							<option value="15">15 minutes</option>
-							<option value="30">30 minutes</option>
-							<option value="60">1 hour</option>
-							<option value="120">2 hours</option>
-							<option value="480">8 hours</option>
-						</select>
-					</div>
-
-					<!-- Save button -->
-					<button
-						onclick={saveSettings}
-						disabled={savingSettings || loadingSettings}
-						class="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-pink-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-pink-500/40"
-					>
-						{#if savingSettings}
-							<span
-								class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
-							></span>
-							Saving...
-						{:else}
-							<CircleCheck size={16} />
-							Save Settings
-						{/if}
-					</button>
-				</div>
-			</div>
-
-			<!-- IP Blacklist -->
-			<div class="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
-				<div class="mb-5 flex items-center gap-2">
-					<ShieldAlert size={18} class="text-red-500" />
-					<h2 class="text-base font-semibold text-gray-900">IP Blacklist</h2>
-				</div>
-
-				<!-- Blocked IPs list -->
-				<div class="mb-4 max-h-64 space-y-2 overflow-y-auto">
-					{#if loadingSettings}
-						<div class="animate-pulse space-y-2">
-							{#each Array(3) as _}
-								<div class="h-10 rounded-lg bg-gray-100"></div>
-							{/each}
-						</div>
-					{:else if blockedIPs.length === 0}
-						<div class="flex flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 py-8 text-center">
-							<CircleCheck class="mb-2 h-8 w-8 text-gray-300" />
-							<p class="text-sm text-gray-500">No IPs are currently blocked</p>
-						</div>
-					{:else}
-						{#each blockedIPs as ip}
-							<div
-								class="flex items-center justify-between rounded-lg border border-red-100 bg-red-50 px-3 py-2"
-							>
-								<span class="font-mono text-sm font-medium text-red-800">{ip}</span>
-								<button
-									onclick={() => removeIP(ip)}
-									class="ml-2 rounded p-1 text-red-400 transition hover:bg-red-100 hover:text-red-600"
-									aria-label="Remove {ip} from blacklist"
-								>
-									<Trash2 size={14} />
-								</button>
-							</div>
 						{/each}
-					{/if}
+					</tbody>
+				</table>
+				<div class="foot">
+					<span>Showing {(sessPage - 1) * PER + 1}–{(sessPage - 1) * PER + sessShown.length} of {filteredSessions.length} · click a row for the full details</span>
+					{@render pager(sessPage, sessPages, (p) => (sessPage = p))}
 				</div>
+			{/if}
+		</div>
+	{:else if activeTab === 'failed-logins'}
+		<div class="tools failtools">
+			<span class="s">Sign-ins that failed, newest first. Block an address that keeps trying.</span>
+			<button type="button" class="btn danger" disabled={!failedLogins.length} onclick={() => (clearOpen = true)}><Trash2 size={16} />Clear all</button>
+		</div>
 
-				<!-- Add IP input -->
-				<div class="space-y-2">
-					<label for="new-ip" class="block text-xs font-semibold text-gray-700"
-						>Add IP Address or CIDR Range</label
-					>
-					<div class="flex gap-2">
-						<input
-							id="new-ip"
-							type="text"
-							bind:value={newIPInput}
-							placeholder="e.g. 192.168.1.1 or 10.0.0.0/24"
-							onkeydown={(e) => e.key === 'Enter' && addIP()}
-							class="flex-1 rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/20 {addIPError
-								? 'border-red-400 focus:border-red-400'
-								: 'border-gray-300 focus:border-pink-500'}"
-						/>
-						<button
-							onclick={addIP}
-							class="inline-flex items-center gap-1.5 rounded-lg bg-pink-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-pink-700 focus:outline-none focus:ring-2 focus:ring-pink-500/40"
-						>
-							<Plus size={15} />
-							Add
-						</button>
-					</div>
-					{#if addIPError}
-						<p class="flex items-center gap-1 text-xs text-red-600">
-							<TriangleAlert size={12} />
-							{addIPError}
-						</p>
-					{/if}
+		<div class="tw">
+			{#if loadingFailedLogins && failedLogins.length === 0}
+				<p class="empty">Loading failed sign-ins…</p>
+			{:else if failedLogins.length === 0}
+				<p class="empty">No failed sign-ins are recorded.</p>
+			{:else}
+				<table>
+					<colgroup><col style="width:18%" /><col style="width:38%" /><col style="width:18%" /><col style="width:18%" /><col style="width:150px" /><col style="width:36px" /></colgroup>
+					<thead><tr><th>When</th><th>Email tried</th><th>IP address</th><th>Reason</th><th></th><th></th></tr></thead>
+					<tbody>
+						{#each failShown as entry (entry.id)}
+							{@const isBlocked = blockedIPs.includes(entry.ip)}
+							<tr class="r {openFail?.id === entry.id ? 'sel' : ''}" tabindex="0" onclick={() => (openFail = entry)} onkeydown={(e) => e.key === 'Enter' && (openFail = entry)}>
+								<td data-l="When"><span class="b">{formatDate(entry.timestamp)}</span><span class="s">{timeOf(entry.timestamp)}</span></td>
+								<td data-l="Email tried">{entry.attemptedUser || '—'}</td>
+								<td data-l="IP address">{entry.ip}</td>
+								<td data-l="Reason"><span class="badge {reasonTone(entry.reason)}">{reasonText(entry.reason)}</span></td>
+								<td class="rowact">
+									{#if isBlocked}
+										<span class="badge t-red">Blocked</span>
+									{:else}
+										<button type="button" class="btn sm" disabled={savingSettings || entry.ip === 'unknown'} onclick={(e) => { e.stopPropagation(); blockIPFromLog(entry.ip); }}>Block IP</button>
+									{/if}
+								</td>
+								<td class="chev"><ChevronRight size={16} /></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+				<div class="foot">
+					<span>Showing {(failPage - 1) * PER + 1}–{(failPage - 1) * PER + failShown.length} of {failedLogins.length} · click a row for the full details</span>
+					{@render pager(failPage, failPages, (p) => (failPage = p))}
 				</div>
+			{/if}
+		</div>
+	{:else}
+		<div class="grid2">
+			<div class="card">
+				<h3>Sign-in rules</h3>
+				<div class="setrow">
+					<div><b>Two-step sign-in for everyone</b><small>Ask for a code from an authenticator app after the password</small></div>
+					<button type="button" class="tog {require2FA ? 'on' : ''}" role="switch" aria-checked={require2FA} aria-label="Two-step sign-in for everyone" onclick={() => (require2FA = !require2FA)}></button>
+				</div>
+				<div class="setrow">
+					<div><b>Sign out when idle</b><small>How long before an inactive person is signed out</small></div>
+					<select bind:value={sessionTimeout} aria-label="Sign out when idle">
+						<option value="15">15 minutes</option>
+						<option value="30">30 minutes</option>
+						<option value="60">1 hour</option>
+						<option value="120">2 hours</option>
+						<option value="480">8 hours</option>
+					</select>
+				</div>
+				<div class="saverow">
+					<button type="button" class="btn primary" onclick={saveSettings} disabled={savingSettings || loadingSettings}>{savingSettings ? 'Saving…' : 'Save rules'}</button>
+				</div>
+			</div>
+
+			<div class="card">
+				<h3>Blocked IP addresses</h3>
+				<p class="s">Sign-ins from these addresses are refused. Changes apply at once.</p>
+				{#if loadingSettings && !blockedIPs.length}
+					<p class="s">Loading…</p>
+				{:else if blockedIPs.length === 0}
+					<p class="noblock">No addresses are blocked.</p>
+				{:else}
+					{#each blockedIPs as ip (ip)}
+						<div class="srow"><span class="b">{ip}</span><button type="button" class="link unblock" disabled={savingSettings} onclick={() => removeIP(ip)} aria-label="Unblock {ip}"><Trash2 size={14} />Unblock</button></div>
+					{/each}
+				{/if}
+				<div class="compose blockrow">
+					<input bind:value={newIPInput} placeholder="e.g. 192.168.1.1 or 10.0.0.0/24" aria-label="IP address to block" aria-invalid={!!addIPError} onkeydown={(e) => e.key === 'Enter' && addIP()} />
+					<button type="button" class="btn" onclick={addIP} disabled={savingSettings}><Plus size={15} />Block</button>
+				</div>
+				{#if addIPError}<p class="iperr"><TriangleAlert size={13} />{addIPError}</p>{/if}
 			</div>
 		</div>
 	{/if}
 </div>
 
-{#if showAudit && auditReport}
-	{@const risk = RISK_STYLE[auditReport.riskLevel]}
-	<div class="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) showAudit = false; }}>
-		<div class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-xl sm:rounded-2xl" role="dialog" aria-modal="true" aria-labelledby="audit-title">
-			<div class="flex items-start justify-between gap-3 border-b border-gray-100 px-5 py-4">
-				<div class="min-w-0">
-					<h2 id="audit-title" class="text-lg font-bold text-gray-900">Security Audit</h2>
-					<p class="mt-0.5 text-xs text-gray-500">
-						{new Date(auditReport.ranAt).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })}{auditReport.ranBy ? ` · by ${auditReport.ranBy}` : ''}
-					</p>
-				</div>
-				<button type="button" onclick={() => (showAudit = false)} class="rounded-lg p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600" aria-label="Close">
-					<CircleX size={20} />
-				</button>
-			</div>
+<!-- Session details -->
+<SidePanel open={!!openSession} title={openSession ? fullName(openSession) : ''} label="Session details" onclose={() => (openSession = null)}>
+	{#snippet media()}
+		{#if openSession}<span class="av lg">{#if openSession.profilePhotoUrl}<img src={openSession.profilePhotoUrl} alt="" />{:else}{initials(fullName(openSession))}{/if}</span>{/if}
+	{/snippet}
+	{#snippet subtitle()}{openSession ? `${roleText(openSession.role)} · ${openSession.email}` : ''}{/snippet}
+	{#if openSession}
+		{@const s = sessionsByUser.get(openSession.id)}
+		<section>
+			<h4>Session</h4>
+			<dl class="pfacts">
+				<div><dt>Device</dt><dd>{deviceOf(openSession.id)}</dd></div>
+				<div><dt>IP address</dt><dd>{s?.ipAddress || 'Unknown'}</dd></div>
+				<div><dt>Signed in</dt><dd>{formatDateTime(s?.signedInAt)}</dd></div>
+				<div><dt>Last active</dt><dd>{timeAgo(s?.lastActivityAt)}</dd></div>
+				<div><dt>Stays signed in</dt><dd>{s?.keepSignedIn ? 'Yes, chose "Keep me signed in"' : 'No'}</dd></div>
+			</dl>
+		</section>
+	{/if}
+	{#snippet footer()}
+		<button type="button" class="btn danger" onclick={() => (kickFor = openSession)}><LogOut size={16} />Sign out everywhere</button>
+	{/snippet}
+</SidePanel>
 
-			<div class="overflow-y-auto px-5 py-4">
-				<div class="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-					<div class="rounded-lg {risk.bg} px-3 py-2">
-						<p class="text-[11px] font-medium text-gray-500">Risk level</p>
-						<p class="text-lg font-bold {risk.text}">{risk.label}</p>
-					</div>
-					<div class="rounded-lg bg-red-50 px-3 py-2">
-						<p class="text-[11px] font-medium text-gray-500">High</p>
-						<p class="text-lg font-bold text-red-600">{auditReport.summary.high}</p>
-					</div>
-					<div class="rounded-lg bg-amber-50 px-3 py-2">
-						<p class="text-[11px] font-medium text-gray-500">Medium / Low</p>
-						<p class="text-lg font-bold text-amber-600">{auditReport.summary.medium} / {auditReport.summary.low}</p>
-					</div>
-					<div class="rounded-lg bg-emerald-50 px-3 py-2">
-						<p class="text-[11px] font-medium text-gray-500">Checks passed</p>
-						<p class="text-lg font-bold text-emerald-600">{auditReport.summary.passed} of {auditReport.checks.length}</p>
-					</div>
-				</div>
+<!-- Failed sign-in details -->
+<SidePanel open={!!openFail} title="Failed sign-in" label="Failed sign-in" onclose={() => (openFail = null)}>
+	{#snippet media()}<span class="picon"><Shield size={24} /></span>{/snippet}
+	{#snippet subtitle()}{openFail ? formatDateTime(openFail.timestamp) : ''}{/snippet}
+	{#snippet badges()}{#if openFail && blockedIPs.includes(openFail.ip)}<span class="badge t-red">Address blocked</span>{/if}{/snippet}
+	{#if openFail}
+		<section>
+			<h4>Attempt</h4>
+			<dl class="pfacts">
+				<div><dt>Email tried</dt><dd>{openFail.attemptedUser || '—'}</dd></div>
+				<div><dt>IP address</dt><dd>{openFail.ip}</dd></div>
+				<div><dt>Reason</dt><dd>{reasonText(openFail.reason)}</dd></div>
+				<div><dt>Tries from this address</dt><dd>{triesByIp.get(openFail.ip) ?? 1}</dd></div>
+			</dl>
+		</section>
+	{/if}
+</SidePanel>
 
-				{#if auditFindings.length === 0}
-					<div class="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-						<CircleCheck size={18} />
-						Every check passed.
-					</div>
-				{:else}
-					<ul class="space-y-3">
-						{#each auditFindings as check (check.id)}
-							<li class="rounded-lg border border-gray-200 px-4 py-3">
-								<div class="flex items-start justify-between gap-3">
-									<p class="text-sm font-semibold text-gray-900">{check.title}</p>
-									<span class="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold capitalize {SEVERITY_BADGE[check.severity ?? 'low']}">{check.severity}</span>
-								</div>
-								<p class="mt-1 text-sm text-gray-600">{check.detail}</p>
-								{#if check.items.length}
-									<ul class="mt-2 space-y-0.5 rounded-md bg-gray-50 px-3 py-2 font-mono text-xs text-gray-700">
-										{#each check.items as item}
-											<li class="break-all">{item}</li>
-										{/each}
-										{#if check.more}
-											<li class="text-gray-400">…and {check.more} more</li>
-										{/if}
-									</ul>
-								{/if}
-							</li>
+<!-- Sign this person out? (preview sa_kick) -->
+<Dialog open={!!kickFor} size="sm" title="Sign this person out?" tone="red" danger busy={kicking} onclose={() => (kickFor = null)}>
+	{#snippet icon()}<LogOut size={22} />{/snippet}
+	{#snippet context()}
+		{#if kickFor}
+			<span class="av">{initials(fullName(kickFor))}</span>
+			<div class="mctx-t"><b>{fullName(kickFor)}</b><small>{roleText(kickFor.role)} · {deviceOf(kickFor.id)}</small></div>
+		{/if}
+	{/snippet}
+	<p class="pnote">They are signed out on every device and must sign in again.</p>
+	{#snippet footer()}
+		<button type="button" class="btn" disabled={kicking} onclick={() => (kickFor = null)}>Cancel</button>
+		<button type="button" class="btn danger" disabled={kicking} onclick={forceLogout}><LogOut size={15} />{kicking ? 'Signing out…' : 'Sign out'}</button>
+	{/snippet}
+</Dialog>
+
+<!-- Clear all failed sign-ins? (preview sa_clearfail) -->
+<Dialog open={clearOpen} size="sm" title="Clear all failed sign-ins?" tone="red" danger busy={clearing} onclose={() => (clearOpen = false)}>
+	{#snippet icon()}<Trash2 size={22} />{/snippet}
+	<p class="pnote">The {failedLogins.length} {failedLogins.length === 1 ? 'record is' : 'records are'} deleted. Blocked addresses stay blocked. The security check loses this history.</p>
+	{#snippet footer()}
+		<button type="button" class="btn" disabled={clearing} onclick={() => (clearOpen = false)}>Cancel</button>
+		<button type="button" class="btn danger" disabled={clearing} onclick={clearFailedLogins}><Trash2 size={15} />{clearing ? 'Deleting…' : 'Delete records'}</button>
+	{/snippet}
+</Dialog>
+
+<!-- Security check (preview sa_audit) -->
+{#if auditReport && risk}
+	<Dialog
+		open={showAudit}
+		size="wide"
+		title="Security check"
+		subtitle="{formatDateTime(auditReport.ranAt)}{auditReport.ranBy ? ` · by ${auditReport.ranBy}` : ''}"
+		tone="pink"
+		busy={runningAudit}
+		onclose={() => (showAudit = false)}
+	>
+		{#snippet icon()}<FileText size={22} />{/snippet}
+		<div class="mtiles">
+			<div class="mtile" style="--tc:{risk.color}"><span><i></i>Risk level</span><b>{risk.label}</b></div>
+			<div class="mtile" style="--tc:#dc2626"><span><i></i>High</span><b>{auditReport.summary.high}</b></div>
+			<div class="mtile" style="--tc:#d97706"><span><i></i>Medium or low</span><b>{auditReport.summary.medium + auditReport.summary.low}</b></div>
+			<div class="mtile" style="--tc:#2563eb"><span><i></i>Checks passed</span><b>{auditReport.summary.passed} of {auditReport.checks.length}</b></div>
+		</div>
+		{#if auditFindings.length === 0}
+			<ul class="mnext"><li><Check size={15} /><span><b>Every check passed.</b></span></li></ul>
+		{:else}
+			<ul class="mnext">
+				{#each auditFindings as check (check.id)}
+					<li>
+						<TriangleAlert size={15} />
+						<span class="finding">
+							<span><b>{check.title}</b> <span class="badge {SEVERITY_TONE[check.severity ?? 'low']}">{check.severity ?? 'low'}</span></span>
+							<small>{check.detail}</small>
+							{#if check.items.length}
+								<small class="items">{check.items.join(', ')}{check.more ? ` and ${check.more} more` : ''}</small>
+							{/if}
+						</span>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+		{#if auditPassed.length}
+			<div class="passed">
+				<button type="button" class="link" onclick={() => (showPassed = !showPassed)}>{showPassed ? 'Hide' : 'Show'} {auditPassed.length} passed {auditPassed.length === 1 ? 'check' : 'checks'}</button>
+				{#if showPassed}
+					<ul class="plines">
+						{#each auditPassed as check (check.id)}
+							<li><span><b>{check.title}</b><small class="s">{check.detail}</small></span><Check size={15} class="c-green" /></li>
 						{/each}
 					</ul>
 				{/if}
-
-				{#if auditPassed.length}
-					<button type="button" onclick={() => (showPassed = !showPassed)} class="mt-4 text-sm font-semibold text-pink-600 hover:text-pink-700">
-						{showPassed ? 'Hide' : 'Show'} {auditPassed.length} passed check{auditPassed.length === 1 ? '' : 's'}
-					</button>
-					{#if showPassed}
-						<ul class="mt-2 space-y-2">
-							{#each auditPassed as check (check.id)}
-								<li class="flex items-start gap-2 text-sm">
-									<CircleCheck size={16} class="mt-0.5 shrink-0 text-emerald-600" />
-									<span><span class="font-medium text-gray-800">{check.title}:</span> <span class="text-gray-600">{check.detail}</span></span>
-								</li>
-							{/each}
-						</ul>
-					{/if}
-				{/if}
 			</div>
-
-			<div class="flex justify-end gap-2 border-t border-gray-100 px-5 py-3">
-				<button type="button" onclick={() => (showAudit = false)} class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50">Close</button>
-				<button type="button" onclick={runAudit} disabled={runningAudit} class="rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-pink-700 disabled:opacity-60">{runningAudit ? 'Running...' : 'Run again'}</button>
-			</div>
-		</div>
-	</div>
+		{/if}
+		{#snippet footer()}
+			<button type="button" class="btn" disabled={runningAudit} onclick={() => (showAudit = false)}>Close</button>
+			<button type="button" class="btn primary" disabled={runningAudit} onclick={runAudit}><Check size={15} />{runningAudit ? 'Checking…' : 'Run again'}</button>
+		{/snippet}
+	</Dialog>
 {/if}
 
+<style>
+	.risk {
+		color: var(--rc);
+	}
+	.stat:disabled {
+		cursor: default;
+	}
+	.failtools {
+		justify-content: space-between;
+		align-items: center;
+	}
+	.failtools .s {
+		margin: 0;
+	}
+	.grid2 {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+		gap: 16px;
+		align-items: start;
+	}
+	.grid2 .card {
+		min-width: 0;
+	}
+	.grid2 .card h3 {
+		margin-bottom: 6px;
+	}
+	.setrow select {
+		font: inherit;
+		font-size: 13px;
+		border: 1px solid var(--line2);
+		border-radius: 10px;
+		padding: 9px 28px 9px 12px;
+		background-color: var(--card);
+		color: var(--text);
+		min-height: 38px;
+		flex-shrink: 0;
+	}
+	.setrow select:focus {
+		outline: 2px solid #f9a8d4;
+		border-color: var(--pink);
+	}
+	.saverow {
+		display: flex;
+		justify-content: flex-end;
+		margin-top: 12px;
+	}
+	.card > .s {
+		margin: 0 0 4px;
+	}
+	.unblock {
+		color: var(--red);
+	}
+	.noblock {
+		margin: 8px 0 0;
+		padding: 14px;
+		border: 1px dashed var(--line2);
+		border-radius: 10px;
+		text-align: center;
+		color: var(--muted);
+		font-size: 13px;
+	}
+	.blockrow {
+		margin-top: 10px;
+	}
+	.blockrow input {
+		min-width: 0;
+		min-height: 38px;
+	}
+	.blockrow input[aria-invalid='true'] {
+		border-color: var(--red);
+	}
+	.iperr {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		margin: 6px 0 0;
+		font-size: 12px;
+		color: var(--red);
+	}
+	.finding {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		min-width: 0;
+	}
+	.finding small {
+		font-size: 12.5px;
+		color: var(--muted);
+	}
+	.finding .items {
+		font-family: ui-monospace, Consolas, monospace;
+		font-size: 12px;
+		overflow-wrap: anywhere;
+	}
+	.passed {
+		text-align: center;
+	}
+	.passed .plines {
+		text-align: left;
+		margin-top: 8px;
+	}
+	@media (max-width: 599px) {
+		.mtiles {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.tools {
+			gap: 8px;
+		}
+		.tools .search {
+			flex: 1 1 100%;
+		}
+		.tools > .btn {
+			flex: 1 1 100%;
+		}
+	}
+	@media (max-width: 699px) {
+		.btn.sm {
+			min-height: 36px;
+			padding-left: 12px;
+			padding-right: 12px;
+		}
+		.tog {
+			width: 48px;
+			height: 28px;
+			border-radius: 18px;
+			/* a 36px tap area around the 28px switch */
+			box-sizing: content-box;
+			border: 4px solid transparent;
+			background-clip: padding-box;
+		}
+		.pages button {
+			min-width: 36px;
+			height: 36px;
+		}
+		.link {
+			min-height: 36px;
+		}
+		.tog::after {
+			width: 22px;
+			height: 22px;
+		}
+		.tog.on::after {
+			left: 23px;
+		}
+	}
+</style>

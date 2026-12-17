@@ -1,48 +1,37 @@
+<!--
+  Superadmin · Class codes (approved preview `PAGES.sa_classes`).
+  Lab classes as one list: the class (course · section), its semester, how
+  full it is and who teaches it. Click a class for the details panel; Roster
+  opens the two-column roster dialog; Create, Edit, Archive, Restore and Remove
+  each open a dialog.
+-->
 <script lang="ts">
-	import StatBar from '$lib/components/ui/StatBar.svelte';
-	import StatCard from '$lib/components/ui/StatCard.svelte';
-	import SpreadsheetImportModal, { type ImportColumn } from '$lib/components/ui/SpreadsheetImportModal.svelte';
-	import { importsAPI, type ClassCodeImportRow } from '$lib/api/imports';
+	import '$lib/styles/redesign.css';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import {
-		Search,
-		Plus,
-		Archive,
-		ArchiveRestore,
-		BookOpen,
-		Info,
-		Edit,
-		Trash2,
-		Users as UsersIcon,
-		GraduationCap,
-		RefreshCw,
-		Wifi,
-		WifiOff,
-		X,
-		CheckCircle,
-		AlertCircle,
-		ChevronRight,
-		BarChart3,
-		UserCheck,
-		Clock
-	} from 'lucide-svelte';
+	import { Search, Plus, Upload, Download, ChevronRight, List, Check, Trash2, Archive, ArchiveRestore, Users as UsersIcon, GraduationCap } from 'lucide-svelte';
+	import SpreadsheetImportModal, { type ImportColumn } from '$lib/components/ui/SpreadsheetImportModal.svelte';
+	import SidePanel from '$lib/components/ui/SidePanel.svelte';
+	import Dialog from '$lib/components/ui/Dialog.svelte';
+	import ListFoot from '$lib/components/superadmin/ListFoot.svelte';
+	import { importsAPI, type ClassCodeImportRow } from '$lib/api/imports';
 	import {
 		classCodesAPI,
 		type ClassCodeResponse,
 		type ClassCodeStats,
 		type ClassCodeRealtimeEvent,
-		type InstructorRef,
-		type StudentRef,
 		type Semester,
 		type CreateClassCodeRequest
 	} from '$lib/api/classCodes';
 	import { usersAPI, type UserResponse } from '$lib/api/users';
 	import { toastStore } from '$lib/stores/toast';
-	import { confirmStore } from '$lib/stores/confirm';
-	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
+	import { formatDate } from '$lib/utils/dates';
+	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 
 	type Tab = 'all' | 'archived';
+	const PER = 10;
+	const SEMESTERS: Semester[] = ['First', 'Second', 'Summer'];
+	const SEM_TONE: Record<string, string> = { First: 't-blue', Second: 't-violet', Summer: 't-amber' };
 
 	const saved = recallView<{
 		activeTab: Tab;
@@ -53,181 +42,136 @@
 		archivedPage: number;
 	}>();
 
-	// ─── UI State ─────────────────────────────────────────────────────────────────
 	let activeTab = $state<Tab>(saved.activeTab ?? 'all');
-	let sseConnected = $state(false);
-
-	// ─── Modal State ─────────────────────────────────────────────────────────────
-	let showCreateModal = $state(false);
-	let showAssignModal = $state(false);
-
-	// ─── List State ───────────────────────────────────────────────────────────────
-	let classCodes = $state<ClassCodeResponse[]>([]);
-	let archivedCodes = $state<ClassCodeResponse[]>([]);
-	let pagination = $state({ page: saved.page ?? 1, limit: 24, total: 0, totalPages: 1 });
-	let archivedPagination = $state({ page: saved.archivedPage ?? 1, limit: 24, total: 0, totalPages: 1 });
-	let loading = $state(false);
-	let archivedLoading = $state(false);
 	let searchQuery = $state(saved.searchQuery ?? '');
 	let selectedSemester = $state(saved.selectedSemester ?? '');
 	let selectedYear = $state(saved.selectedYear ?? '');
-	let debounceTimer: ReturnType<typeof setTimeout>;
+	let page = $state(saved.page ?? 1);
+	let archivedPage = $state(saved.archivedPage ?? 1);
 
-	rememberView(() => ({
-		activeTab,
-		searchQuery,
-		selectedSemester,
-		selectedYear,
-		page: pagination.page,
-		archivedPage: archivedPagination.page
-	}));
-
-	// ─── Stats State ─────────────────────────────────────────────────────────────
-	let stats = $state<ClassCodeStats>({
-		totalClasses: 0,
-		activeClasses: 0,
-		archivedClasses: 0,
-		totalStudents: 0,
-		avgClassSize: 0,
-		totalInstructors: 0
-	});
-
-	// ─── Create Form ──────────────────────────────────────────────────────────────
-	let createForm = $state({
-		courseCode: '',
-		courseName: '',
-		section: '',
-		academicYear: '',
-		semester: '' as Semester | '',
-		maxEnrollment: 40,
-		instructorIds: [] as string[]
-	});
-	let createLoading = $state(false);
-	let createErrors = $state<Record<string, string>>({});
-	let codePreview = $derived(() => {
-		if (!createForm.courseCode) return '';
-		return createForm.courseCode.toUpperCase();
-	});
-
-	// ─── Instructor Multi-Select ──────────────────────────────────────────────────
-	let availableInstructors = $state<UserResponse[]>([]);
-	let instructorSearchQuery = $state('');
-	let filteredInstructors = $derived(() =>
-		availableInstructors.filter((i) => {
-			if (!instructorSearchQuery) return true;
-			const q = instructorSearchQuery.toLowerCase();
-			return (
-				i.firstName.toLowerCase().includes(q) ||
-				i.lastName.toLowerCase().includes(q) ||
-				i.email.toLowerCase().includes(q)
-			);
-		})
+	rememberView(() => ({ activeTab, searchQuery, selectedSemester, selectedYear, page, archivedPage }));
+	onViewChange(
+		() => [searchQuery, selectedSemester, selectedYear],
+		() => {
+			page = 1;
+			archivedPage = 1;
+		}
 	);
 
-	// ─── Edit Modal ───────────────────────────────────────────────────────────────
-	let editingClass = $state<ClassCodeResponse | null>(null);
-	let editForm = $state({
-		courseName: '',
-		maxEnrollment: 40,
-		semester: '' as Semester | '',
-		academicYear: '',
-		instructorIds: [] as string[]
-	});
-	let editLoading = $state(false);
+	// ── Classes ─────────────────────────────────────────────────────────────
+	// Every class is read at once (there are a few dozen), so search, filters
+	// and pages work on this page. The first render uses the server seed
+	// (first page of active classes and the stats) so it never starts empty.
+	const ALL_LIMIT = 500;
+	const seedList =
+		classCodesAPI.peekCachedList({ archived: false, page: 1, limit: ALL_LIMIT }) ??
+		classCodesAPI.peekCachedList({ archived: false, page: 1, limit: 24 });
+	const seedArchived = classCodesAPI.peekCachedList({ archived: true, page: 1, limit: ALL_LIMIT });
 
-	// ─── Assign Students Panel ────────────────────────────────────────────────────
-	let selectedClassForAssign = $state<ClassCodeResponse | null>(null);
-	let assignedClassDetail = $state<ClassCodeResponse | null>(null);
+	let classCodes = $state<ClassCodeResponse[]>(seedList?.classCodes ?? []);
+	let archivedCodes = $state<ClassCodeResponse[]>(seedArchived?.classCodes ?? []);
+	let activeComplete = $state(!!seedList && seedList.classCodes.length >= seedList.pagination.total);
+	let loading = $state(!seedList);
+	let archivedLoading = $state(!seedArchived);
+	let stats = $state<ClassCodeStats>(
+		classCodesAPI.peekCachedStats() ?? { totalClasses: 0, activeClasses: 0, archivedClasses: 0, totalStudents: 0, avgClassSize: 0, totalInstructors: 0 }
+	);
+
+	let allInstructors = $state<UserResponse[]>([]);
+	const availableInstructors = $derived(allInstructors.filter((u) => u.isActive));
 	let availableStudents = $state<UserResponse[]>([]);
-	let studentSearchQuery = $state('');
-	let assignLoading = $state(false);
-	let assignClassSelectId = $state('');
-	let selectedStudentDetail = $state<UserResponse | null>(null);
 
-	let filteredStudents = $derived(() => {
-		if (!studentSearchQuery) return availableStudents;
-		const q = studentSearchQuery.toLowerCase();
-		return availableStudents.filter(
-			(s) =>
-				s.firstName.toLowerCase().includes(q) ||
-				s.lastName.toLowerCase().includes(q) ||
-				s.email.toLowerCase().includes(q)
-		);
-	});
-
-	// Works for both populated (students[]) and non-populated (studentIds[]) responses
-	let enrolledStudentIds = $derived(() => {
-		if (assignedClassDetail?.students) {
-			return new Set(assignedClassDetail.students.map((s) => s.id));
+	// One read at a time; calls made meanwhile fold into one follow-up read.
+	let loadingClasses: Promise<void> | null = null;
+	let reloadAfter: boolean | null = null;
+	function loadClasses(forceRefresh = true): Promise<void> {
+		if (loadingClasses) {
+			reloadAfter = (reloadAfter ?? false) || forceRefresh;
+			return loadingClasses;
 		}
-		return new Set(assignedClassDetail?.studentIds ?? []);
-	});
-
-	let _pollInterval: ReturnType<typeof setInterval> | null = null;
-	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-
-	function hydrateFromCache(): boolean {
-		const cached = classCodesAPI.peekCachedList({
-			search: searchQuery || undefined,
-			semester: selectedSemester || undefined,
-			academicYear: selectedYear || undefined,
-			archived: false,
-			page: pagination.page,
-			limit: pagination.limit
+		loadingClasses = readClasses(forceRefresh).finally(() => {
+			loadingClasses = null;
+			if (reloadAfter !== null) {
+				const next = reloadAfter;
+				reloadAfter = null;
+				void loadClasses(next);
+			}
 		});
-		if (!cached) return false;
-
-		classCodes = cached.classCodes;
-		pagination = cached.pagination;
-		loading = false;
-		return true;
+		return loadingClasses;
 	}
 
-	function scheduleRefresh(forceRefresh = false): void {
+	async function readClasses(forceRefresh: boolean): Promise<void> {
+		try {
+			const res = await classCodesAPI.getAll({ archived: false, page: 1, limit: ALL_LIMIT, forceRefresh });
+			classCodes = res.classCodes;
+			activeComplete = true;
+		} catch (e) {
+			toastStore.error(e instanceof Error ? e.message : 'The classes could not be loaded.');
+		} finally {
+			loading = false;
+		}
+	}
+
+	async function loadArchived(forceRefresh = true): Promise<void> {
+		try {
+			const res = await classCodesAPI.getAll({ archived: true, page: 1, limit: ALL_LIMIT, forceRefresh });
+			archivedCodes = res.classCodes;
+		} catch (e) {
+			if (activeTab === 'archived') toastStore.error(e instanceof Error ? e.message : 'The archived classes could not be loaded.');
+		} finally {
+			archivedLoading = false;
+		}
+	}
+
+	async function loadStats(forceRefresh = true): Promise<void> {
+		try {
+			stats = await classCodesAPI.getStats(forceRefresh);
+		} catch {
+			/* keep the last numbers */
+		}
+	}
+
+	async function loadInstructors(): Promise<void> {
+		try {
+			allInstructors = (await usersAPI.getAll({ role: 'instructor', limit: 200 })).users;
+		} catch {
+			/* names fall back to a count */
+		}
+	}
+
+	async function loadStudents(): Promise<void> {
+		try {
+			// Every student (there are more than 500), so the roster can offer all of them.
+			const res = await usersAPI.getAll({ role: 'student', limit: 1000 });
+			availableStudents = res.users.filter((u) => u.isActive);
+		} catch {
+			/* the roster then offers nobody to add */
+		}
+	}
+
+	let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+	function scheduleRefresh(): void {
 		if (refreshTimer !== null) clearTimeout(refreshTimer);
 		refreshTimer = setTimeout(() => {
 			refreshTimer = null;
-			void loadClasses(false, forceRefresh);
-			void loadStats(forceRefresh);
-			if (activeTab === 'archived') void loadArchived(false, forceRefresh);
-			if (assignedClassDetail) void refreshAssignedClass();
+			void loadClasses(true);
+			void loadArchived(true);
+			void loadStats(true);
+			if (detail) void refreshDetail();
 		}, 250);
 	}
 
-	// ─── Lifecycle ────────────────────────────────────────────────────────────────
-	let unsubscribeSSE: (() => void) | null = null;
-
-	// First render (server and hydration): start from the cache or the server
-	// seed, so the class list and stat cards render with data.
-	hydrateFromCache();
-	{
-		const cachedStats = classCodesAPI.peekCachedStats();
-		if (cachedStats) stats = cachedStats;
-	}
-	// Only reachable on a return visit (the server always renders the 'all' tab).
-	function hydrateArchivedFromCache(): void {
-		if (activeTab !== 'archived') return;
-		const cached = classCodesAPI.peekCachedList({
-			archived: true,
-			page: archivedPagination.page,
-			limit: archivedPagination.limit
-		});
-		if (!cached) return;
-		archivedCodes = cached.classCodes;
-		archivedPagination = cached.pagination;
-	}
-	hydrateArchivedFromCache();
-
 	onMount(() => {
-		void loadClasses(classCodes.length === 0, false);
-		if (activeTab === 'archived') void loadArchived(archivedCodes.length === 0, false);
+		void loadClasses(false);
+		void loadArchived(false);
 		void loadStats(false);
 		void loadInstructors();
 		void loadStudents();
 
-		unsubscribeSSE = classCodesAPI.subscribeToChanges((event: ClassCodeRealtimeEvent) => {
-			sseConnected = true;
-			scheduleRefresh(true);
+		const unsubscribe = classCodesAPI.subscribeToChanges((event: ClassCodeRealtimeEvent) => {
+			// A (re)connect is not news: a cache-aware read is enough.
+			if (event?.reason !== 'change') return void loadClasses(false);
+			scheduleRefresh();
 			const msgs: Record<string, string> = {
 				class_created: 'A new class was created',
 				class_updated: 'A class was updated',
@@ -235,142 +179,303 @@
 				class_deleted: 'A class was removed',
 				enrollment_updated: 'Class enrollment changed'
 			};
-			// Reconnects wake every subscriber and connections recycle constantly,
-			// so only announce an actual change — never a defensive re-read.
-			if (event?.reason === 'change') {
-				toastStore.info(msgs[event.action] || 'Class list updated', 'Live Update');
-			}
+			// Reconnects wake every subscriber: only announce a real change.
+			if (event?.reason === 'change') toastStore.info(msgs[event.action] || 'The class list was updated', 'Live update');
 		});
-		setTimeout(() => {
-			sseConnected = true;
-		}, 1500);
 
-		// --- 30-second polling fallback ---
-		_pollInterval = setInterval(() => {
-			void loadClasses(false, true);
+		// 30-second polling fallback, and a fresh read when the tab comes back.
+		const poll = setInterval(() => {
+			void loadClasses(true);
 			void loadStats(true);
-			if (activeTab === 'archived') void loadArchived(false, true);
-			if (assignedClassDetail) void refreshAssignedClass();
+			if (activeTab === 'archived') void loadArchived(true);
+			if (detail) void refreshDetail();
 		}, 30_000);
-
-		// --- Refresh on tab/window focus ---
-		const onFocus = () => { void loadClasses(false, true); void loadStats(true); };
-		const onVisible = () => { if (document.visibilityState === 'visible') { void loadClasses(false, true); void loadStats(true); } };
+		const onFocus = () => {
+			void loadClasses(true);
+			void loadStats(true);
+		};
+		const onVisible = () => document.visibilityState === 'visible' && onFocus();
 		window.addEventListener('focus', onFocus);
 		document.addEventListener('visibilitychange', onVisible);
 
 		return () => {
-			unsubscribeSSE?.();
-			if (_pollInterval !== null) clearInterval(_pollInterval);
+			unsubscribe();
+			clearInterval(poll);
 			if (refreshTimer !== null) clearTimeout(refreshTimer);
 			window.removeEventListener('focus', onFocus);
 			document.removeEventListener('visibilitychange', onVisible);
 		};
 	});
 
+	// ── Filters and pages ───────────────────────────────────────────────────
 	const currentYear = new Date().getFullYear();
-	const academicYearOptions = [
-		`${currentYear - 1}-${currentYear}`,
-		`${currentYear}-${currentYear + 1}`,
-		`${currentYear + 1}-${currentYear + 2}`
-	];
+	const academicYearOptions = [`${currentYear - 1}-${currentYear}`, `${currentYear}-${currentYear + 1}`, `${currentYear + 1}-${currentYear + 2}`];
+	const yearFilterOptions = $derived(
+		[...new Set([...academicYearOptions, ...classCodes.map((c) => c.academicYear), ...archivedCodes.map((c) => c.academicYear)])].filter(Boolean).sort().reverse()
+	);
 
-	// ─── Data Loading ─────────────────────────────────────────────────────────────
-	async function loadClasses(showLoader = true, forceRefresh = true) {
-		if (showLoader && classCodes.length === 0) loading = true;
+	const label = (c: { courseCode: string; section: string }) => `${c.courseCode} · ${c.section}`;
+	const source = $derived(activeTab === 'all' ? classCodes : archivedCodes);
+	const rows = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		return source
+			.filter((c) => {
+				if (selectedSemester && c.semester !== selectedSemester) return false;
+				if (selectedYear && c.academicYear !== selectedYear) return false;
+				if (q && !`${c.code} ${c.courseCode} ${c.courseCode.replace(/\s+/g, '')} ${c.section} ${c.courseName}`.toLowerCase().includes(q)) return false;
+				return true;
+			})
+			.sort((a, b) => a.courseCode.localeCompare(b.courseCode, undefined, { numeric: true }) || a.section.localeCompare(b.section, undefined, { numeric: true }));
+	});
+	const curPage = $derived(Math.min(activeTab === 'all' ? page : archivedPage, Math.max(1, Math.ceil(rows.length / PER))));
+	const shown = $derived(rows.slice((curPage - 1) * PER, curPage * PER));
+	function setPage(p: number): void {
+		if (activeTab === 'all') page = p;
+		else archivedPage = p;
+	}
+
+	const pct = (c: ClassCodeResponse) => (c.maxEnrollment > 0 ? Math.round((c.studentCount / c.maxEnrollment) * 100) : 0);
+	const capTone = (p: number) => (p >= 100 ? 'red' : p >= 80 ? 'amber' : '');
+	const instructorById = $derived(new Map(allInstructors.map((u) => [String(u.id), u])));
+	const fullName = (u: { firstName: string; lastName: string }) => `${u.firstName} ${u.lastName}`.trim();
+	const initialsOf = (u: { firstName: string; lastName: string }) => `${u.firstName?.[0] ?? ''}${u.lastName?.[0] ?? ''}`.toUpperCase();
+	const teachersOf = (c: ClassCodeResponse) => (c.instructorIds ?? []).map((id) => instructorById.get(String(id))).filter((u): u is UserResponse => !!u);
+
+	function downloadList(): void {
+		const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+		const head = ['Class', 'Course name', 'Join code', 'Semester', 'Academic year', 'Students', 'Most students allowed', 'Instructors'];
+		const lines = rows.map((c) =>
+			[label(c), c.courseName, c.code, c.semester, c.academicYear, c.studentCount, c.maxEnrollment, teachersOf(c).map(fullName).join('; ') || c.instructorCount].map(esc).join(',')
+		);
+		const blob = new Blob(['﻿' + [head.map(esc).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(blob);
+		a.download = `classes-${activeTab === 'all' ? 'active' : 'archived'}-${new Date().toISOString().slice(0, 10)}.csv`;
+		a.click();
+		setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+	}
+
+	// ── Details panel (populated class) ────────────────────────────────────
+	let panelId = $state<string | null>(null);
+	let panelOpen = $state(false);
+	let detail = $state<ClassCodeResponse | null>(null);
+	const panelClass = $derived(panelId ? ([...classCodes, ...archivedCodes].find((c) => c.id === panelId) ?? null) : null);
+
+	async function openPanel(c: ClassCodeResponse): Promise<void> {
+		panelId = c.id;
+		panelOpen = true;
+		detail = classCodesAPI.peekCachedById(c.id, true);
 		try {
-			const res = await classCodesAPI.getAll({
-				search: searchQuery || undefined,
-				semester: selectedSemester || undefined,
-				academicYear: selectedYear || undefined,
-				archived: false,
-				page: pagination.page,
-				limit: pagination.limit,
-				forceRefresh
-			});
-			classCodes = res.classCodes;
-			pagination = res.pagination;
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to load class codes');
+			const d = await classCodesAPI.getById(c.id, true);
+			if (panelId === c.id) detail = d;
+		} catch (e) {
+			toastStore.error(e instanceof Error ? e.message : 'The class details could not be loaded.');
+		}
+	}
+
+	async function refreshDetail(): Promise<void> {
+		if (!detail) return;
+		try {
+			detail = await classCodesAPI.getById(detail.id, true);
+		} catch {
+			/* keep what is shown */
+		}
+	}
+
+	// ── Roster dialog ───────────────────────────────────────────────────────
+	let rosterOpen = $state(false);
+	let rosterSearch = $state('');
+	let assignLoading = $state<string | null>(null);
+
+	async function openRoster(c: ClassCodeResponse): Promise<void> {
+		rosterSearch = '';
+		if (!detail || detail.id !== c.id) {
+			panelId = c.id;
+			detail = classCodesAPI.peekCachedById(c.id, true);
+			try {
+				detail = await classCodesAPI.getById(c.id, true);
+			} catch (e) {
+				toastStore.error(e instanceof Error ? e.message : 'The class details could not be loaded.');
+				return;
+			}
+		}
+		rosterOpen = true;
+	}
+
+	const enrolledIds = $derived(new Set((detail?.students ?? []).map((s) => String(s.id))));
+	/** Students in any active class (the list carries every class's student ids). */
+	const inAnyClass = $derived(new Set(classCodes.flatMap((c) => (c.studentIds ?? []).map(String))));
+	const studentById = $derived(new Map(availableStudents.map((s) => [String(s.id), s])));
+	// Without a search: students in no class yet. With a search: anyone not in this class.
+	const addable = $derived.by(() => {
+		const q = rosterSearch.trim().toLowerCase();
+		const pool = availableStudents.filter((s) => !enrolledIds.has(String(s.id)));
+		if (!q) return pool.filter((s) => !inAnyClass.has(String(s.id)));
+		return pool.filter((s) => `${s.firstName} ${s.lastName} ${s.email} ${s.studentNumber ?? ''}`.toLowerCase().includes(q));
+	});
+	const notInClassCount = $derived(availableStudents.filter((s) => !inAnyClass.has(String(s.id)) && !enrolledIds.has(String(s.id))).length);
+
+	async function handleEnroll(studentId: string): Promise<void> {
+		if (!detail) return;
+		assignLoading = studentId;
+		try {
+			await classCodesAPI.enrollStudents(detail.id, [studentId]);
+			await refreshDetail();
+			toastStore.success('The student was added to the class.');
+		} catch (e) {
+			toastStore.error(e instanceof Error ? e.message : 'The student could not be added.');
 		} finally {
-			loading = false;
+			assignLoading = null;
 		}
 	}
 
-	async function loadArchived(showLoader = true, forceRefresh = true) {
-		if (showLoader) archivedLoading = true;
+	async function handleUnenroll(studentId: string): Promise<void> {
+		if (!detail) return;
+		assignLoading = studentId;
 		try {
-			const res = await classCodesAPI.getAll({
-				archived: true,
-				page: archivedPagination.page,
-				limit: archivedPagination.limit,
-				forceRefresh
-			});
-			archivedCodes = res.classCodes;
-			archivedPagination = res.pagination;
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to load archived classes');
+			await classCodesAPI.unenrollStudents(detail.id, [studentId]);
+			await refreshDetail();
+			toastStore.success('The student was removed from the class.');
+		} catch (e) {
+			toastStore.error(e instanceof Error ? e.message : 'The student could not be removed.');
 		} finally {
-			archivedLoading = false;
+			assignLoading = null;
 		}
 	}
 
-	async function loadStats(forceRefresh = true) {
+	// ── Student details (small dialog) ──────────────────────────────────────
+	let selectedStudentDetail = $state<UserResponse | null>(null);
+	function viewStudentDetail(id: string): void {
+		const s = studentById.get(String(id));
+		if (s) selectedStudentDetail = s;
+	}
+
+	// ── Create / edit class ─────────────────────────────────────────────────
+	type ClassForm = { courseCode: string; courseName: string; section: string; academicYear: string; semester: Semester | ''; maxEnrollment: number; instructorIds: string[] };
+	const EMPTY: ClassForm = { courseCode: '', courseName: '', section: '', academicYear: '', semester: '', maxEnrollment: 40, instructorIds: [] };
+	let formOpen = $state(false);
+	let editingClass = $state<ClassCodeResponse | null>(null);
+	let form = $state<ClassForm>({ ...EMPTY });
+	let formErrors = $state<Record<string, string>>({});
+	let formLoading = $state(false);
+	let instructorSearchQuery = $state('');
+	const filteredInstructors = $derived.by(() => {
+		const q = instructorSearchQuery.trim().toLowerCase();
+		return availableInstructors.filter((i) => !q || `${i.firstName} ${i.lastName} ${i.email}`.toLowerCase().includes(q));
+	});
+
+	function openCreate(): void {
+		editingClass = null;
+		form = { ...EMPTY, instructorIds: [] };
+		formErrors = {};
+		instructorSearchQuery = '';
+		formOpen = true;
+	}
+
+	function openEdit(c: ClassCodeResponse): void {
+		editingClass = c;
+		form = {
+			courseCode: c.courseCode,
+			courseName: c.courseName,
+			section: c.section,
+			academicYear: c.academicYear,
+			semester: c.semester,
+			maxEnrollment: c.maxEnrollment,
+			instructorIds: [...(c.instructorIds ?? detail?.instructors?.map((i) => i.id) ?? [])].map(String)
+		};
+		formErrors = {};
+		instructorSearchQuery = '';
+		formOpen = true;
+	}
+
+	function toggleInstructor(id: string): void {
+		form.instructorIds = form.instructorIds.includes(id) ? form.instructorIds.filter((i) => i !== id) : [...form.instructorIds, id];
+	}
+
+	function validate(): boolean {
+		const errs: Record<string, string> = {};
+		if (!editingClass) {
+			if (!form.courseCode.trim()) errs.courseCode = 'Enter the course code.';
+			if (!form.section.trim()) errs.section = 'Enter the section.';
+		}
+		if (!form.courseName.trim()) errs.courseName = 'Enter the course name.';
+		if (!form.academicYear) errs.academicYear = 'Choose the academic year.';
+		if (!form.semester) errs.semester = 'Choose the semester.';
+		if (!form.maxEnrollment || form.maxEnrollment < 1) errs.maxEnrollment = 'Allow at least 1 student.';
+		formErrors = errs;
+		return Object.keys(errs).length === 0;
+	}
+
+	async function saveClass(): Promise<void> {
+		if (!validate()) return;
+		formLoading = true;
 		try {
-			stats = await classCodesAPI.getStats(forceRefresh);
-		} catch {
-			/* silent */
+			if (editingClass) {
+				await classCodesAPI.update(editingClass.id, {
+					courseName: form.courseName.trim(),
+					maxEnrollment: Number(form.maxEnrollment),
+					semester: form.semester as Semester,
+					academicYear: form.academicYear,
+					instructorIds: form.instructorIds
+				});
+				toastStore.success('The class was saved.', 'Saved');
+			} else {
+				const payload: CreateClassCodeRequest = {
+					courseCode: form.courseCode.trim().toUpperCase(),
+					courseName: form.courseName.trim(),
+					section: form.section.trim().toUpperCase(),
+					academicYear: form.academicYear,
+					semester: form.semester as Semester,
+					maxEnrollment: Number(form.maxEnrollment),
+					instructorIds: form.instructorIds
+				};
+				const created = await classCodesAPI.create(payload);
+				toastStore.success(`${label(created)} was created.`, 'Class created');
+			}
+			formOpen = false;
+			await Promise.all([loadClasses(true), loadStats(true)]);
+			if (detail) await refreshDetail();
+		} catch (e) {
+			toastStore.error(e instanceof Error ? e.message : 'The class could not be saved.', 'Not saved');
+		} finally {
+			formLoading = false;
 		}
 	}
 
-	async function loadInstructors() {
+	// ── Archive / restore / remove (confirmed in a small dialog) ───────────
+	type Confirm = { kind: 'archive' | 'restore' | 'remove'; cls: ClassCodeResponse };
+	let confirm = $state<Confirm | null>(null);
+	let confirmBusy = $state(false);
+	const CONFIRM_COPY = {
+		archive: (c: ClassCodeResponse) => ({ title: `Archive ${label(c)}?`, text: 'The class leaves the active list. Its students and history are kept for reports, and you can restore it later.', ok: 'Archive class' }),
+		restore: () => ({ title: 'Restore this class?', text: 'It comes back to the active list with its students and instructors.', ok: 'Restore' }),
+		remove: (c: ClassCodeResponse) => ({
+			title: `Remove ${label(c)} for good?`,
+			text: 'The class, its enrollments and its borrow requests are deleted. This cannot be undone. Archive it instead to keep the history.',
+			ok: 'Remove permanently'
+		})
+	};
+
+	async function runConfirm(): Promise<void> {
+		if (!confirm) return;
+		const { kind, cls } = confirm;
+		confirmBusy = true;
 		try {
-			const res = await usersAPI.getAll({ role: 'instructor', limit: 200 });
-			availableInstructors = res.users.filter((u) => u.isActive);
-		} catch {
-			/* silent */
+			if (kind === 'archive') await classCodesAPI.archive(cls.id);
+			else if (kind === 'restore') await classCodesAPI.unarchive(cls.id);
+			else await classCodesAPI.delete(cls.id);
+			toastStore.success(`${label(cls)} was ${kind === 'archive' ? 'archived' : kind === 'restore' ? 'restored' : 'removed'}.`);
+			confirm = null;
+			if (kind !== 'restore' || panelId === cls.id) panelOpen = false;
+			await Promise.all([loadClasses(true), loadArchived(true), loadStats(true)]);
+		} catch (e) {
+			toastStore.error(e instanceof Error ? e.message : 'That did not work. Try again.');
+		} finally {
+			confirmBusy = false;
 		}
 	}
 
-	async function loadStudents() {
-		try {
-			const res = await usersAPI.getAll({ role: 'student', limit: 500 });
-			availableStudents = res.users.filter((u) => u.isActive);
-		} catch {
-			/* silent */
-		}
-	}
-
-	async function refreshAssignedClass() {
-		if (!assignedClassDetail) return;
-		try {
-			assignedClassDetail = await classCodesAPI.getById(assignedClassDetail.id, true);
-		} catch {
-			/* silent */
-		}
-	}
-
-	// ─── Search Debounce ─────────────────────────────────────────────────────────
-	function onSearchInput() {
-		clearTimeout(debounceTimer);
-		debounceTimer = setTimeout(() => {
-			pagination.page = 1;
-			loadClasses();
-		}, 300);
-	}
-
-	function onFilterChange() {
-		pagination.page = 1;
-		loadClasses();
-	}
-
-	function onTabChange(tab: Tab) {
-		activeTab = tab;
-		if (tab === 'all') loadClasses();
-		if (tab === 'archived') loadArchived();
-	}
-
-	// ─── Import Classes (Excel / CSV) ────────────────────────────────────────────
+	// ── Import classes ──────────────────────────────────────────────────────
 	let showImportModal = $state(false);
 	const CLASS_IMPORT_COLUMNS: ImportColumn[] = [
 		{ key: 'courseCode', label: 'Course Code', required: true, example: 'HM-201' },
@@ -382,1699 +487,517 @@
 		{ key: 'instructorEmail', label: 'Instructor Email', type: 'email', example: 'instructor@gordoncollege.edu.ph', aliases: ['Instructor'] }
 	];
 
-	async function importClassRows(rows: Record<string, string | number | undefined>[]): Promise<string> {
-		const r = await importsAPI.classCodes(rows as unknown as ClassCodeImportRow[]);
+	async function importClassRows(rowsIn: Record<string, string | number | undefined>[]): Promise<string> {
+		const r = await importsAPI.classCodes(rowsIn as unknown as ClassCodeImportRow[]);
 		return `${r.created} class${r.created === 1 ? '' : 'es'} created, ${r.updated} updated, ${r.instructorsAssigned} instructor assignment${r.instructorsAssigned === 1 ? '' : 's'} made.`;
-	}
-
-	async function refreshAfterImport(): Promise<void> {
-		await Promise.all([loadClasses(false, true), loadStats(true)]);
-	}
-
-	// ─── Create Class ─────────────────────────────────────────────────────────────
-	function validateCreate(): boolean {
-		const errs: Record<string, string> = {};
-		if (!createForm.courseCode.trim()) errs.courseCode = 'Required';
-		if (!createForm.courseName.trim()) errs.courseName = 'Required';
-		if (!createForm.section.trim()) errs.section = 'Required';
-		if (!createForm.academicYear) errs.academicYear = 'Required';
-		if (!createForm.semester) errs.semester = 'Required';
-		if (!createForm.maxEnrollment || createForm.maxEnrollment < 1)
-			errs.maxEnrollment = 'Must be at least 1';
-		createErrors = errs;
-		return Object.keys(errs).length === 0;
-	}
-
-	async function handleCreate() {
-		if (!validateCreate()) return;
-		createLoading = true;
-		try {
-			const payload: CreateClassCodeRequest = {
-				courseCode: createForm.courseCode.trim().toUpperCase(),
-				courseName: createForm.courseName.trim(),
-				section: createForm.section.trim().toUpperCase(),
-				academicYear: createForm.academicYear,
-				semester: createForm.semester as Semester,
-				maxEnrollment: Number(createForm.maxEnrollment),
-				instructorIds: createForm.instructorIds
-			};
-			const created = await classCodesAPI.create(payload);
-			toastStore.success(`Class "${created.code}" created successfully`, 'Class Created');
-			createForm = {
-				courseCode: '',
-				courseName: '',
-				section: '',
-				academicYear: '',
-				semester: '',
-				maxEnrollment: 40,
-				instructorIds: []
-			};
-			createErrors = {};
-			instructorSearchQuery = '';
-			showCreateModal = false;
-			await Promise.all([loadClasses(), loadStats(true)]);
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to create class code', 'Error');
-		} finally {
-			createLoading = false;
-		}
-	}
-
-	function toggleInstructorCreate(id: string) {
-		const idx = createForm.instructorIds.indexOf(id);
-		if (idx === -1) createForm.instructorIds = [...createForm.instructorIds, id];
-		else createForm.instructorIds = createForm.instructorIds.filter((i) => i !== id);
-	}
-
-	// ─── Edit Class ───────────────────────────────────────────────────────────────
-	function openEdit(cc: ClassCodeResponse) {
-		editingClass = cc;
-		editForm = {
-			courseName: cc.courseName,
-			maxEnrollment: cc.maxEnrollment,
-			semester: cc.semester,
-			academicYear: cc.academicYear,
-			instructorIds: cc.instructorIds ?? []
-		};
-	}
-
-	async function handleEdit() {
-		if (!editingClass) return;
-		editLoading = true;
-		try {
-			await classCodesAPI.update(editingClass.id, {
-				courseName: editForm.courseName,
-				maxEnrollment: Number(editForm.maxEnrollment),
-				semester: editForm.semester as Semester,
-				academicYear: editForm.academicYear,
-				instructorIds: editForm.instructorIds
-			});
-			toastStore.success('Class updated successfully', 'Saved');
-			editingClass = null;
-			await Promise.all([loadClasses(false), loadStats(true)]);
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to update class', 'Error');
-		} finally {
-			editLoading = false;
-		}
-	}
-
-	function toggleInstructorEdit(id: string) {
-		const idx = editForm.instructorIds.indexOf(id);
-		if (idx === -1) editForm.instructorIds = [...editForm.instructorIds, id];
-		else editForm.instructorIds = editForm.instructorIds.filter((i) => i !== id);
-	}
-
-	// ─── Archive / Delete ─────────────────────────────────────────────────────────
-	async function handleArchive(cc: ClassCodeResponse) {
-		const confirmed = await confirmStore.confirm({
-			type: 'warning',
-			title: 'Archive Class',
-			message: `Archive class "${cc.code}"? It will be preserved for historical reporting but no longer active.`,
-			confirmText: 'Archive'
-		});
-		if (!confirmed) return;
-		try {
-			await classCodesAPI.archive(cc.id);
-			toastStore.success(`"${cc.code}" archived successfully`);
-			await Promise.all([loadClasses(false), loadStats(true)]);
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to archive class');
-		}
-	}
-
-	async function handleUnarchive(cc: ClassCodeResponse) {
-		const confirmed = await confirmStore.confirm({
-			type: 'info',
-			title: 'Restore Class',
-			message: `Restore "${cc.code}" to active classes?`,
-			confirmText: 'Restore'
-		});
-		if (!confirmed) return;
-		try {
-			await classCodesAPI.unarchive(cc.id);
-			toastStore.success(`"${cc.code}" restored successfully`);
-			await Promise.all([loadArchived(false), loadStats(true)]);
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to restore class');
-		}
-	}
-
-	async function handleDelete(cc: ClassCodeResponse) {
-		const confirmed = await confirmStore.danger(
-			`Permanently remove class "${cc.code}"? This action cannot be undone and all enrollment data will be lost.`,
-			'Remove Class',
-			'Remove Permanently'
-		);
-		if (!confirmed) return;
-		try {
-			await classCodesAPI.delete(cc.id);
-			toastStore.success(`"${cc.code}" deleted permanently`);
-			if (cc.isArchived) await loadArchived(false);
-			else await loadClasses(false);
-			await loadStats(true);
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to delete class');
-		}
-	}
-
-	// ─── Assign Students ──────────────────────────────────────────────────────────
-	async function selectClassForAssign(id: string) {
-		if (!id) {
-			assignedClassDetail = null;
-			selectedClassForAssign = null;
-			return;
-		}
-		try {
-			assignedClassDetail = await classCodesAPI.getById(id, true);
-			selectedClassForAssign = assignedClassDetail;
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to load class details');
-		}
-	}
-
-	async function handleEnroll(studentId: string) {
-		if (!assignedClassDetail) return;
-		assignLoading = true;
-		try {
-			await classCodesAPI.enrollStudents(assignedClassDetail.id, [studentId]);
-			await refreshAssignedClass();
-			toastStore.success('Student enrolled successfully');
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to enroll student');
-		} finally {
-			assignLoading = false;
-		}
-	}
-
-	async function handleUnenroll(studentId: string) {
-		if (!assignedClassDetail) return;
-		assignLoading = true;
-		try {
-			await classCodesAPI.unenrollStudents(assignedClassDetail.id, [studentId]);
-			await refreshAssignedClass();
-			toastStore.success('Student removed from class');
-		} catch (e: any) {
-			toastStore.error(e.message || 'Failed to remove student');
-		} finally {
-			assignLoading = false;
-		}
-	}
-
-	// ─── Helpers ──────────────────────────────────────────────────────────────────
-	function getSemesterColor(semester: string) {
-		const map: Record<string, string> = {
-			First: 'bg-blue-100 text-blue-800 border border-blue-200',
-			Second: 'bg-violet-100 text-violet-800 border border-violet-200',
-			Summer: 'bg-amber-100 text-amber-800 border border-amber-200'
-		};
-		return map[semester] || 'bg-gray-100 text-gray-700';
-	}
-
-	function getEnrollmentPct(current: number, max: number) {
-		return max > 0 ? Math.min(100, Math.round((current / max) * 100)) : 0;
-	}
-
-	function getEnrollmentColor(pct: number) {
-		if (pct >= 100) return 'bg-red-500';
-		if (pct >= 80) return 'bg-amber-500';
-		return 'bg-emerald-500';
-	}
-
-	function getEnrollmentTextColor(pct: number) {
-		if (pct >= 100) return 'text-red-600';
-		if (pct >= 80) return 'text-amber-600';
-		return 'text-emerald-600';
-	}
-
-	function avatar(firstName: string, lastName: string) {
-		return `${firstName[0] || ''}${lastName[0] || ''}`.toUpperCase();
-	}
-
-	function avatarColor(index: number) {
-		const colors = [
-			'from-violet-500 to-violet-700',
-			'from-pink-500 to-rose-600',
-			'from-blue-500 to-blue-700',
-			'from-emerald-500 to-emerald-700',
-			'from-amber-500 to-amber-700',
-			'from-indigo-500 to-indigo-700'
-		];
-		return colors[index % colors.length];
-	}
-
-	function roleBadge(role: string) {
-		const map: Record<string, string> = {
-			student: 'bg-blue-100 text-blue-800 border border-blue-200',
-			instructor: 'bg-violet-100 text-violet-800 border border-violet-200',
-			custodian: 'bg-pink-100 text-pink-800 border border-pink-200',
-			superadmin: 'bg-gray-900 text-white border border-gray-700'
-		};
-		return map[role] || 'bg-gray-100 text-gray-700';
-	}
-
-	function statusBadge(active: boolean) {
-		return active
-			? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-			: 'bg-gray-100 text-gray-500 border border-gray-200';
-	}
-
-	function formatDate(d: string) {
-		if (!d) return '—';
-		return new Date(d).toLocaleDateString('en-PH', {
-			year: 'numeric',
-			month: 'short',
-			day: 'numeric'
-		});
-	}
-
-	const inputCls =
-		'mt-1 w-full rounded-lg border border-gray-300 px-4 py-2.5 text-sm focus:border-pink-500 focus:outline-none focus:ring-2 focus:ring-pink-500/20 transition bg-white';
-	const errorCls = 'mt-1 text-xs text-red-600';
-
-	function viewStudentDetail(student: UserResponse) {
-		selectedStudentDetail = student;
 	}
 </script>
 
-<!-- ─── Student Detail Modal ────────────────────────────────────────────────── -->
-{#if selectedStudentDetail}
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<div
-		class="fixed inset-0 z-60 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-		onclick={(e) => {
-			if (e.target === e.currentTarget) selectedStudentDetail = null;
-		}}
-		role="presentation"
-	>
-		<div
-			class="relative w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="student-detail-modal-title"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-		>
-			<div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 bg-white px-6 py-4">
-				<div>
-					<h2 id="student-detail-modal-title" class="text-xl font-semibold text-gray-900">Student Details</h2>
-					<p class="mt-0.5 text-sm text-gray-500">Complete student information</p>
-				</div>
-				<button
-					type="button"
-					onclick={() => (selectedStudentDetail = null)}
-					class="rounded-lg p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
-					aria-label="Close student details"
-				>
-					<X size={20} />
-				</button>
-			</div>
-			<div class="p-6 space-y-6">
-				<!-- Profile Section -->
-				<div class="flex flex-col items-center text-center">
-					{#if selectedStudentDetail.profilePhotoUrl}
-						<img
-							src={selectedStudentDetail.profilePhotoUrl}
-							alt="{selectedStudentDetail.firstName} {selectedStudentDetail.lastName}"
-							class="h-24 w-24 rounded-full object-cover shadow-lg ring-4 ring-white"
-						/>
-					{:else}
-						<div
-							class="flex h-24 w-24 items-center justify-center rounded-full bg-linear-to-br {avatarColor(
-								0
-							)} text-2xl font-bold text-white shadow-lg ring-4 ring-white"
-						>
-							{avatar(selectedStudentDetail.firstName, selectedStudentDetail.lastName)}
-						</div>
-					{/if}
-					<h3 class="mt-4 text-xl font-bold text-gray-900">
-						{selectedStudentDetail.firstName}
-						{selectedStudentDetail.lastName}
-					</h3>
-					<p class="mt-1 text-sm text-gray-500">{selectedStudentDetail.email}</p>
-					<div class="mt-3 flex items-center gap-2">
-						<span
-							class="inline-flex rounded-full px-3 py-1 text-xs font-semibold {roleBadge(
-								selectedStudentDetail.role
-							)}"
-						>
-							{selectedStudentDetail.role.charAt(0).toUpperCase() + selectedStudentDetail.role.slice(1)}
-						</span>
-						<span
-							class="inline-flex rounded-full px-3 py-1 text-xs font-semibold {statusBadge(
-								selectedStudentDetail.isActive
-							)}"
-						>
-							{selectedStudentDetail.isActive ? 'Active' : 'Inactive'}
-						</span>
-					</div>
-				</div>
+<svelte:head>
+	<title>Class codes - Superadmin</title>
+</svelte:head>
 
-				<!-- Information Cards -->
-				<div class="space-y-4">
-					<!-- Academic Information -->
-					<div class="rounded-xl border border-gray-200 bg-gray-50 p-4">
-						<h4 class="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-900">
-							<GraduationCap size={16} class="text-blue-600" />
-							Academic Information
-						</h4>
-						<div class="space-y-2.5">
-							<div class="flex items-center justify-between">
-								<span class="text-sm text-gray-500">Year Level</span>
-								<span class="text-sm font-medium text-gray-900">
-									{selectedStudentDetail.yearLevel || '—'}
-								</span>
-							</div>
-							<div class="flex items-center justify-between">
-								<span class="text-sm text-gray-500">Block</span>
-								<span class="text-sm font-medium text-gray-900">
-									{selectedStudentDetail.block || '—'}
-								</span>
-							</div>
-						</div>
-					</div>
+{#snippet face(u: { firstName: string; lastName: string; profilePhotoUrl?: string | null }, cls: string)}
+	<span class="av {cls}">{#if u.profilePhotoUrl}<img src={u.profilePhotoUrl} alt="" />{:else}{initialsOf(u)}{/if}</span>
+{/snippet}
 
-					<!-- Contact Information -->
-					<div class="rounded-xl border border-gray-200 bg-gray-50 p-4">
-						<h4 class="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-900">
-							<Info size={16} class="text-purple-600" />
-							Contact Information
-						</h4>
-						<div class="space-y-2.5">
-							<div class="flex items-start justify-between gap-2">
-								<span class="text-sm text-gray-500">Email</span>
-								<span class="break-all text-right text-sm font-medium text-gray-900">
-									{selectedStudentDetail.email}
-								</span>
-							</div>
-							<div class="flex items-center justify-between">
-								<span class="text-sm text-gray-500">Student ID</span>
-								<span class="font-mono text-sm font-medium text-gray-900">
-									{selectedStudentDetail.id.slice(0, 8)}...
-								</span>
-							</div>
-						</div>
-					</div>
+{#snippet bar(p: number)}
+	<span class="ebar {capTone(p)}"><i style="width:{Math.max(3, Math.min(100, p))}%"></i></span>
+{/snippet}
 
-					<!-- Account Information -->
-					<div class="rounded-xl border border-gray-200 bg-gray-50 p-4">
-						<h4 class="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-900">
-							<Clock size={16} class="text-emerald-600" />
-							Account Information
-						</h4>
-						<div class="space-y-2.5">
-							<div class="flex items-center justify-between">
-								<span class="text-sm text-gray-500">Last Login</span>
-								<span class="text-sm font-medium text-gray-900">
-									{selectedStudentDetail.lastLogin
-										? new Date(selectedStudentDetail.lastLogin).toLocaleDateString('en-PH', {
-												year: 'numeric',
-												month: 'short',
-												day: 'numeric',
-												hour: '2-digit',
-												minute: '2-digit'
-											})
-										: 'Never'}
-								</span>
-							</div>
-							<div class="flex items-center justify-between">
-								<span class="text-sm text-gray-500">Joined</span>
-								<span class="text-sm font-medium text-gray-900">
-									{new Date(selectedStudentDetail.createdAt).toLocaleDateString('en-PH', {
-										year: 'numeric',
-										month: 'short',
-										day: 'numeric'
-									})}
-								</span>
-							</div>
-						</div>
-					</div>
-
-					<!-- Enrollment Status in Current Class -->
-					{#if assignedClassDetail}
-						<div class="rounded-xl border border-gray-200 bg-gray-50 p-4">
-							<h4 class="mb-3 flex items-center gap-2 text-sm font-semibold text-gray-900">
-								<BookOpen size={16} class="text-pink-600" />
-								Enrollment Status
-							</h4>
-							<div class="space-y-2.5">
-								<div class="flex items-center justify-between">
-									<span class="text-sm text-gray-500">Class Code</span>
-									<span class="font-mono text-sm font-medium text-gray-900">
-										{assignedClassDetail.courseCode}
-									</span>
-								</div>
-								<div class="flex items-center justify-between">
-									<span class="text-sm text-gray-500">Status</span>
-									{#if enrolledStudentIds().has(selectedStudentDetail.id)}
-										<span
-											class="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700"
-										>
-											<CheckCircle size={12} />
-											Enrolled
-										</span>
-									{:else}
-										<span
-											class="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600"
-										>
-											Not Enrolled
-										</span>
-									{/if}
-								</div>
-							</div>
-						</div>
-					{/if}
-				</div>
-
-				<!-- Action Footer -->
-				{#if assignedClassDetail}
-					<div class="flex gap-3 border-t border-gray-200 pt-5">
-						<button
-							type="button"
-							onclick={() => (selectedStudentDetail = null)}
-							class="flex-1 rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-50"
-						>
-							Close
-						</button>
-						{#if enrolledStudentIds().has(selectedStudentDetail.id)}
-							<button
-								type="button"
-								onclick={() => {
-									if (selectedStudentDetail) handleUnenroll(selectedStudentDetail.id);
-									selectedStudentDetail = null;
-								}}
-								disabled={assignLoading}
-								class="flex-1 inline-flex items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50"
-							>
-								{#if assignLoading}<RefreshCw size={16} class="animate-spin" />{/if}
-								Remove from Class
-							</button>
-						{:else}
-							<button
-								type="button"
-								onclick={() => {
-									if (selectedStudentDetail) handleEnroll(selectedStudentDetail.id);
-									selectedStudentDetail = null;
-								}}
-								disabled={assignLoading}
-								class="flex-1 inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-							>
-								{#if assignLoading}<RefreshCw size={16} class="animate-spin" />{/if}
-								Enroll in Class
-							</button>
-						{/if}
-					</div>
-				{/if}
-			</div>
+<div class="rd w-full min-w-0 sac">
+	<div class="top">
+		<div>
+			<h1>Class codes</h1>
+			<p class="sub">Lab classes, the students in them and who teaches them.</p>
+		</div>
+		<div class="acts">
+			<button type="button" class="btn" title="Create many classes from a spreadsheet" onclick={() => (showImportModal = true)}><Upload size={16} />Import classes</button>
+			<button type="button" class="btn primary" onclick={openCreate}><Plus size={16} />Create class</button>
 		</div>
 	</div>
-{/if}
 
-{#if showImportModal}
-	<SpreadsheetImportModal
-		title="Import Class Codes"
-		description="Create classes and assign their instructor. A class that already exists for the same course, section, year and semester is updated."
-		columns={CLASS_IMPORT_COLUMNS}
-		templateName="class_codes_import_template"
-		onImport={importClassRows}
-		onImported={refreshAfterImport}
-		onClose={() => (showImportModal = false)}
-	/>
-{/if}
-
-<!-- ─── Create Class Modal ──────────────────────────────────────────────────── -->
-{#if showCreateModal}
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-		onclick={(e) => {
-			if (e.target === e.currentTarget) showCreateModal = false;
-		}}
-		role="presentation"
-	>
-		<div
-			class="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="create-class-modal-title"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-		>
-			<div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 bg-white px-6 py-4">
-				<div>
-					<h2 id="create-class-modal-title" class="text-xl font-semibold text-gray-900">Create New Class Code</h2>
-					<p class="mt-0.5 text-sm text-gray-500">Set up a new academic class section with assigned instructors</p>
-				</div>
-				<button
-					type="button"
-					onclick={() => (showCreateModal = false)}
-					class="rounded-lg p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
-					aria-label="Close create class dialog"
-				>
-					<X size={20} />
-				</button>
-			</div>
-
-			<!-- Code preview -->
-			{#if codePreview()}
-				<div class="mx-6 mt-4 flex items-center gap-3 rounded-lg bg-gray-900 px-4 py-3">
-					<CheckCircle size={16} class="shrink-0 text-emerald-400" />
-					<div>
-						<p class="text-xs text-gray-400">Generated Class Code</p>
-						<p class="font-mono text-base font-bold tracking-widest text-white">
-							{codePreview()}
-						</p>
-					</div>
-				</div>
-			{/if}
-
-			<form
-				onsubmit={(e) => {
-					e.preventDefault();
-					handleCreate();
-				}}
-				class="p-6 space-y-5"
-			>
-				<!-- Course Code & Section -->
-				<div class="grid gap-4 sm:grid-cols-2">
-					<div>
-						<label for="create-course-code" class="block text-sm font-medium text-gray-700"
-							>Course Code <span class="text-red-500">*</span></label
-						>
-						<input
-							id="create-course-code"
-							type="text"
-							bind:value={createForm.courseCode}
-							placeholder="e.g. CHTM101"
-							class="{inputCls} {createErrors.courseCode ? 'border-red-400' : ''} uppercase"
-							aria-required="true"
-							aria-invalid={createErrors.courseCode ? 'true' : 'false'}
-							aria-describedby={createErrors.courseCode ? 'create-course-code-error' : undefined}
-						/>
-						{#if createErrors.courseCode}<p id="create-course-code-error" class={errorCls}>
-								{createErrors.courseCode}
-							</p>{/if}
-					</div>
-					<div>
-						<label for="create-section" class="block text-sm font-medium text-gray-700"
-							>Section <span class="text-red-500">*</span></label
-						>
-						<input
-							id="create-section"
-							type="text"
-							bind:value={createForm.section}
-							placeholder="e.g. A"
-							class="{inputCls} {createErrors.section ? 'border-red-400' : ''} uppercase"
-							aria-required="true"
-							aria-invalid={createErrors.section ? 'true' : 'false'}
-							aria-describedby={createErrors.section ? 'create-section-error' : undefined}
-						/>
-						{#if createErrors.section}<p id="create-section-error" class={errorCls}>
-								{createErrors.section}
-							</p>{/if}
-					</div>
-				</div>
-
-				<!-- Course Name -->
-				<div>
-					<label for="create-course-name" class="block text-sm font-medium text-gray-700"
-						>Course Name <span class="text-red-500">*</span></label
-					>
-					<input
-						id="create-course-name"
-						type="text"
-						bind:value={createForm.courseName}
-						placeholder="e.g. Culinary Arts Fundamentals"
-						class="{inputCls} {createErrors.courseName ? 'border-red-400' : ''}"
-						aria-required="true"
-						aria-invalid={createErrors.courseName ? 'true' : 'false'}
-						aria-describedby={createErrors.courseName ? 'create-course-name-error' : undefined}
-					/>
-					{#if createErrors.courseName}<p id="create-course-name-error" class={errorCls}>
-							{createErrors.courseName}
-						</p>{/if}
-				</div>
-
-				<!-- Academic Year & Semester -->
-				<div class="grid gap-4 sm:grid-cols-2">
-					<div>
-						<label for="create-academic-year" class="block text-sm font-medium text-gray-700"
-							>Academic Year <span class="text-red-500">*</span></label
-						>
-						<select
-							id="create-academic-year"
-							bind:value={createForm.academicYear}
-							class="{inputCls} {createErrors.academicYear ? 'border-red-400' : ''}"
-							aria-required="true"
-							aria-invalid={createErrors.academicYear ? 'true' : 'false'}
-							aria-describedby={createErrors.academicYear
-								? 'create-academic-year-error'
-								: undefined}
-						>
-							<option value="">Select year…</option>
-							{#each academicYearOptions as yr}
-								<option value={yr}>{yr}</option>
-							{/each}
-						</select>
-						{#if createErrors.academicYear}<p id="create-academic-year-error" class={errorCls}>
-								{createErrors.academicYear}
-							</p>{/if}
-					</div>
-					<div>
-						<label for="create-semester" class="block text-sm font-medium text-gray-700"
-							>Semester <span class="text-red-500">*</span></label
-						>
-						<select
-							id="create-semester"
-							bind:value={createForm.semester}
-							class="{inputCls} {createErrors.semester ? 'border-red-400' : ''}"
-							aria-required="true"
-							aria-invalid={createErrors.semester ? 'true' : 'false'}
-							aria-describedby={createErrors.semester ? 'create-semester-error' : undefined}
-						>
-							<option value="">Select semester…</option>
-							<option value="First">First Semester</option>
-							<option value="Second">Second Semester</option>
-							<option value="Summer">Summer</option>
-						</select>
-						{#if createErrors.semester}<p id="create-semester-error" class={errorCls}>
-								{createErrors.semester}
-							</p>{/if}
-					</div>
-				</div>
-
-				<!-- Max Enrollment -->
-				<div>
-					<label for="create-max-enrollment" class="block text-sm font-medium text-gray-700"
-						>Max Enrollment <span class="text-red-500">*</span></label
-					>
-					<input
-						id="create-max-enrollment"
-						type="number"
-						min="1"
-						max="500"
-						bind:value={createForm.maxEnrollment}
-						class="{inputCls} {createErrors.maxEnrollment ? 'border-red-400' : ''}"
-						aria-required="true"
-						aria-invalid={createErrors.maxEnrollment ? 'true' : 'false'}
-						aria-describedby={createErrors.maxEnrollment
-							? 'create-max-enrollment-error'
-							: undefined}
-					/>
-					{#if createErrors.maxEnrollment}<p id="create-max-enrollment-error" class={errorCls}>
-							{createErrors.maxEnrollment}
-						</p>{/if}
-				</div>
-
-				<!-- Instructor Selection -->
-				<fieldset>
-					<legend class="mb-2 block text-sm font-medium text-gray-700">
-						Assign Instructors
-						<span class="ml-1 text-xs font-normal text-gray-400">(optional)</span>
-					</legend>
-
-					<!-- Instructor search -->
-					<div class="relative mb-2">
-						<label for="create-instructor-search" class="sr-only">Search instructors</label>
-						<Search size={14} class="absolute top-1/2 left-3 -translate-y-1/2 text-gray-400" />
-						<input
-							id="create-instructor-search"
-							type="text"
-							bind:value={instructorSearchQuery}
-							placeholder="Search instructors…"
-							class="w-full rounded-lg border border-gray-300 py-2 pr-3 pl-8 text-sm focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-						/>
-					</div>
-
-					<div
-						class="max-h-52 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200"
-					>
-						{#each filteredInstructors() as instructor, i}
-							<label
-								class="flex cursor-pointer items-center gap-3 px-4 py-2.5 transition hover:bg-gray-50"
-							>
-								<input
-									type="checkbox"
-									checked={createForm.instructorIds.includes(instructor.id)}
-									onchange={() => toggleInstructorCreate(instructor.id)}
-									class="h-4 w-4 rounded border-gray-300 text-pink-600 focus:ring-pink-500"
-								/>
-								{#if instructor.profilePhotoUrl}
-									<img
-										src={instructor.profilePhotoUrl}
-										alt="{instructor.firstName} {instructor.lastName}"
-										class="h-8 w-8 shrink-0 rounded-full object-cover ring-2 ring-white shadow-sm"
-									/>
-								{:else}
-									<div
-										class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-linear-to-br {avatarColor(
-											i
-										)} text-xs font-bold text-white"
-									>
-										{avatar(instructor.firstName, instructor.lastName)}
-									</div>
-								{/if}
-								<div class="min-w-0">
-									<p class="truncate text-sm font-medium text-gray-900">
-										{instructor.firstName}
-										{instructor.lastName}
-									</p>
-									<p class="truncate text-xs text-gray-500">{instructor.email}</p>
-								</div>
-								{#if createForm.instructorIds.includes(instructor.id)}
-									<CheckCircle size={16} class="ml-auto shrink-0 text-pink-600" />
-								{/if}
-							</label>
-						{:else}
-							<p class="px-4 py-3 text-sm text-gray-500">
-								{availableInstructors.length === 0
-									? 'No instructors in the system'
-									: 'No results found'}
-							</p>
-						{/each}
-					</div>
-					{#if createForm.instructorIds.length > 0}
-						<p class="mt-1.5 text-xs font-medium text-pink-600">
-							{createForm.instructorIds.length} instructor(s) selected
-						</p>
-					{/if}
-				</fieldset>
-
-				<!-- Submit -->
-				<div class="flex justify-end gap-3 border-t border-gray-200 pt-5">
-					<button
-						type="button"
-						onclick={() => (showCreateModal = false)}
-						class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50"
-						>Cancel</button
-					>
-					<button
-						type="submit"
-						disabled={createLoading}
-						class="inline-flex items-center gap-2 rounded-lg bg-pink-600 px-5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-pink-700 disabled:opacity-60"
-					>
-						{#if createLoading}<RefreshCw size={16} class="animate-spin" />{/if}
-						Create Class Code
-					</button>
-				</div>
-			</form>
-		</div>
+	<div class="mbar">
+		<button type="button" class="stat" onclick={() => (activeTab = 'all')}>
+			<p class="ml">Active classes</p>
+			<p class="mv">{loading && !classCodes.length ? '—' : stats.activeClasses || classCodes.length}</p>
+			<p class="mh">{stats.archivedClasses} archived</p>
+		</button>
+		<button type="button" class="stat" onclick={() => (activeTab = 'all')}>
+			<p class="ml">Students enrolled</p>
+			<p class="mv">{stats.totalStudents.toLocaleString()}</p>
+			<p class="mh">across all classes</p>
+		</button>
+		<button type="button" class="stat" onclick={() => (activeTab = 'all')}>
+			<p class="ml">Average class size</p>
+			<p class="mv">{Number(stats.avgClassSize || 0).toFixed(1)}</p>
+			<p class="mh">students per class</p>
+		</button>
+		<button type="button" class="stat" onclick={() => goto('/superadmin/users?role=instructor')} title="Open the instructors in Users">
+			<p class="ml">Instructors teaching</p>
+			<p class="mv">{stats.totalInstructors}</p>
+			<p class="mh">this semester</p>
+		</button>
 	</div>
-{/if}
 
-<!-- ─── Assign Students Modal ───────────────────────────────────────────────── -->
-{#if showAssignModal}
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-		onclick={(e) => {
-			if (e.target === e.currentTarget) showAssignModal = false;
-		}}
-		role="presentation"
-	>
-		<div
-			class="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="assign-students-modal-title"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-		>
-			<div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 bg-white px-6 py-4">
-				<div>
-					<h2 id="assign-students-modal-title" class="text-xl font-semibold text-gray-900">Manage Student Roster</h2>
-					<p class="mt-0.5 text-sm text-gray-500">Enroll or remove students from this class</p>
-				</div>
-				<button
-					type="button"
-					onclick={() => (showAssignModal = false)}
-					class="rounded-lg p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
-					aria-label="Close assign students dialog"
-				>
-					<X size={20} />
-				</button>
-			</div>
-			<div class="p-6 space-y-6">
-				{#if assignedClassDetail}
-					<!-- Class info banner -->
-					<div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-						<div class="flex flex-wrap items-center gap-4">
-							<div class="min-w-0 flex-1">
-								<p class="font-mono text-lg font-bold text-gray-900">{assignedClassDetail.courseCode}</p>
-								<p class="text-sm text-gray-600">{assignedClassDetail.courseName}</p>
-							</div>
-							<div class="flex items-center gap-6 text-sm">
-								<div class="text-center">
-									<p
-										class="text-2xl font-bold {getEnrollmentTextColor(
-											getEnrollmentPct(
-												assignedClassDetail.studentCount,
-												assignedClassDetail.maxEnrollment
-											)
-										)}"
-									>
-										{assignedClassDetail.studentCount}
-									</p>
-									<p class="text-xs text-gray-500">Enrolled</p>
-								</div>
-								<div class="text-center">
-									<p class="text-2xl font-bold text-gray-400">{assignedClassDetail.maxEnrollment}</p>
-									<p class="text-xs text-gray-500">Capacity</p>
-								</div>
-								<div class="text-center">
-									<p class="text-2xl font-bold text-gray-900">
-										{assignedClassDetail.maxEnrollment - assignedClassDetail.studentCount}
-									</p>
-									<p class="text-xs text-gray-500">Slots left</p>
-								</div>
-							</div>
-						</div>
-						<!-- Capacity bar -->
-						<div class="mt-4">
-							<div class="h-2.5 w-full overflow-hidden rounded-full bg-gray-100">
-								<div
-									class="h-2.5 rounded-full transition-all duration-500 {getEnrollmentColor(
-										getEnrollmentPct(
-											assignedClassDetail.studentCount,
-											assignedClassDetail.maxEnrollment
-										)
-									)}"
-									style="width: {getEnrollmentPct(
-										assignedClassDetail.studentCount,
-										assignedClassDetail.maxEnrollment
-									)}%"
-								></div>
-							</div>
-						</div>
-					</div>
-
-					<!-- Student search & list -->
-					<div class="grid gap-4 lg:grid-cols-2">
-						<!-- Enrolled Students Section -->
-						<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-							<div class="border-b border-gray-200 bg-emerald-50 px-5 py-4">
-								<div class="flex items-center justify-between gap-3">
-									<div>
-										<p class="font-semibold text-emerald-900">Enrolled Students</p>
-										<p class="text-xs text-emerald-700">
-											{assignedClassDetail.studentCount} of {assignedClassDetail.maxEnrollment} students
-										</p>
-									</div>
-									<div class="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100">
-										<UserCheck size={20} class="text-emerald-600" />
-									</div>
-								</div>
-							</div>
-
-							<div class="max-h-[400px] divide-y divide-gray-100 overflow-y-auto">
-								{#each filteredStudents().filter((s) => enrolledStudentIds().has(s.id)) as student, i}
-									<div class="flex items-center gap-4 px-5 py-3 transition hover:bg-gray-50">
-										<!-- Clickable student info area -->
-										<button
-											type="button"
-											onclick={() => viewStudentDetail(student)}
-											class="flex min-w-0 flex-1 items-center gap-4 text-left"
-										>
-											<!-- Avatar -->
-											{#if student.profilePhotoUrl}
-												<img
-													src={student.profilePhotoUrl}
-													alt="{student.firstName} {student.lastName}"
-													class="h-9 w-9 shrink-0 rounded-full object-cover ring-2 ring-white shadow-sm"
-												/>
-											{:else}
-												<div
-													class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-linear-to-br {avatarColor(
-														i
-													)} text-sm font-bold text-white"
-												>
-													{avatar(student.firstName, student.lastName)}
-												</div>
-											{/if}
-											<!-- Info -->
-											<div class="min-w-0 flex-1">
-												<p class="truncate text-sm font-medium text-gray-900">
-													{student.firstName}
-													{student.lastName}
-												</p>
-												<p class="truncate text-xs text-gray-500">{student.email}</p>
-											</div>
-										</button>
-										<!-- Meta badges -->
-										<div class="hidden items-center gap-2 sm:flex">
-											{#if student.yearLevel}
-												<span
-													class="inline-flex rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700"
-													>{student.yearLevel}</span
-												>
-											{/if}
-											{#if student.block}
-												<span
-													class="inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600"
-													>Block {student.block}</span
-												>
-											{/if}
-										</div>
-										<!-- Remove button -->
-										<button
-											type="button"
-											onclick={() => handleUnenroll(student.id)}
-											disabled={assignLoading}
-											class="shrink-0 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50"
-										>
-											Remove
-										</button>
-									</div>
-								{:else}
-									<div class="flex flex-col items-center justify-center py-12 text-center">
-										<GraduationCap size={36} class="text-gray-200 mb-3" />
-										<p class="text-sm text-gray-500">No students enrolled yet</p>
-										<p class="mt-1 text-xs text-gray-400">Add students from the available list</p>
-									</div>
-								{/each}
-							</div>
-						</div>
-
-						<!-- Available Students Section -->
-						<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-							<div class="border-b border-gray-200 bg-blue-50 px-5 py-4">
-								<div class="flex items-center justify-between gap-3">
-									<div>
-										<p class="font-semibold text-blue-900">Available Students</p>
-										<p class="text-xs text-blue-700">
-											{filteredStudents().filter((s) => !enrolledStudentIds().has(s.id)).length} students available
-										</p>
-									</div>
-									<div class="relative flex-1 max-w-xs">
-										<label for="assign-student-search" class="sr-only">Search students</label>
-										<Search size={14} class="absolute top-1/2 left-3 -translate-y-1/2 text-gray-400" />
-										<input
-											id="assign-student-search"
-											type="text"
-											bind:value={studentSearchQuery}
-											placeholder="Search…"
-											class="w-full rounded-lg border border-gray-300 py-1.5 pr-3 pl-8 text-sm focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-										/>
-									</div>
-								</div>
-							</div>
-
-							<div class="max-h-[400px] divide-y divide-gray-100 overflow-y-auto">
-								{#each filteredStudents().filter((s) => !enrolledStudentIds().has(s.id)) as student, i}
-									<div class="flex items-center gap-4 px-5 py-3 transition hover:bg-gray-50">
-										<!-- Clickable student info area -->
-										<button
-											type="button"
-											onclick={() => viewStudentDetail(student)}
-											class="flex min-w-0 flex-1 items-center gap-4 text-left"
-										>
-											<!-- Avatar -->
-											{#if student.profilePhotoUrl}
-												<img
-													src={student.profilePhotoUrl}
-													alt="{student.firstName} {student.lastName}"
-													class="h-9 w-9 shrink-0 rounded-full object-cover ring-2 ring-white shadow-sm"
-												/>
-											{:else}
-												<div
-													class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-linear-to-br {avatarColor(
-														i
-													)} text-sm font-bold text-white"
-												>
-													{avatar(student.firstName, student.lastName)}
-												</div>
-											{/if}
-											<!-- Info -->
-											<div class="min-w-0 flex-1">
-												<p class="truncate text-sm font-medium text-gray-900">
-													{student.firstName}
-													{student.lastName}
-												</p>
-												<p class="truncate text-xs text-gray-500">{student.email}</p>
-											</div>
-										</button>
-										<!-- Meta badges -->
-										<div class="hidden items-center gap-2 sm:flex">
-											{#if student.yearLevel}
-												<span
-													class="inline-flex rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700"
-													>{student.yearLevel}</span
-												>
-											{/if}
-											{#if student.block}
-												<span
-													class="inline-flex rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600"
-													>Block {student.block}</span
-												>
-											{/if}
-										</div>
-										<!-- Enroll button -->
-										<button
-											type="button"
-											onclick={() => handleEnroll(student.id)}
-											disabled={assignLoading}
-											class="shrink-0 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50"
-										>
-											Enroll
-										</button>
-									</div>
-								{:else}
-									<div class="flex flex-col items-center justify-center py-12 text-center">
-										<GraduationCap size={36} class="text-gray-200 mb-3" />
-										<p class="text-sm text-gray-500">
-											{availableStudents.length === 0
-												? 'No students in the system'
-												: studentSearchQuery
-													? 'No students match your search'
-													: 'All students are enrolled'}
-										</p>
-									</div>
-								{/each}
-							</div>
-						</div>
-					</div>
-				{/if}
-			</div>
-		</div>
+	<div class="tabs" role="tablist" aria-label="Classes">
+		<button type="button" role="tab" class={activeTab === 'all' ? 'on' : ''} aria-selected={activeTab === 'all'} onclick={() => (activeTab = 'all')}>Active classes<span class="n">{activeComplete ? classCodes.length : stats.activeClasses}</span></button>
+		<button type="button" role="tab" class={activeTab === 'archived' ? 'on' : ''} aria-selected={activeTab === 'archived'} onclick={() => (activeTab = 'archived')}>Archived<span class="n">{archivedLoading ? stats.archivedClasses : archivedCodes.length}</span></button>
 	</div>
-{/if}
 
-<!-- ─── Edit Class Modal ────────────────────────────────────────────────────── -->
-{#if editingClass}
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-		onclick={(e) => {
-			if (e.target === e.currentTarget) editingClass = null;
-		}}
-		role="presentation"
-	>
-		<div
-			class="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="edit-class-modal-title"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-		>
-			<div class="sticky top-0 z-10 flex items-center justify-between border-b border-gray-200 bg-white px-6 py-4">
-				<div>
-					<h2 id="edit-class-modal-title" class="text-xl font-semibold text-gray-900">Edit Class</h2>
-					<p class="mt-0.5 font-mono text-sm text-pink-600">{editingClass.courseCode}</p>
-				</div>
-				<button
-					type="button"
-					onclick={() => (editingClass = null)}
-					class="rounded-lg p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
-					aria-label="Close edit class dialog"
-				>
-					<X size={20} />
-				</button>
-			</div>
-			<div class="p-6 space-y-5">
-				<div>
-					<label for="edit-course-name" class="block text-sm font-medium text-gray-700"
-						>Course Name</label
-					>
-					<input
-						id="edit-course-name"
-						type="text"
-						bind:value={editForm.courseName}
-						class={inputCls}
-						placeholder="e.g. Culinary Arts Fundamentals"
-					/>
-				</div>
-				<div class="grid gap-4 sm:grid-cols-2">
-					<div>
-						<label for="edit-semester" class="block text-sm font-medium text-gray-700">Semester</label
-						>
-						<select id="edit-semester" bind:value={editForm.semester} class={inputCls}>
-							<option value="First">First Semester</option>
-							<option value="Second">Second Semester</option>
-							<option value="Summer">Summer</option>
-						</select>
-					</div>
-					<div>
-						<label for="edit-academic-year" class="block text-sm font-medium text-gray-700"
-							>Academic Year</label
-						>
-						<select id="edit-academic-year" bind:value={editForm.academicYear} class={inputCls}>
-							{#each academicYearOptions as yr}
-								<option value={yr}>{yr}</option>
-							{/each}
-						</select>
-					</div>
-				</div>
-				<div>
-					<label for="edit-max-enrollment" class="block text-sm font-medium text-gray-700"
-						>Max Enrollment</label
-					>
-					<input
-						id="edit-max-enrollment"
-						type="number"
-						min="1"
-						max="500"
-						bind:value={editForm.maxEnrollment}
-						class={inputCls}
-					/>
-				</div>
-				<fieldset>
-					<legend class="mb-2 block text-sm font-medium text-gray-700">Assign Instructors</legend>
-					<div
-						class="max-h-52 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200"
-					>
-						{#each availableInstructors as instructor, i}
-							<label
-								class="flex cursor-pointer items-center gap-3 px-4 py-2.5 transition hover:bg-gray-50"
-							>
-								<input
-									type="checkbox"
-									checked={editForm.instructorIds.includes(instructor.id)}
-									onchange={() => toggleInstructorEdit(instructor.id)}
-									class="h-4 w-4 rounded border-gray-300 text-pink-600 focus:ring-pink-500"
-								/>
-								{#if instructor.profilePhotoUrl}
-									<img
-										src={instructor.profilePhotoUrl}
-										alt="{instructor.firstName} {instructor.lastName}"
-										class="h-8 w-8 shrink-0 rounded-full object-cover ring-2 ring-white shadow-sm"
-									/>
-								{:else}
-									<div
-										class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-linear-to-br {avatarColor(
-											i
-										)} text-xs font-bold text-white"
-									>
-										{avatar(instructor.firstName, instructor.lastName)}
-									</div>
-								{/if}
-								<div class="min-w-0">
-									<p class="truncate text-sm font-medium text-gray-900">
-										{instructor.firstName}
-										{instructor.lastName}
-									</p>
-									<p class="truncate text-xs text-gray-500">{instructor.email}</p>
-								</div>
-							</label>
-						{:else}
-							<p class="px-4 py-3 text-sm text-gray-500">No instructors available</p>
-						{/each}
-					</div>
-					{#if editForm.instructorIds.length > 0}
-						<p class="mt-1.5 text-xs font-medium text-pink-600">
-							{editForm.instructorIds.length} instructor(s) selected
-						</p>
-					{/if}
-				</fieldset>
-				<div class="flex justify-end gap-3 border-t border-gray-200 pt-5">
-					<button
-						type="button"
-						onclick={() => (editingClass = null)}
-						class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50"
-						>Cancel</button
-					>
-					<button
-						type="button"
-						onclick={handleEdit}
-						disabled={editLoading}
-						class="inline-flex items-center gap-2 rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-pink-700 disabled:opacity-60"
-					>
-						{#if editLoading}<RefreshCw size={16} class="animate-spin" />{/if}
-						Save Changes
-					</button>
-				</div>
-			</div>
-		</div>
+	<div class="tools">
+		<label class="search">
+			<Search size={16} />
+			<input type="search" placeholder="Search by class code, section or course" bind:value={searchQuery} aria-label="Search classes" />
+		</label>
+		<select aria-label="Semester" bind:value={selectedSemester}>
+			<option value="">All semesters</option>
+			{#each SEMESTERS as s (s)}<option value={s}>{s}</option>{/each}
+		</select>
+		<select aria-label="Academic year" bind:value={selectedYear}>
+			<option value="">All academic years</option>
+			{#each yearFilterOptions as y (y)}<option value={y}>{y}</option>{/each}
+		</select>
+		<button type="button" class="btn" title="Download this list as a spreadsheet" onclick={downloadList} disabled={!rows.length}><Download size={16} />Download</button>
 	</div>
-{/if}
 
-<!-- ─── Main Page ─────────────────────────────────────────────────────────── -->
-<div class="space-y-6">
-	<!-- Header -->
-	<div class="flex items-start justify-between gap-3">
-		<div class="min-w-0">
-			<div class="flex items-center gap-3">
-				<h1 class="text-2xl font-bold text-gray-900 sm:text-3xl">Class Code Management</h1>
-			</div>
-			<p class="mt-0.5 text-sm text-gray-500">
-				Organize students and instructors by academic classes and sections
+	{#if (activeTab === 'all' ? loading : archivedLoading) && !source.length}
+		<div class="tw"><p class="empty">Loading the classes…</p></div>
+	{:else if !rows.length}
+		<div class="tw">
+			<p class="empty">
+				{#if searchQuery || selectedSemester || selectedYear}No class matches. Try another code, section or course.
+				{:else if activeTab === 'archived'}No archived classes.
+				{:else}No classes yet. Press Create class to add the first one.{/if}
 			</p>
 		</div>
-	</div>
-
-	<!-- Tabs -->
-	<div class="border-b border-gray-200">
-		<nav class="-mb-px flex gap-1">
-			{#each [['all', 'All Classes'], ['archived', 'Archived']] as [tab, label]}
-				<button
-					onclick={() => onTabChange(tab as Tab)}
-					class="border-b-2 px-4 py-3 text-sm font-medium whitespace-nowrap transition-colors
-						{activeTab === tab
-						? 'border-pink-600 text-pink-600'
-						: 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'}"
-					>{label}</button
-				>
-			{/each}
-		</nav>
-	</div>
-
-	<!-- ── ALL CLASSES TAB ─────────────────────────────────────────────────── -->
-	{#if activeTab === 'all'}
-		<!-- Stats Cards -->
-		<StatBar class="grid-cols-2 lg:grid-cols-4">
-			<StatCard
-				loading={loading && classCodes.length === 0}
-				label="Total Classes"
-				value={stats.totalClasses}
-				hint={`${stats.activeClasses} active · ${stats.archivedClasses} archived`}
-				active={(!selectedSemester && !selectedYear && !searchQuery)}
-				onclick={() => {
-					selectedSemester = '';
-					selectedYear = '';
-					searchQuery = '';
-					onFilterChange();
-				}}
-			/>
-			<StatCard
-				loading={loading && classCodes.length === 0}
-				label="Total Students"
-				value={stats.totalStudents.toLocaleString()}
-				hint="Enrolled across all classes"
-				onclick={() => goto('/superadmin/users?role=student')}
-			/>
-			<StatCard
-				loading={loading && classCodes.length === 0}
-				label="Average Class Size"
-				value={stats.avgClassSize}
-				hint="Students per class"
-				onclick={() => {
-					selectedSemester = '';
-					selectedYear = '';
-					searchQuery = '';
-					onFilterChange();
-				}}
-			/>
-			<StatCard
-				loading={loading && classCodes.length === 0}
-				label="Assigned Instructors"
-				value={stats.totalInstructors}
-				hint="Teaching this semester"
-				onclick={() => goto('/superadmin/users?role=instructor')}
-			/>
-					</StatBar>
-
-		<!-- Filters -->
-		<div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-			<div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-				<div class="relative flex-1">
-					<label for="search-classes" class="sr-only">Search classes</label>
-					<Search size={16} class="absolute top-1/2 left-3 -translate-y-1/2 text-gray-400" />
-					<input
-						id="search-classes"
-						type="text"
-						bind:value={searchQuery}
-						oninput={onSearchInput}
-						placeholder="Search classes, courses…"
-						class="w-full rounded-lg border border-gray-300 py-2 pr-4 pl-9 text-sm focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-					/>
-				</div>
-				<label for="filter-semester" class="sr-only">Filter by semester</label>
-				<select
-					id="filter-semester"
-					bind:value={selectedSemester}
-					onchange={onFilterChange}
-					class="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-				>
-					<option value="">All Semesters</option>
-					<option value="First">First Semester</option>
-					<option value="Second">Second Semester</option>
-					<option value="Summer">Summer</option>
-				</select>
-				<label for="filter-year" class="sr-only">Filter by academic year</label>
-				<select
-					id="filter-year"
-					bind:value={selectedYear}
-					onchange={onFilterChange}
-					class="rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-pink-500 focus:ring-2 focus:ring-pink-500/20 focus:outline-none"
-				>
-					<option value="">All Years</option>
-					{#each academicYearOptions as yr}
-						<option value={yr}>{yr}</option>
+	{:else}
+		<div class="tw">
+			<table>
+				<colgroup><col style="width:32%" /><col style="width:16%" /><col style="width:20%" /><col style="width:22%" /><col style="width:96px" /><col style="width:36px" /></colgroup>
+				<thead><tr><th>Class</th><th>Semester</th><th>Students</th><th>Instructors</th><th></th><th></th></tr></thead>
+				<tbody>
+					{#each shown as c (c.id)}
+						{@const p = pct(c)}
+						{@const teachers = teachersOf(c)}
+						<tr class="r {panelOpen && panelId === c.id ? 'sel' : ''}" tabindex="0" onclick={() => openPanel(c)} onkeydown={(e) => e.key === 'Enter' && openPanel(c)}>
+							<td data-l="Class"><span class="b">{label(c)}</span><span class="s">{c.courseName}</span></td>
+							<td data-l="Semester"><span class="b">{c.semester}</span><span class="s">{c.academicYear}</span></td>
+							<td data-l="Students"><span class="b">{c.studentCount} of {c.maxEnrollment}</span>{@render bar(p)}</td>
+							<td data-l="Instructors">
+								{#if c.instructorCount === 0}
+									<span class="s">No instructor yet</span>
+								{:else}
+									<span class="avs">{#each teachers.slice(0, 3) as t (t.id)}<span class="av xs" title={fullName(t)}>{initialsOf(t)}</span>{/each}</span>
+									<span class="s" style="display:inline">{c.instructorCount === 1 && teachers[0] ? fullName(teachers[0]) : `${c.instructorCount} instructor${c.instructorCount === 1 ? '' : 's'}`}</span>
+								{/if}
+							</td>
+							<td class="rowact">
+								{#if activeTab === 'all'}
+									<button type="button" class="btn sm" onclick={(e) => (e.stopPropagation(), openRoster(c))}>Roster</button>
+								{:else}
+									<button type="button" class="btn sm" onclick={(e) => (e.stopPropagation(), (confirm = { kind: 'restore', cls: c }))}>Restore</button>
+								{/if}
+							</td>
+							<td class="chev"><ChevronRight size={16} /></td>
+						</tr>
 					{/each}
-				</select>
-				<button
-					type="button"
-					onclick={() => (showImportModal = true)}
-					class="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50"
-				>Import Classes</button>
-				<button
-					onclick={() => (showCreateModal = true)}
-					class="inline-flex items-center gap-2 rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold whitespace-nowrap text-white shadow-sm transition hover:bg-pink-700"
-					><Plus size={16} /> Create Class</button
-				>
-			</div>
+				</tbody>
+			</table>
+			<ListFoot page={curPage} total={rows.length} per={PER} onpage={setPage} />
 		</div>
+	{/if}
 
-		<!-- Classes Grid -->
-		{#if loading && classCodes.length === 0}
-			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-				{#each Array(6) as _}
-					<div class="animate-pulse rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-						<div class="flex items-start justify-between">
-							<div class="flex-1 space-y-2">
-								<div class="flex items-center gap-2">
-									<div class="h-5 w-5 rounded-full bg-gray-200"></div>
-									<div class="h-5 w-24 rounded bg-gray-200"></div>
-								</div>
-								<div class="h-4 w-40 rounded bg-gray-200"></div>
+	<!-- ── Class details ────────────────────────────────────────────────── -->
+	{#if panelClass}
+		{@const c = panelClass}
+		{@const d = detail && detail.id === c.id ? detail : null}
+		<SidePanel open={panelOpen} title={label(c)} tone="blue" onclose={() => (panelOpen = false)}>
+			{#snippet media()}<span class="picon" style="--tc:#2563eb"><List size={22} /></span>{/snippet}
+			{#snippet subtitle()}{c.courseName} · Join code <span class="mono">{c.code}</span>{/snippet}
+			{#snippet badges()}
+				<span class="badge {SEM_TONE[c.semester] ?? 't-gray'}">{c.semester} semester</span>
+				{#if c.isArchived}<span class="badge t-gray">Archived</span>{/if}
+			{/snippet}
+			<section>
+				<h4>Class</h4>
+				<dl class="pfacts">
+					<div><dt>Academic year</dt><dd>{c.academicYear}</dd></div>
+					<div><dt>Semester</dt><dd>{c.semester}</dd></div>
+					<div><dt>Students</dt><dd>{c.studentCount} of {c.maxEnrollment}</dd></div>
+					<div><dt>Seats left</dt><dd class={c.maxEnrollment - c.studentCount <= 0 ? 'c-red' : ''}>{Math.max(0, c.maxEnrollment - c.studentCount)}</dd></div>
+				</dl>
+			</section>
+			<section>
+				<h4>Instructors · {d?.instructors?.length ?? c.instructorCount}</h4>
+				{#if !d}
+					<p class="pnote">Loading…</p>
+				{:else if !d.instructors?.length}
+					<p class="pnote">No instructor yet. Press Edit class to add one.</p>
+				{:else}
+					{#each d.instructors as t (t.id)}
+						<button type="button" class="pchip" title="Open the instructors in Users" onclick={() => goto('/superadmin/users?role=instructor')}>
+							{@render face(t, 'xs')}<span class="pct"><b>{fullName(t)}</b><small>Teaching this class</small></span>
+						</button>
+					{/each}
+				{/if}
+			</section>
+			<section>
+				<h4>Students</h4>
+				{#if !d}
+					<p class="pnote">Loading…</p>
+				{:else if !d.students?.length}
+					<p class="pnote">No students yet. Press Manage roster to add them.</p>
+				{:else}
+					<ul class="plines">
+						{#each d.students.slice(0, 4) as s (s.id)}
+							<li><span>{fullName(s)}</span><span class="s">{s.yearLevel ?? '—'}{s.block ? ` · Block ${s.block}` : ''}</span></li>
+						{/each}
+					</ul>
+					{#if d.students.length > 4}<p class="pnote">{d.students.length - 4} more in the roster</p>{/if}
+				{/if}
+			</section>
+			<section>
+				<h4>More actions</h4>
+				<div class="actgrid">
+					<button type="button" class="btn sm" onclick={() => openEdit(c)}>Edit class</button>
+					{#if c.isArchived}
+						<button type="button" class="btn sm" onclick={() => (confirm = { kind: 'restore', cls: c })}>Restore class</button>
+					{:else}
+						<button type="button" class="btn sm" onclick={() => (confirm = { kind: 'archive', cls: c })}>Archive class</button>
+					{/if}
+					<button type="button" class="btn sm danger" onclick={() => (confirm = { kind: 'remove', cls: c })}>Remove class</button>
+				</div>
+			</section>
+			{#snippet footer()}
+				<button type="button" class="btn primary" onclick={() => openRoster(c)}>Manage roster</button>
+			{/snippet}
+		</SidePanel>
+	{/if}
+
+	<!-- ── Roster ──────────────────────────────────────────────────────── -->
+	{#if rosterOpen && detail}
+		{@const d = detail}
+		{@const enrolled = d.students ?? []}
+		<Dialog
+			open={rosterOpen}
+			size="wide"
+			title="Roster · {label(d)}"
+			subtitle="{d.courseName} · {enrolled.length} of {d.maxEnrollment} students · {Math.max(0, d.maxEnrollment - enrolled.length)} seats left"
+			onclose={() => (rosterOpen = false)}
+		>
+			{#snippet icon()}<UsersIcon size={22} />{/snippet}
+			<div class="roster">
+				<div>
+					<h4 class="sec">In this class · {enrolled.length}</h4>
+					{#if !enrolled.length}
+						<p class="pnote">No students yet. Add them from the list.</p>
+					{/if}
+					<div class="rlist">
+						{#each enrolled as s (s.id)}
+							<div class="pickrow">
+								{@render face(s, 'sm')}
+								<button type="button" class="rwho" onclick={() => viewStudentDetail(s.id)} title="See the student's details">
+									<b>{fullName(s)}</b><small>{s.yearLevel ?? '—'}{s.block ? ` · Block ${s.block}` : ''}</small>
+								</button>
+								<button type="button" class="btn sm danger" disabled={!!assignLoading} onclick={() => handleUnenroll(s.id)}>{assignLoading === s.id ? 'Removing…' : 'Remove'}</button>
 							</div>
-							<div class="ml-2 flex gap-1">
-								<div class="h-8 w-8 rounded-lg bg-gray-200"></div>
-								<div class="h-8 w-8 rounded-lg bg-gray-200"></div>
-								<div class="h-8 w-8 rounded-lg bg-gray-200"></div>
-							</div>
-						</div>
-						<div class="mt-4 space-y-2">
-							<div class="flex items-center justify-between">
-								<div class="h-4 w-16 rounded bg-gray-200"></div>
-								<div class="h-4 w-20 rounded-full bg-gray-200"></div>
-							</div>
-							<div class="flex items-center justify-between">
-								<div class="h-4 w-24 rounded bg-gray-200"></div>
-								<div class="h-4 w-24 rounded bg-gray-200"></div>
-							</div>
-							<div class="flex items-center justify-between">
-								<div class="h-4 w-16 rounded bg-gray-200"></div>
-								<div class="h-4 w-24 rounded bg-gray-200"></div>
-							</div>
-						</div>
-						<div class="mt-4">
-							<div class="mb-1.5 flex items-center justify-between">
-								<div class="h-4 w-20 rounded bg-gray-200"></div>
-								<div class="h-4 w-12 rounded bg-gray-200"></div>
-							</div>
-							<div class="h-2 w-full rounded-full bg-gray-200"></div>
-							<div class="mt-1 flex justify-end">
-								<div class="h-3 w-16 rounded bg-gray-200"></div>
-							</div>
-						</div>
-						<div class="mt-4 border-t border-gray-100 pt-4">
-							<div class="mb-2 h-3 w-24 rounded bg-gray-200"></div>
-							<div class="flex -space-x-2">
-								{#each Array(3) as _}
-									<div class="h-7 w-7 rounded-full border-2 border-white bg-gray-200"></div>
-								{/each}
-							</div>
-						</div>
-						<div class="mt-4">
-							<div class="h-9 w-full rounded-lg bg-gray-200"></div>
-						</div>
+						{/each}
 					</div>
+				</div>
+				<div>
+					<h4 class="sec">{rosterSearch.trim() ? `Matching students · ${addable.length}` : `Not in a class yet · ${notInClassCount}`}</h4>
+					<label class="search rsearch">
+						<Search size={16} />
+						<input type="search" placeholder="Search students" bind:value={rosterSearch} aria-label="Search students to add" />
+					</label>
+					{#if !addable.length}
+						<p class="pnote">{rosterSearch.trim() ? 'No student matches. Try another name or email.' : 'Every student is in a class. Search to find anyone else.'}</p>
+					{/if}
+					<div class="rlist">
+						{#each addable.slice(0, 60) as s (s.id)}
+							<div class="pickrow">
+								{@render face(s, 'sm')}
+								<button type="button" class="rwho" onclick={() => (selectedStudentDetail = s)} title="See the student's details">
+									<b>{fullName(s)}</b><small>{s.yearLevel ?? '—'}{s.block ? ` · Block ${s.block}` : ''}</small>
+								</button>
+								<button type="button" class="btn sm" disabled={!!assignLoading || enrolled.length >= d.maxEnrollment} onclick={() => handleEnroll(s.id)}>
+									<Plus size={14} />{assignLoading === s.id ? 'Adding…' : 'Add'}
+								</button>
+							</div>
+						{/each}
+					</div>
+					{#if addable.length > 60}<p class="pnote">Showing 60 of {addable.length}. Search to narrow the list.</p>{/if}
+				</div>
+			</div>
+			{#snippet footer()}
+				<button type="button" class="btn" onclick={() => (rosterOpen = false)}>Close</button>
+			{/snippet}
+		</Dialog>
+	{/if}
+
+	<!-- ── Student details ─────────────────────────────────────────────── -->
+	{#if selectedStudentDetail}
+		{@const s = selectedStudentDetail}
+		<Dialog open={!!selectedStudentDetail} size="sm" title={fullName(s)} subtitle={s.email} onclose={() => (selectedStudentDetail = null)}>
+			{#snippet icon()}<GraduationCap size={22} />{/snippet}
+			<dl class="pfacts" style="grid-column:1/-1">
+				<div><dt>Year level</dt><dd>{s.yearLevel || '—'}</dd></div>
+				<div><dt>Block</dt><dd>{s.block || '—'}</dd></div>
+				<div><dt>Status</dt><dd><span class="badge {s.isActive ? 't-green' : 't-gray'}">{s.isActive ? 'Active' : 'Inactive'}</span></dd></div>
+				<div><dt>Joined</dt><dd>{formatDate(s.createdAt)}</dd></div>
+			</dl>
+			{#snippet footer()}
+				<button type="button" class="btn" onclick={() => goto('/superadmin/users?role=student')}>Open Users</button>
+				<button type="button" class="btn primary" onclick={() => (selectedStudentDetail = null)}>Close</button>
+			{/snippet}
+		</Dialog>
+	{/if}
+
+	<!-- ── Create / edit a class ───────────────────────────────────────── -->
+	<Dialog
+		open={formOpen}
+		title={editingClass ? `Edit ${label(editingClass)}` : 'Create a class'}
+		subtitle={editingClass ? 'The course code and section cannot change. Create a new class for another section.' : 'One class is one course section. Students and instructors are linked to it.'}
+		busy={formLoading}
+		onclose={() => (formOpen = false)}
+	>
+		{#snippet icon()}{#if editingClass}<List size={22} />{:else}<Plus size={22} />{/if}{/snippet}
+		<div class="callout" style="grid-column:1/-1;margin:0">
+			<List size={18} />
+			<span>The class will show as <b>{(form.courseCode.trim() || 'Course code').toUpperCase()} · {(form.section.trim() || 'Section').toUpperCase()}</b></span>
+		</div>
+		<label class="fld">
+			<span>Course code</span><input type="text" bind:value={form.courseCode} placeholder="e.g. HPC 101" disabled={!!editingClass} />
+			{#if formErrors.courseCode}<small class="err">{formErrors.courseCode}</small>{/if}
+		</label>
+		<label class="fld">
+			<span>Section</span><input type="text" bind:value={form.section} placeholder="e.g. BSHM 1A" disabled={!!editingClass} />
+			{#if formErrors.section}<small class="err">{formErrors.section}</small>{/if}
+		</label>
+		<label class="fld full">
+			<span>Course name</span><input type="text" bind:value={form.courseName} placeholder="e.g. Food Production" />
+			{#if formErrors.courseName}<small class="err">{formErrors.courseName}</small>{/if}
+		</label>
+		<label class="fld">
+			<span>Academic year</span>
+			<select bind:value={form.academicYear}>
+				<option value="">Choose a year</option>
+				{#each [...new Set([...academicYearOptions, form.academicYear].filter(Boolean))] as y (y)}<option value={y}>{y}</option>{/each}
+			</select>
+			{#if formErrors.academicYear}<small class="err">{formErrors.academicYear}</small>{/if}
+		</label>
+		<label class="fld">
+			<span>Semester</span>
+			<select bind:value={form.semester}>
+				<option value="">Choose a semester</option>
+				{#each SEMESTERS as s (s)}<option value={s}>{s}</option>{/each}
+			</select>
+			{#if formErrors.semester}<small class="err">{formErrors.semester}</small>{/if}
+		</label>
+		<label class="fld">
+			<span>Most students allowed</span><input type="number" min="1" bind:value={form.maxEnrollment} />
+			{#if formErrors.maxEnrollment}<small class="err">{formErrors.maxEnrollment}</small>{/if}
+		</label>
+		<div class="fld full">
+			<span>Instructors (optional)</span>
+			<label class="search">
+				<Search size={16} />
+				<input type="search" placeholder="Search instructors" bind:value={instructorSearchQuery} aria-label="Search instructors" />
+			</label>
+			<div class="inslist">
+				{#each filteredInstructors as i (i.id)}
+					<label class="pickrow {form.instructorIds.includes(String(i.id)) ? 'on' : ''}" style="margin:0">
+						<input type="checkbox" checked={form.instructorIds.includes(String(i.id))} onchange={() => toggleInstructor(String(i.id))} />
+						{@render face(i, 'sm')}
+						<div><b>{fullName(i)}</b><small>{i.email}</small></div>
+					</label>
+				{:else}
+					<p class="pnote">{availableInstructors.length ? 'No instructor matches.' : 'No active instructors yet. Add them in Users.'}</p>
 				{/each}
 			</div>
-		{:else if classCodes.length === 0}
-			<div class="flex flex-col items-center justify-center py-20 text-center">
-				<div class="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-gray-100">
-					<BookOpen size={28} class="text-gray-300" />
-				</div>
-				<p class="text-base font-semibold text-gray-900">No classes found</p>
-				<p class="mt-1 text-sm text-gray-500">Try adjusting your filters or create a new class</p>
-				<button
-					onclick={() => (showCreateModal = true)}
-					class="mt-4 inline-flex items-center gap-2 rounded-lg bg-pink-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-pink-700"
-				>
-					<Plus size={16} /> Create First Class
+			<small>{form.instructorIds.length} instructor{form.instructorIds.length === 1 ? '' : 's'} selected</small>
+		</div>
+		{#snippet footer()}
+			<button type="button" class="btn" onclick={() => (formOpen = false)} disabled={formLoading}>Cancel</button>
+			<button type="button" class="btn primary" onclick={saveClass} disabled={formLoading}>
+				<Check size={15} />{formLoading ? 'Saving…' : editingClass ? 'Save changes' : 'Create class'}
+			</button>
+		{/snippet}
+	</Dialog>
+
+	<!-- ── Confirm archive / restore / remove ──────────────────────────── -->
+	{#if confirm}
+		{@const k = confirm.kind}
+		{@const copy = CONFIRM_COPY[k](confirm.cls)}
+		<Dialog open={!!confirm} size="sm" title={copy.title} tone="pink" busy={confirmBusy} onclose={() => (confirm = null)}>
+			{#snippet icon()}{#if k === 'archive'}<Archive size={22} />{:else if k === 'restore'}<ArchiveRestore size={22} />{:else}<Trash2 size={22} />{/if}{/snippet}
+			<p class="pnote" style="margin:0;grid-column:1/-1">{copy.text}</p>
+			{#snippet footer()}
+				<button type="button" class="btn" onclick={() => (confirm = null)} disabled={confirmBusy}>Cancel</button>
+				<button type="button" class="btn {k === 'remove' ? 'danger' : 'primary'}" onclick={runConfirm} disabled={confirmBusy}>
+					{#if k === 'remove'}<Trash2 size={15} />{:else}<Check size={15} />{/if}{confirmBusy ? 'Working…' : copy.ok}
 				</button>
-			</div>
-		{:else}
-			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-				{#each classCodes as cc (cc.id)}
-					{@const pct = getEnrollmentPct(cc.studentCount, cc.maxEnrollment)}
-					<div
-						class="group flex flex-col rounded-xl border border-gray-200 bg-white p-5 shadow-sm transition-all hover:border-pink-300 hover:shadow-md"
-					>
-						<!-- Card header -->
-						<div class="flex items-start justify-between">
-							<div class="min-w-0 flex-1">
-								<div class="flex items-center gap-2">
-									<BookOpen size={18} class="shrink-0 text-pink-600" />
-									<h3 class="truncate font-mono text-sm font-bold text-gray-900">{cc.courseCode}</h3>
-								</div>
-								<p class="mt-0.5 truncate text-sm text-gray-600">{cc.courseName}</p>
-							</div>
-							<!-- Actions -->
-							<div
-								class="ml-2 flex items-center gap-1 opacity-0 transition group-hover:opacity-100"
-							>
-								<button
-									onclick={() => openEdit(cc)}
-									class="rounded-lg p-1.5 text-gray-400 transition hover:bg-blue-50 hover:text-blue-600"
-									title="Edit class"><Edit size={15} /></button
-								>
-								<button
-									onclick={() => handleArchive(cc)}
-									class="rounded-lg p-1.5 text-gray-400 transition hover:bg-amber-50 hover:text-amber-600"
-									title="Archive class"><Archive size={15} /></button
-								>
-								<button
-									onclick={() => handleDelete(cc)}
-									class="rounded-lg p-1.5 text-gray-400 transition hover:bg-red-50 hover:text-red-600"
-									title="Remove class"><Trash2 size={15} /></button
-								>
-							</div>
-						</div>
+			{/snippet}
+		</Dialog>
+	{/if}
 
-						<!-- Meta -->
-						<div class="mt-4 space-y-2">
-							<div class="flex items-center justify-between text-sm">
-								<span class="text-gray-500">Semester</span>
-								<span
-									class="inline-flex rounded-full px-2 py-0.5 text-xs font-semibold {getSemesterColor(
-										cc.semester
-									)}">{cc.semester}</span
-								>
-							</div>
-							<div class="flex items-center justify-between text-sm">
-								<span class="text-gray-500">Academic Year</span>
-								<span class="font-medium text-gray-900">{cc.academicYear}</span>
-							</div>
-							<div class="flex items-center justify-between text-sm">
-								<span class="text-gray-500">Created</span>
-								<span class="text-gray-600">{formatDate(cc.createdAt)}</span>
-							</div>
-						</div>
-
-						<!-- Enrollment progress -->
-						<div class="mt-4">
-							<div class="mb-1.5 flex items-center justify-between text-sm">
-								<span class="text-gray-500">Enrollment</span>
-								<span class="font-semibold {getEnrollmentTextColor(pct)}"
-									>{cc.studentCount}/{cc.maxEnrollment}</span
-								>
-							</div>
-							<div class="h-2 w-full overflow-hidden rounded-full bg-gray-100">
-								<div
-									class="h-2 rounded-full transition-all duration-500 {getEnrollmentColor(pct)}"
-									style="width: {pct}%"
-								></div>
-							</div>
-							<p class="mt-1 text-right text-xs text-gray-400">{pct}% capacity</p>
-						</div>
-
-						<!-- Instructors -->
-						<div class="mt-4 border-t border-gray-100 pt-4">
-							<p class="mb-2 text-xs font-medium text-gray-500">
-								Instructors ({cc.instructorCount})
-							</p>
-							{#if cc.instructorCount === 0}
-								<p class="text-xs text-gray-400 italic">No instructors assigned</p>
-							{:else}
-								<div class="flex -space-x-2 overflow-hidden">
-									{#each (cc.instructorIds ?? []).slice(0, 5) as iid, i}
-										<div
-											class="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-linear-to-br {avatarColor(
-												i
-											)} text-xs font-bold text-white shadow-sm"
-											title="Instructor"
-										>
-											{iid.slice(0, 1).toUpperCase()}
-										</div>
-									{/each}
-									{#if cc.instructorCount > 5}
-										<div
-											class="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-gray-200 text-xs font-bold text-gray-600"
-										>
-											+{cc.instructorCount - 5}
-										</div>
-									{/if}
-								</div>
-							{/if}
-						</div>
-
-						<!-- Actions footer -->
-						<div class="mt-4 flex gap-2">
-							<button
-								onclick={() => {
-									assignClassSelectId = cc.id;
-									showAssignModal = true;
-									selectClassForAssign(cc.id);
-								}}
-								class="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-700 transition hover:bg-gray-50"
-							>
-								<UsersIcon size={14} /> Manage Roster
-							</button>
-							<button
-								onclick={() => openEdit(cc)}
-								class="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-pink-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-pink-700"
-							>
-								<Edit size={14} /> Edit
-							</button>
-						</div>
-					</div>
-				{/each}
-			</div>
-
-			<!-- Pagination -->
-			{#if pagination.totalPages > 1}
-				<div
-					class="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-6 py-4 shadow-sm"
-				>
-					<p class="text-sm text-gray-500">
-						Showing {(pagination.page - 1) * pagination.limit + 1}–{Math.min(
-							pagination.page * pagination.limit,
-							pagination.total
-						)} of {pagination.total.toLocaleString()} classes
-					</p>
-					<div class="flex gap-2">
-						<button
-							onclick={() => {
-								pagination.page -= 1;
-								loadClasses();
-							}}
-							disabled={pagination.page <= 1}
-							class="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-40"
-							>Previous</button
-						>
-						<button
-							onclick={() => {
-								pagination.page += 1;
-								loadClasses();
-							}}
-							disabled={pagination.page >= pagination.totalPages}
-							class="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-40"
-							>Next</button
-						>
-					</div>
-				</div>
-			{/if}
-		{/if}
-
-		<!-- ── ARCHIVED CLASSES TAB ────────────────────────────────────────────── -->
-	{:else if activeTab === 'archived'}
-		{#if archivedLoading}
-			<div class="flex items-center justify-center py-20">
-				<div class="flex items-center gap-3 text-gray-500">
-					<RefreshCw size={22} class="animate-spin text-pink-500" />
-					<span class="text-sm font-medium">Loading archived classes…</span>
-				</div>
-			</div>
-		{:else if archivedCodes.length === 0}
-			<div
-				class="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-20 text-center shadow-sm"
-			>
-				<Archive size={48} class="mb-4 text-gray-200" />
-				<p class="text-base font-semibold text-gray-900">No Archived Classes</p>
-				<p class="mt-1 text-sm text-gray-500">
-					Archived classes from previous semesters will appear here
-				</p>
-			</div>
-		{:else}
-			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-				{#each archivedCodes as cc (cc.id)}
-					<div
-						class="group flex flex-col rounded-xl border border-gray-200 bg-gray-50 p-5 opacity-80 shadow-sm transition-all hover:opacity-100 hover:shadow-md"
-					>
-						<div class="flex items-start justify-between">
-							<div class="min-w-0 flex-1">
-								<div class="flex items-center gap-2">
-									<Archive size={16} class="shrink-0 text-gray-400" />
-									<h3 class="truncate font-mono text-sm font-bold text-gray-700">{cc.courseCode}</h3>
-								</div>
-								<p class="mt-0.5 truncate text-sm text-gray-500">{cc.courseName}</p>
-							</div>
-							<span
-								class="inline-flex rounded-full bg-gray-200 px-2 py-0.5 text-xs font-semibold text-gray-600"
-								>Archived</span
-							>
-						</div>
-
-						<div class="mt-3 space-y-1.5 text-sm">
-							<div class="flex items-center justify-between">
-								<span class="text-gray-400">Semester</span>
-								<span class="font-medium text-gray-600">{cc.semester}</span>
-							</div>
-							<div class="flex items-center justify-between">
-								<span class="text-gray-400">Academic Year</span>
-								<span class="font-medium text-gray-600">{cc.academicYear}</span>
-							</div>
-							<div class="flex items-center justify-between">
-								<span class="text-gray-400">Final Enrollment</span>
-								<span class="font-medium text-gray-600">{cc.studentCount}/{cc.maxEnrollment}</span>
-							</div>
-						</div>
-
-						<div class="mt-4 flex gap-2">
-							<button
-								onclick={() => handleUnarchive(cc)}
-								class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold text-gray-700 transition hover:border-emerald-300 hover:bg-white hover:text-emerald-700"
-							>
-								<ArchiveRestore size={14} /> Restore
-							</button>
-							<button
-								onclick={() => handleDelete(cc)}
-								class="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-100"
-							>
-								<Trash2 size={14} /> Remove
-							</button>
-						</div>
-					</div>
-				{/each}
-			</div>
-
-			<!-- Archived Pagination -->
-			{#if archivedPagination.totalPages > 1}
-				<div
-					class="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-6 py-4 shadow-sm"
-				>
-					<p class="text-sm text-gray-500">
-						{archivedPagination.total} archived class(es)
-					</p>
-					<div class="flex gap-2">
-						<button
-							onclick={() => {
-								archivedPagination.page -= 1;
-								loadArchived();
-							}}
-							disabled={archivedPagination.page <= 1}
-							class="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-40"
-							>Previous</button
-						>
-						<button
-							onclick={() => {
-								archivedPagination.page += 1;
-								loadArchived();
-							}}
-							disabled={archivedPagination.page >= archivedPagination.totalPages}
-							class="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-40"
-							>Next</button
-						>
-					</div>
-				</div>
-			{/if}
-		{/if}
+	{#if showImportModal}
+		<SpreadsheetImportModal
+			title="Import classes"
+			description="Create many classes at once from a spreadsheet. A row that matches an existing course code and section updates that class. Import the instructors first so the instructor email can be linked."
+			columns={CLASS_IMPORT_COLUMNS}
+			templateName="classes_import_template"
+			onImport={importClassRows}
+			onImported={() => void Promise.all([loadClasses(true), loadStats(true)])}
+			onClose={() => (showImportModal = false)}
+		/>
 	{/if}
 </div>
+
+<style>
+	.sac .actgrid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 6px;
+	}
+	.sac .actgrid .btn {
+		gap: 6px;
+	}
+	.sac .avs {
+		display: inline-flex;
+		vertical-align: middle;
+		margin-right: 4px;
+	}
+	.sac .avs .av {
+		margin-left: -6px;
+		box-shadow: 0 0 0 2px var(--card);
+		font-size: 11px;
+	}
+	.sac .avs .av:first-child {
+		margin-left: 0;
+	}
+	.sac .ebar {
+		display: block;
+		height: 3px;
+		border-radius: 2px;
+		background: var(--soft);
+		margin-top: 6px;
+		overflow: hidden;
+		max-width: 160px;
+	}
+	.sac .ebar i {
+		display: block;
+		height: 100%;
+		border-radius: 2px;
+		background: var(--pink);
+	}
+	.sac .ebar.red i {
+		background: #dc2626;
+	}
+	.sac .ebar.amber i {
+		background: #d97706;
+	}
+	.sac .pchip + .pchip {
+		margin-top: 6px;
+	}
+	.sac .rowact .btn {
+		min-width: 64px;
+	}
+	/* Roster dialog: two columns, one on narrow screens. */
+	.roster {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 16px;
+		min-width: 0;
+	}
+	.roster > div {
+		min-width: 0;
+	}
+	.roster .sec {
+		margin: 0 0 8px;
+		font-size: 16px;
+		font-weight: 700;
+		color: var(--text);
+	}
+	.rsearch {
+		margin-bottom: 8px;
+		width: 100%;
+	}
+	.rlist {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		max-height: 46vh;
+		overflow-y: auto;
+		padding-right: 2px;
+	}
+	.rlist .pickrow {
+		margin: 0;
+	}
+	.rwho {
+		flex: 1;
+		min-width: 0;
+		text-align: left;
+		background: none;
+		border: 0;
+		padding: 0;
+		cursor: pointer;
+		color: inherit;
+		display: flex;
+		flex-direction: column;
+	}
+	.rwho b {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.rwho:hover b {
+		color: var(--pink);
+	}
+	.inslist {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		max-height: 220px;
+		overflow-y: auto;
+		margin-top: 8px;
+	}
+	.inslist input[type='checkbox'] {
+		width: 16px;
+		height: 16px;
+		accent-color: var(--pink);
+		flex-shrink: 0;
+	}
+	@media (max-width: 900px) {
+		.roster {
+			grid-template-columns: 1fr;
+		}
+		.rlist {
+			max-height: none;
+		}
+	}
+	@media (max-width: 599px) {
+		.sac .tools {
+			gap: 8px;
+		}
+		.sac .tools .search {
+			flex: 1 1 100%;
+		}
+		.sac .tools select {
+			flex: 1 1 calc(50% - 4px);
+			min-width: 0;
+		}
+		.sac .tools > .btn {
+			flex: 1 1 100%;
+		}
+	}
+	@media (max-width: 699px) {
+		.sac .btn.sm {
+			min-height: 36px;
+			padding-left: 12px;
+			padding-right: 12px;
+		}
+	}
+</style>
