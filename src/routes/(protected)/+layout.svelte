@@ -8,6 +8,7 @@
 	import ToastContainer from '$lib/components/ui/ToastContainer.svelte';
 	import ConfirmDialogContainer from '$lib/components/ui/ConfirmDialogContainer.svelte';
 	import ForcePasswordChange from '$lib/components/auth/ForcePasswordChange.svelte';
+	import DetailsHost from '$lib/components/details/DetailsHost.svelte';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { rememberScroll, restoreScroll } from '$lib/stores/viewMemory.svelte';
 	import { installSeed, dropSeed, type PageSeed, type PageSeedLater } from '$lib/ssr/pageSeed';
@@ -76,13 +77,19 @@
 			goto(`/auth/login?redirect=${encodeURIComponent($page.url.pathname)}`);
 		}
 	});
+
+	/** Staff pages use the redesign's font (see redesign.css); student pages keep the app font. */
+	const staffUi = $derived(!$page.url.pathname.startsWith('/student'));
 </script>
 
+<div class="contents" class:staff-ui={staffUi}>
 {#if $isAuthenticated && $authStore.user?.mustChangePassword}
 	<!-- An account on its starting password chooses its own before the app loads. -->
 	<ForcePasswordChange user={$authStore.user} />
 {:else if $isAuthenticated}
 	{@render children()}
+	<!-- The details panel of whatever is clicked anywhere in the app. -->
+	<DetailsHost />
 {/if}
 
 <!-- Toast Container - Always rendered for protected routes -->
@@ -90,3 +97,4 @@
 
 <!-- Confirmation Dialog Container - Always rendered for protected routes -->
 <ConfirmDialogContainer />
+</div>
