@@ -34,6 +34,9 @@ export interface WalkInTransactionRecord {
 	dbId: string;
 	studentName: string;
 	studentId: string;
+	/** The registered borrower's account id and photo (guests have neither). */
+	studentUserId?: string | null;
+	studentPhotoUrl?: string | null;
 	email: string;
 	classCode: string;
 	purpose: string;
