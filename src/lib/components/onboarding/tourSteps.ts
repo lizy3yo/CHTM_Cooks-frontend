@@ -333,25 +333,17 @@ const student: TourStep[] = [
 		body: "Everything look right? Click Submit. This is a practice run, so your request won't actually be sent — you'll just see a confirmation."
 	},
 
-	// ── My Requests ──────────────────────────────────────────────────────────
+	// ── Tracking it ───────────────────────────────────────────────────────────
 	{
-		target: 'a[href="/student/requests"]',
-		advanceWhenRoute: '/student/requests',
-		placement: 'right',
-		clickHint: 'Click here to open My Requests',
-		title: 'Track Your Requests',
-		body: 'After submitting, you can follow your request here. Click to open it.'
-	},
-	{
-		route: '/student/requests',
-		target: '[data-tour="student-requests-header"]',
+		route: '/student/request',
+		target: '[data-tour="student-request-header"]',
 		placement: 'bottom',
-		title: 'My Requests',
-		body: "Each request shows its status — Under Review, Approved, Ready for Pickup, or Declined. If a request is declined, your instructor's reason appears here so you know what to adjust."
+		title: 'Track it on this page',
+		body: "Once you send a request, this page shows where it is — Under Review, Approved, Ready for Pickup, Borrowed. You can have one request at a time; finished requests move to History."
 	},
 
 	{
-		route: '/student/requests',
+		route: '/student/request',
 		title: "You're all set! 🎉",
 		body: "That's the full borrowing flow, start to finish. You can replay this tour anytime from the Help page. Happy borrowing!"
 	}
@@ -429,23 +421,23 @@ export const studentUnenrolled: TourStep[] = [
 
 	// ── My Requests (where activity will appear once enrolled) ───────────────
 	{
-		target: 'a[href="/student/requests"]',
-		advanceWhenRoute: '/student/requests',
+		target: 'a[href="/student/request"]',
+		advanceWhenRoute: '/student/request',
 		placement: 'right',
-		clickHint: 'Click here to open My Requests',
-		title: 'Where your requests will appear',
-		body: 'Once you can submit requests, this is where you track them. Click to take a peek.'
+		clickHint: 'Click here to open Request equipment',
+		title: 'Where your request will appear',
+		body: 'Once you can send a request, this is where you make it and follow it. Click to take a peek.'
 	},
 	{
-		route: '/student/requests',
-		target: '[data-tour="student-requests-header"]',
+		route: '/student/request',
+		target: '[data-tour="student-request-header"]',
 		placement: 'bottom',
-		title: 'My Requests',
-		body: 'Every request you make will show its status here — Under Review, Approved, Ready for Pickup, or Declined — so you always know where it stands.'
+		title: 'Request equipment',
+		body: 'Your request will show its status here — Under Review, Approved, Ready for Pickup, or Declined — so you always know where it stands.'
 	},
 
 	{
-		route: '/student/requests',
+		route: '/student/request',
 		title: 'One step to get started 🎉',
 		body: "Here's your next move: contact your instructor to be enrolled in a class code. Once you're in, replay this tour anytime from the Help page to walk through the full borrowing flow. Welcome aboard!"
 	}
@@ -520,23 +512,23 @@ export const studentPending: TourStep[] = [
 
 	// ── My Requests (the page that matters right now) ────────────────────────
 	{
-		target: 'a[href="/student/requests"]',
-		advanceWhenRoute: '/student/requests',
+		target: 'a[href="/student/request"]',
+		advanceWhenRoute: '/student/request',
 		placement: 'right',
-		clickHint: 'Click here to open My Requests',
+		clickHint: 'Click here to open Request equipment',
 		title: 'Track your active request',
 		body: 'This is where your pending request lives right now. Click to open it.'
 	},
 	{
-		route: '/student/requests',
-		target: '[data-tour="student-requests-header"]',
+		route: '/student/request',
+		target: '[data-tour="student-request-header"]',
 		placement: 'bottom',
-		title: 'My Requests',
+		title: 'Your request',
 		body: "Your request shows its status here — Under Review, Approved, Ready for Pickup, or Declined. While it's still Under Review you can cancel it here if you need to; if it's declined, your instructor's reason appears so you know what to adjust."
 	},
 
 	{
-		route: '/student/requests',
+		route: '/student/request',
 		title: "You're all set 🎉",
 		body: 'Once your current request is processed, requesting reopens and you can borrow again. Replay this tour anytime from the Help page to walk through the full borrowing flow.'
 	}
@@ -1104,8 +1096,7 @@ export const tourSteps: Record<OnboardingRole, TourStep[]> = {
 const PAGE_LABELS: Record<string, string> = {
 	'/student/dashboard': 'Dashboard',
 	'/student/catalog': 'Equipment Catalog',
-	'/student/request': 'New Request',
-	'/student/requests': 'My Requests',
+	'/student/request': 'Request equipment',
 	'/instructor/dashboard': 'Dashboard',
 	'/instructor/requests': 'Request Approvals',
 	'/instructor/inventory': 'Inventory',
