@@ -1,4 +1,17 @@
 <script lang="ts">
+	/**
+	 * Student dashboard (approved preview `st_dash`): the open request on top
+	 * (one at a time), then the student's own numbers in the custodian
+	 * dashboard's parts. Only the student's own requests and figures appear:
+	 * never other students' names or lab-wide counts.
+	 *
+	 * Reads: the student's requests, statistics and notifications (as before),
+	 * plus `/api/dashboard/student` (trust score history, replacements owed,
+	 * booking window). All render on the server first (SSR seed).
+	 */
+	import '$lib/styles/redesign.css';
+	import { openRequest } from '$lib/stores/details.svelte';
+	import '$lib/components/dashboard/parts/dash.css';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { user, authStore, justLoggedIn } from '$lib/stores/auth';
@@ -7,1461 +20,423 @@
 	import { subscribeToTopics } from '$lib/api/realtime';
 	import { statisticsAPI, type StudentStatisticsData } from '$lib/api/statistics';
 	import { notificationsAPI, type NotificationRecord } from '$lib/api/notifications';
-	import Skeleton from '$lib/components/ui/Skeleton.svelte';
-	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
+	import type { ReplacementObligation } from '$lib/api/replacementObligations';
+	import { formatDate } from '$lib/utils/dates';
+	import { shownStatus, statusTone, statusText } from '$lib/components/requests/requestModel';
 	import {
-		ClipboardList,
-		Clock,
-		PackageOpen,
-		TriangleAlert,
-		CheckCircle2,
-		CalendarDays,
-		TrendingUp,
-		Package,
-		ArrowRight,
-		CircleCheck,
-		CornerDownLeft,
-		CircleAlert,
-		PackageCheck,
-		CircleX,
-		PackageX,
-		ChevronDown,
-		ChevronUp,
-		Award,
-		ShieldCheck,
-		BellRing
-	} from 'lucide-svelte';
+		OPEN_STATUSES,
+		buildOpenView,
+		buildHoldView,
+		isActionableDecline,
+		statusTone as trackerTone,
+		statusLabel as trackerLabel,
+		type TrackerView
+	} from '$lib/components/student/request/requestTracker';
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
+	import StudentCaseCard from '$lib/components/replacement/StudentCaseCard.svelte';
+	import KpiStrip from '$lib/components/dashboard/parts/KpiStrip.svelte';
+	import TrendChart from '$lib/components/dashboard/parts/TrendChart.svelte';
+	import DonutChart from '$lib/components/dashboard/parts/DonutChart.svelte';
+	import DashCard from '$lib/components/dashboard/parts/DashCard.svelte';
+	import EntityRow from '$lib/components/dashboard/parts/EntityRow.svelte';
+	import { fetchRoleDashboard, peekRoleDashboard, greetingFor, shortDay, reqCode, plural, type Kpi, type StudentDashboard } from '$lib/components/dashboard/parts/roleDashboards';
+	import { Package, Plus, Clock, Check, X, TriangleAlert, CircleCheck, ChevronRight, RefreshCw, Bell, ClipboardList, CalendarDays, ShieldCheck } from 'lucide-svelte';
 
-	// ── types ────────────────────────────────────────────────────────────────
-	interface DashboardRequest {
-		rawId: string;
-		id: string;
-		status: string;
-		statusLabel: string;
-		items: { name: string; picture?: string }[];
-		itemCount: number;
-		borrowDate: string;
-		returnDate: string;
-		createdAt: string;
-		instructor: string;
-		daysUntilDue: number | null;
-		isOverdue: boolean;
+	// ── State: from the cache or the server seed (first paint has data) ──
+	const LIST = { limit: 100 } as const;
+	const seedRequests = borrowRequestsAPI.peekCachedList(LIST);
+	const seedStats = statisticsAPI.peek('all');
+	const seedNotes = notificationsAPI.peekCachedList(10, 0);
+	const seedDash = peekRoleDashboard('student');
+
+	let records = $state<BorrowRequestRecord[]>(seedRequests?.requests ?? []);
+	let stats = $state<StudentStatisticsData | null>(seedStats);
+	let dash = $state<StudentDashboard | null>(seedDash);
+	let notes = $state<NotificationRecord[]>(seedNotes?.notifications ?? []);
+	let unread = $state(seedNotes?.unreadCount ?? 0);
+	let loading = $state(!seedRequests || !seedStats);
+	let now = $state(new Date());
+	/** A declined request the student chose to move past on the request page. */
+	let dismissedId = $state<string | null>(null);
+
+	/** Each read fills its own cards as soon as it arrives (the server can be slow). */
+	async function load(force = false) {
+		const s = statisticsAPI
+			.get({ forceRefresh: force, period: 'all' })
+			.then((v) => (stats = v))
+			.catch((e) => console.error('[Dashboard] Failed to load statistics:', e));
+		const r = borrowRequestsAPI
+			.list(LIST, { forceRefresh: force })
+			.then((v) => (records = v.requests))
+			.catch((e) => console.error('[Dashboard] Failed to load requests:', e));
+		const n = notificationsAPI
+			.list(10, 0)
+			.then((v) => {
+				notes = v.notifications;
+				unread = v.unreadCount;
+			})
+			.catch((e) => console.error('[Dashboard] Failed to load notifications:', e));
+		const d = fetchRoleDashboard('student', { forceRefresh: force })
+			.then((v) => (dash = v))
+			.catch((e) => console.error('[Dashboard] Failed to load trust history:', e));
+		await Promise.all([s, r]);
+		if (loading && !stats && !records.length) toastStore.error('Failed to load dashboard data', 'Error');
+		loading = false;
+		await Promise.all([n, d]);
 	}
 
-	// ── state ─────────────────────────────────────────────────────────────────
-	// From the cache, or from the data the server rendered this page with, so the
-	// first screen (also the server HTML) already shows the student's figures.
-	const initialRequests = borrowRequestsAPI.peekCachedList({ limit: 100 });
-	const initialStats = statisticsAPI.peek('all');
-	const initialNotifications = notificationsAPI.peekCachedList(10, 0);
-
-	let loading = $state(!initialRequests || !initialStats);
-	let trustScoreLoading = $state(!initialStats);
-	let cardsLoading = $state(!initialRequests);
-	let returnPerfHealthReplLoading = $state(!initialStats);
-	let borrowedNotificationsLoading = $state(!initialRequests);
-	let pendingReqPerformanceLoading = $state(!initialRequests);
-	let recentHistoryLoading = $state(!initialRequests);
-	let allRequests = $state<DashboardRequest[]>([]);
-	let performanceStats = $state<StudentStatisticsData | null>(initialStats);
-	let showScoreBreakdown = $state(false);
-	let currentTime = $state(new Date());
-
-	// ── notification widget state ──────────────────────────────────────────
-	let dashboardNotifications = $state<NotificationRecord[]>(initialNotifications?.notifications ?? []);
-	let notificationUnreadCount = $state(initialNotifications?.unreadCount ?? 0);
-	let notificationsLoading = $state(!initialNotifications);
-	// Whether the request list has been read at least once (it can be empty).
-	let requestsLoaded = !!initialRequests;
-
-	// ── helpers ───────────────────────────────────────────────────────────────
-	function formatRequestCode(id: string) {
-		return `REQ-${id.slice(-6).toUpperCase()}`;
+	async function openNotification(n: NotificationRecord) {
+		if (!n.isRead) await notificationsAPI.markAsRead(n.id);
+		if (n.link) await goto(n.link);
 	}
 
-	// Removed currency formatting - system now tracks item replacement only
-
-	function isCancelledRequest(
-		raw: BorrowRequestRecord['status'],
-		rejectionReason?: string
-	): boolean {
-		return (
-			raw === 'cancelled' ||
-			(raw === 'rejected' && rejectionReason === 'Request cancelled by student')
-		);
-	}
-
-	function toUiStatus(raw: BorrowRequestRecord['status'], rejectionReason?: string): string {
-		const map: Record<string, string> = {
-			pending_instructor: 'pending',
-			approved_instructor: 'approved',
-			ready_for_pickup: 'ready',
-			borrowed: 'picked-up',
-			pending_return: 'pending-return',
-			missing: 'missing',
-			returned: 'returned',
-			resolved: 'returned',
-			cancelled: 'cancelled',
-			rejected: 'rejected'
-		};
-		if (isCancelledRequest(raw, rejectionReason)) return 'cancelled';
-		return map[raw] ?? raw;
-	}
-
-	function toStatusLabel(s: string): string {
-		const labels: Record<string, string> = {
-			pending: 'Under Review',
-			approved: 'Approved',
-			ready: 'Ready for Pickup',
-			'picked-up': 'Borrowed',
-			'pending-return': 'Return Initiated',
-			missing: 'Missing',
-			returned: 'Returned',
-			cancelled: 'Cancelled',
-			rejected: 'Rejected'
-		};
-		return labels[s] ?? s;
-	}
-
-	function calcDaysUntilDue(returnDate: string): number {
-		const now = new Date();
-		now.setHours(0, 0, 0, 0);
-		const due = new Date(returnDate);
-		due.setHours(0, 0, 0, 0);
-		return Math.round((due.getTime() - now.getTime()) / 86_400_000);
-	}
-
-	function mapToCard(r: BorrowRequestRecord): DashboardRequest {
-		const status = toUiStatus(r.status, r.rejectReason);
-		const days = ['picked-up', 'pending-return', 'missing'].includes(status)
-			? calcDaysUntilDue(r.returnDate)
-			: null;
-		return {
-			rawId: r.id,
-			id: formatRequestCode(r.id),
-			status,
-			statusLabel: toStatusLabel(status),
-			items: r.items.map((i) => ({ name: i.name, picture: i.picture })),
-			itemCount: r.items.length,
-			borrowDate: r.borrowDate,
-			returnDate: r.returnDate,
-			createdAt: r.createdAt,
-			instructor: r.instructor?.fullName ?? 'Pending Assignment',
-			daysUntilDue: days,
-			isOverdue: days !== null && days < 0
-		};
-	}
-
-	// Populate initialRequests if present
-	if (initialRequests) {
-		allRequests = initialRequests.requests.map(mapToCard);
-	}
-
-	/** `background` re-reads without putting the skeletons back up. */
-	async function loadDashboard(force = false, background = false) {
-		const hasCache = !!performanceStats && requestsLoaded;
-
-		if (!background && (force || !hasCache)) {
-			trustScoreLoading = true;
-			cardsLoading = true;
-			returnPerfHealthReplLoading = true;
-			borrowedNotificationsLoading = true;
-			notificationsLoading = true;
-			pendingReqPerformanceLoading = true;
-			recentHistoryLoading = true;
-		}
-
-		try {
-			const [statsResult, requestsResult, notificationsResult] = await Promise.allSettled([
-				statisticsAPI.get({ forceRefresh: force, period: 'all' }),
-				borrowRequestsAPI.list({ limit: 100 }, { forceRefresh: force }),
-				notificationsAPI.list(10, 0)
-			]);
-
-			if (statsResult.status === 'fulfilled') {
-				performanceStats = statsResult.value;
-			} else {
-				console.error('[Dashboard] Failed to load statistics:', statsResult.reason);
-			}
-
-			if (requestsResult.status === 'fulfilled') {
-				allRequests = requestsResult.value.requests.map(mapToCard);
-				requestsLoaded = true;
-			} else {
-				console.error('[Dashboard] Failed to load requests:', requestsResult.reason);
-			}
-
-			if (notificationsResult.status === 'fulfilled') {
-				dashboardNotifications = notificationsResult.value.notifications;
-				notificationUnreadCount = notificationsResult.value.unreadCount;
-			} else {
-				console.error('[Dashboard] Failed to load notifications:', notificationsResult.reason);
-			}
-		} catch (err) {
-			console.error('[Dashboard] Failed to load dashboard:', err);
-			toastStore.error('Failed to load dashboard data', 'Error');
-		} finally {
-			trustScoreLoading = false;
-			cardsLoading = false;
-			returnPerfHealthReplLoading = false;
-			borrowedNotificationsLoading = false;
-			notificationsLoading = false;
-			pendingReqPerformanceLoading = false;
-			recentHistoryLoading = false;
-			loading = false;
-		}
-	}
-
-	async function refreshStatistics() {
-		try {
-			const statsResult = await statisticsAPI.get({ forceRefresh: true, period: 'all' });
-			performanceStats = statsResult;
-		} catch (err) {
-			console.error('[Dashboard] Failed to refresh statistics:', err);
-		}
-	}
-
-	async function openNotification(notification: NotificationRecord) {
-		if (!notification.isRead) {
-			await notificationsAPI.markAsRead(notification.id);
-		}
-
-		if (notification.link) {
-			await goto(notification.link);
-		}
-	}
-
-	// ── derived metrics ───────────────────────────────────────────────────────
-	const metrics = $derived({
-		totalRequests: allRequests.length,
-		currentlyBorrowed: allRequests.filter((r) => ['picked-up', 'pending-return'].includes(r.status))
-			.length,
-		pendingCount: allRequests.filter((r) => r.status === 'pending').length,
-		overdueCount: allRequests.filter((r) => r.isOverdue).length,
-		returnedCount: allRequests.filter((r) => r.status === 'returned').length,
-		cancelledCount: allRequests.filter((r) => r.status === 'cancelled').length,
-		rejectedCount: allRequests.filter((r) => r.status === 'rejected').length
-	});
-
-	// Active request in best next-action priority (max 3 recent ones)
-	const activeRequests = $derived(
-		allRequests
-			.filter((r) => ['picked-up', 'pending-return', 'missing'].includes(r.status))
-			.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-			.slice(0, 3)
-	);
-
-	// Requests pending action (need attention from student or admin) (max 3 recent ones)
-	const pendingRequests = $derived(
-		allRequests
-			.filter((r) => ['pending', 'approved', 'ready'].includes(r.status))
-			.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-			.slice(0, 3)
-	);
-
-	// Items due within 7 days, sorted by urgency
-	const dueSoon = $derived(
-		allRequests
-			.filter((r) => r.daysUntilDue !== null && r.daysUntilDue <= 7)
-			.sort((a, b) => (a.daysUntilDue ?? 99) - (b.daysUntilDue ?? 99))
-	);
-
-	// Recent history (last 5 terminal requests)
-	const recentHistory = $derived(
-		allRequests
-			.filter((r) => ['returned', 'rejected'].includes(r.status))
-			.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-			.slice(0, 5)
-	);
-
-	const requestOverview = $derived.by(() => {
-		const missingCount = allRequests.filter((r) => r.status === 'missing').length;
-		const rows = [
-			{
-				label: 'Returned',
-				value: metrics.returnedCount,
-				dot: 'bg-emerald-500',
-				text: 'text-emerald-700',
-				bar: 'bg-emerald-500'
-			},
-			{
-				label: 'Currently Borrowed',
-				value: metrics.currentlyBorrowed,
-				dot: 'bg-violet-500',
-				text: 'text-violet-700',
-				bar: 'bg-violet-500'
-			},
-			{
-				label: 'Under Review',
-				value: metrics.pendingCount,
-				dot: 'bg-amber-500',
-				text: 'text-amber-700',
-				bar: 'bg-amber-500'
-			},
-			{
-				label: 'Cancelled',
-				value: metrics.cancelledCount,
-				dot: 'bg-slate-500',
-				text: 'text-slate-700',
-				bar: 'bg-slate-500'
-			},
-			{
-				label: 'Rejected',
-				value: metrics.rejectedCount,
-				dot: 'bg-red-500',
-				text: 'text-red-700',
-				bar: 'bg-red-500'
-			},
-			{
-				label: 'Missing',
-				value: missingCount,
-				dot: 'bg-rose-600',
-				text: 'text-rose-700',
-				bar: 'bg-rose-600'
-			}
-		] as const;
-
-		const max = Math.max(...rows.map((r) => r.value), 1);
-		return { rows, max };
-	});
-
-	// ── greeting ──────────────────────────────────────────────────────────────
-	const greeting = $derived.by(() => {
-		const h = currentTime.getHours();
-		if (h < 12) return 'Good Morning';
-		if (h < 18) return 'Good Afternoon';
-		return 'Good Evening';
-	});
-
-	// ── status badge helpers ──────────────────────────────────────────────────
-	function statusColor(s: string): string {
-		const map: Record<string, string> = {
-			pending: 'bg-yellow-100 text-yellow-800',
-			approved: 'bg-blue-100 text-blue-800',
-			ready: 'bg-emerald-100 text-emerald-800',
-			'picked-up': 'bg-violet-100 text-violet-800',
-			'pending-return': 'bg-orange-100 text-orange-800',
-			missing: 'bg-rose-100 text-rose-800',
-			returned: 'bg-teal-100 text-teal-800',
-			cancelled: 'bg-slate-100 text-slate-800',
-			rejected: 'bg-red-100 text-red-800'
-		};
-		return map[s] ?? 'bg-gray-100 text-gray-700';
-	}
-
-	function statusIcon(s: string): typeof Clock {
-		const map: Record<string, typeof Clock> = {
-			pending: Clock,
-			approved: CheckCircle2,
-			ready: PackageCheck,
-			'picked-up': PackageCheck,
-			'pending-return': CornerDownLeft,
-			missing: CircleAlert,
-			returned: CircleCheck,
-			cancelled: CircleX,
-			rejected: CircleX
-		};
-		return map[s] ?? Clock;
-	}
-
-	function dueBadge(days: number): { label: string; color: string } {
-		if (days < 0) return { label: `${Math.abs(days)}d overdue`, color: 'bg-red-100 text-red-700' };
-		if (days === 0) return { label: 'Due today', color: 'bg-rose-100 text-rose-700' };
-		if (days === 1) return { label: 'Due tomorrow', color: 'bg-orange-100 text-orange-700' };
-		if (days <= 3) return { label: `${days}d left`, color: 'bg-amber-100 text-amber-700' };
-		return { label: `${days}d left`, color: 'bg-green-100 text-green-700' };
-	}
-
-	function relativeTime(dateStr: string): string {
-		const diff = Date.now() - new Date(dateStr).getTime();
-		const min = Math.floor(diff / 60_000);
-		const hr = Math.floor(diff / 3_600_000);
-		const day = Math.floor(diff / 86_400_000);
-		if (min < 1) return 'just now';
-		if (min < 60) return `${min}m ago`;
-		if (hr < 24) return `${hr}h ago`;
-		if (day < 7) return `${day}d ago`;
-		return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-	}
-
-	function trustTierConfig(tier: StudentStatisticsData['trustScore']['tier']): {
-		label: string;
-		description: string;
-		text: string;
-		bg: string;
-		border: string;
-		ring: string;
-		stroke: string;
-	} {
-		const cfg = {
-			excellent: {
-				label: 'Excellent',
-				description: 'Outstanding borrowing history. Keep this strong record going.',
-				text: 'text-emerald-700',
-				bg: 'bg-emerald-50',
-				border: 'border-emerald-200',
-				ring: 'bg-emerald-500',
-				stroke: 'stroke-emerald-500'
-			},
-			good: {
-				label: 'Good Standing',
-				description: 'Good borrowing history. Keep up the responsible use of equipment.',
-				text: 'text-pink-700',
-				bg: 'bg-pink-50',
-				border: 'border-pink-200',
-				ring: 'bg-pink-500',
-				stroke: 'stroke-pink-500'
-			},
-			fair: {
-				label: 'Fair',
-				description: 'You are doing okay. Focus on timely returns and item care.',
-				text: 'text-amber-700',
-				bg: 'bg-amber-50',
-				border: 'border-amber-200',
-				ring: 'bg-amber-500',
-				stroke: 'stroke-amber-500'
-			},
-			poor: {
-				label: 'Poor',
-				description: 'Multiple issues were detected. Resolve obligations and improve handling.',
-				text: 'text-orange-700',
-				bg: 'bg-orange-50',
-				border: 'border-orange-200',
-				ring: 'bg-orange-500',
-				stroke: 'stroke-orange-500'
-			},
-			critical: {
-				label: 'Critical',
-				description: 'High risk profile. Immediate improvement is needed.',
-				text: 'text-red-700',
-				bg: 'bg-red-50',
-				border: 'border-red-200',
-				ring: 'bg-red-500',
-				stroke: 'stroke-red-500'
-			}
-		} as const;
-
-		return cfg[tier] ?? cfg.fair;
-	}
-
-	function trustTierBadgeClass(tier: StudentStatisticsData['trustScore']['tier']): string {
-		const badgeMap: Record<StudentStatisticsData['trustScore']['tier'], string> = {
-			excellent: 'text-emerald-700 bg-emerald-50 border-emerald-200',
-			good: 'text-pink-700 bg-pink-50 border-pink-200',
-			fair: 'text-amber-700 bg-amber-50 border-amber-200',
-			poor: 'text-orange-700 bg-orange-50 border-orange-200',
-			critical: 'text-red-700 bg-red-50 border-red-200'
-		};
-
-		return badgeMap[tier] ?? badgeMap.fair;
-	}
-
-	// ── lifecycle ─────────────────────────────────────────────────────────────
 	onMount(() => {
 		if ($justLoggedIn) {
-			toastStore.success(
-				'Welcome back! You have successfully logged in.',
-				'Login Successful',
-				5000
-			);
+			toastStore.success('Welcome back! You have successfully logged in.', 'Login Successful', 5000);
 			authStore.clearJustLoggedIn();
 		}
-
-		void (async () => {
-			await loadDashboard(false);
-		})();
-
-		const clockId = setInterval(() => {
-			currentTime = new Date();
-		}, 60_000);
-
+		try {
+			dismissedId = localStorage.getItem('chtm.request.declinedSeen');
+		} catch {
+			/* private mode */
+		}
+		void load();
+		const clock = setInterval(() => (now = new Date()), 60_000);
 		// Live: the hub reports changes to this student's requests, replacement
-		// cases and notifications. Each read below resolves from cache unless
-		// its data was flagged, so the timer is only a slow safety net.
-		const unsubscribe = subscribeToTopics(
-			['borrow_request_change', 'replacement_obligation_change', 'notification_change'],
-			() => void loadDashboard(false, true)
-		);
-
-		const POLLING_INTERVAL_MS = 120_000;
-		const pollingId = setInterval(() => {
-			void loadDashboard(false, true);
-		}, POLLING_INTERVAL_MS);
-
+		// cases and notifications; the timer is only a slow safety net.
+		const unsubscribe = subscribeToTopics(['borrow_request_change', 'replacement_obligation_change', 'notification_change'], () => void load());
+		const poll = setInterval(() => void load(), 120_000);
 		return () => {
 			unsubscribe();
-			clearInterval(clockId);
-			clearInterval(pollingId);
+			clearInterval(clock);
+			clearInterval(poll);
 		};
 	});
+
+	// ── The open request (same rules as the request page) ──
+	const owed = $derived(
+		(dash?.replacements.pending ?? []).map(
+			(o) => ({ id: o.id, borrowRequestId: o.requestId, itemName: o.itemName, quantity: o.quantity, balance: o.quantity, amount: o.quantity, type: o.type, dueDate: o.dueDate ?? '' }) as unknown as ReplacementObligation
+		)
+	);
+	/** Open replacement cases: their own card says borrowing is on hold. */
+	let caseCount = $state(0);
+	const view = $derived.by((): TrackerView | null => {
+		void now;
+		const open = records.find((r) => OPEN_STATUSES.includes(r.status));
+		if (open) return buildOpenView(open);
+		if (caseCount) return null;
+		const missing = records.find((r) => r.status === 'missing') ?? null;
+		if (owed.length || missing) return buildHoldView(missing ?? records.find((r) => r.id === owed[0]?.borrowRequestId) ?? null, owed);
+		const latest = records[0];
+		if (latest && latest.id !== dismissedId && isActionableDecline(latest)) return buildOpenView(latest);
+		return null;
+	});
+	// Same rule and clock as the request page's day strip (the day after
+	// tomorrow, on this device's calendar), so both pages name the same day.
+	const earliest = $derived.by(() => {
+		const d = new Date(now);
+		d.setDate(d.getDate() + 2);
+		return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+	});
+
+	// ── Numbers ──
+	const semStart = $derived(dash?.semester.startDate ?? null);
+	const inSemester = $derived(semStart ? records.filter((r) => r.createdAt.slice(0, 10) >= semStart) : records);
+	const finished = (r: BorrowRequestRecord) => r.status === 'returned' || r.status === 'resolved';
+	const holding = $derived(records.filter((r) => r.status === 'borrowed' || r.status === 'pending_return'));
+	const piecesNow = $derived(holding.reduce((a, r) => a + r.items.reduce((b, i) => b + i.quantity, 0), 0));
+	const dueBack = $derived(holding.map((r) => r.returnDate).filter(Boolean).sort()[0] ?? null);
+	const late = $derived(!!dueBack && new Date(dueBack).getTime() < now.getTime());
+	const trust = $derived(stats?.trustScore ?? null);
+	const perf = $derived(stats?.returnPerformance ?? null);
+	const health = $derived(stats?.itemHealth ?? null);
+	const expired = $derived(records.filter((r) => r.status === 'expired').length);
+	const pending = $derived(dash?.replacements.pending ?? []);
+	const owedPieces = $derived(pending.reduce((a, o) => a + o.quantity, 0));
+	const nextDue = $derived(pending.map((o) => o.dueDate).filter(Boolean).sort()[0] ?? null);
+	const replHistory = $derived(dash?.replacements.history ?? null);
+
+	const kpis = $derived.by<Kpi[]>(() => {
+		const returnedSem = inSemester.filter(finished).length;
+		const eligible = (perf?.onTime ?? 0) + (perf?.late ?? 0);
+		return [
+			{
+				key: 'trust', label: 'Trust score', value: trust?.score ?? '—', hint: trust ? `${trust.tierLabel} · ${trust.score >= 60 ? 'you can borrow' : 'borrowing limited'}` : 'not scored yet',
+				tone: trust && trust.score < 60 ? 'critical' : 'good', spark: dash?.trust.daily, color: '#059669', goodUp: true, href: '/student/rules', title: 'Your borrowing record out of 100. Below 60 you cannot send new requests.'
+			},
+			{
+				key: 'now', label: 'Pieces you have now', value: piecesNow, hint: !dueBack ? 'nothing to return' : late ? `was due ${shortDay(dueBack)}` : `due back ${shortDay(dueBack)}`,
+				tone: late ? 'critical' : 'neutral', href: '/student/request', title: late ? 'Past the return date: return it as soon as you can' : 'Equipment you are holding right now'
+			},
+			{
+				key: 'ontime', label: 'Returned on time', value: perf?.onTimeRate != null ? `${perf.onTimeRate}%` : '—', hint: eligible ? `${perf?.onTime} of ${plural(eligible, 'return')}` : 'no returns yet',
+				tone: perf?.onTimeRate != null && perf.onTimeRate < 80 ? 'attention' : 'neutral', href: '/student/account/history', title: 'Returns handed in by the due date'
+			},
+			{ key: 'sem', label: 'Requests this semester', value: inSemester.length, hint: `${returnedSem} returned${expired ? `, ${expired} not picked up` : ''}`, href: '/student/account/history', title: dash?.semester.label ?? 'This semester' },
+			{
+				key: 'repl', label: 'Replacement due', value: owedPieces, hint: pending.length ? `${pending[0].itemName.toLowerCase()}${nextDue ? ` · by ${shortDay(nextDue)}` : ''}` : 'nothing owed',
+				tone: owedPieces > 0 ? 'critical' : 'good', spark: replHistory, color: owedPieces > 0 ? '#dc2626' : '#059669', goodUp: false,
+				delta: owedPieces === 0 && (replHistory ?? []).some((v) => v > 0) ? { text: 'settled', cls: 'bg-emerald-50 text-emerald-700', title: 'Everything you owed has been replaced' } : null,
+				href: '/student/request', title: 'Missing or damaged equipment you still need to replace'
+			}
+		];
+	});
+
+	// ── Trust score card ──
+	const trustPoints = $derived((dash?.trust.weekly ?? []).map((w) => ({ tick: shortDay(w.week), label: `Week of ${shortDay(w.week)}`, value: w.score })));
+	const trustChange = $derived.by(() => {
+		const w = dash?.trust.weekly ?? [];
+		if (w.length < 2 || !trust) return null;
+		const d = trust.score - w[0].score;
+		const from = dash?.semester.startDate ?? w[0].week;
+		const month = new Date(`${from.slice(0, 10)}T00:00:00`).toLocaleDateString('en-US', { month: 'long' });
+		return { d, month };
+	});
+	const facts = $derived.by(() => {
+		const b = trust?.breakdown;
+		if (!b) return [];
+		const list: [number, string][] = [
+			[Math.abs(b.cleanReturnBonus), 'Clean returns'],
+			[Math.abs(b.resolvedObligationBonus), 'Replacement settled'],
+			[-Math.abs(b.missingItemPenalty), 'Missing equipment'],
+			[-Math.abs(b.damagedItemPenalty), 'Damaged equipment'],
+			[-Math.abs(b.lateReturnPenalty), 'Late return'],
+			[-Math.abs(b.cancelledAfterApprovalPenalty), 'Cancelled after approval'],
+			[-Math.abs(b.pendingObligationPenalty), 'Replacement still owed']
+		];
+		return list.filter(([v]) => v !== 0);
+	});
+
+	// ── Your requests ──
+	const counts = $derived({
+		open: records.filter((r) => OPEN_STATUSES.includes(r.status)).length,
+		returned: records.filter(finished).length,
+		declined: records.filter((r) => shownStatus(r) === 'rejected').length,
+		cancelled: records.filter((r) => shownStatus(r) === 'cancelled').length,
+		expired
+	});
+	const segments = $derived(
+		[
+			{ label: 'Open now', value: counts.open, href: '/student/request' },
+			{ label: 'Returned', value: counts.returned, href: '/student/account/history' },
+			{ label: 'Declined', value: counts.declined, href: '/student/account/history' },
+			{ label: 'Cancelled', value: counts.cancelled, href: '/student/account/history' },
+			{ label: 'Not picked up', value: counts.expired, href: '/student/account/history' }
+		].filter((s) => s.label !== 'Open now' || s.value > 0)
+	);
+	const badReturns = $derived(records.filter((r) => r.items.some((i) => i.inspection?.status === 'missing' || i.inspection?.status === 'damaged')).length);
+
+	// ── Lists ──
+	const recent = $derived(records.filter((r) => !OPEN_STATUSES.includes(r.status) && r.status !== 'missing').slice(0, 4));
+	function noteWhen(iso: string): string {
+		const d = new Date(iso);
+		const sameDay = d.toDateString() === now.toDateString();
+		return sameDay ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+	}
+	function noteIcon(n: NotificationRecord): typeof Bell {
+		const t = `${n.type}`;
+		if (/declin|reject|cancel/.test(t)) return X;
+		if (/overdue|missing|damage|warn/.test(t)) return TriangleAlert;
+		if (/replace|obligation/.test(t)) return RefreshCw;
+		if (/ready|pickup/.test(t)) return Package;
+		if (/approv|return/.test(t)) return Check;
+		return Bell;
+	}
+
+	const returnsTotal = $derived((perf?.onTime ?? 0) + (perf?.late ?? 0) + expired);
+	const share = (v: number, of: number) => (of ? Math.round((v / of) * 100) : 0);
+	const yearBlock = $derived([$user?.yearLevel, $user?.block ? `Block ${$user.block}` : '', $user?.program ?? ''].filter(Boolean).join(' · '));
 </script>
 
-<svelte:head>
-	<title>Dashboard - Student Portal</title>
-</svelte:head>
+<svelte:head><title>Dashboard - Student Portal</title></svelte:head>
 
-<div class="space-y-6">
-	<!-- ── Header ─────────────────────────────────────────────────────────── -->
-	<div class="flex items-start justify-between gap-3">
+{#snippet ic(Icon: typeof Bell)}
+	<span class="picon sm"><Icon size={15} /></span>
+{/snippet}
+
+<div class="rd dash w-full min-w-0">
+	<div class="top" data-tour="student-dash-header">
 		<div class="min-w-0">
-			<h1 data-tour="student-dash-header" class="text-xl font-bold text-gray-900 sm:text-2xl lg:text-3xl">
-				{greeting}, {$user?.firstName}
-			</h1>
-			<p class="mt-0.5 text-xs text-gray-500 sm:text-sm">
-				{#if $user?.yearLevel && $user?.block}
-					{$user.yearLevel} · Block {$user.block}
-				{:else}
-					Student Portal
-				{/if}
+			<h1>{greetingFor(now)}, {$user?.firstName ?? 'there'}</h1>
+			<p class="sub">
+				{yearBlock || 'Student'} · <span class="live"><i aria-hidden="true"></i>Live</span>
 			</p>
 		</div>
-		<a
-			href="/student/request"
-			class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-pink-600 px-3 py-2 text-xs font-medium text-white shadow-sm transition-colors hover:bg-pink-700 sm:px-4 sm:text-sm"
-		>
-			<ClipboardList size={13} />
-			New Request
-		</a>
+		<div class="acts">
+			<a class="btn" href="/student/catalog"><Package size={16} />Browse equipment</a>
+		</div>
 	</div>
 
-	{#if trustScoreLoading}
-		<div class="rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 animate-pulse">
-			<div class="flex items-center gap-4">
-				<Skeleton class="h-16 w-16 rounded-full sm:h-20 sm:w-20" />
-				<div class="min-w-0 flex-1 space-y-3">
-					<Skeleton class="h-5 w-40" />
-					<Skeleton class="h-4 w-full" />
-					<Skeleton class="h-3 w-3/4" />
+	<StudentCaseCard bind:count={caseCount} />
+
+	{#if view}
+		<div class="rqhero t-{view.tone}">
+			<span class="rqic">
+				{#if view.icon === 'check'}<Check size={24} />{:else if view.icon === 'x'}<X size={24} />{:else if view.icon === 'alert'}<TriangleAlert size={24} />{:else if view.icon === 'refresh'}<RefreshCw size={24} />{:else if view.icon === 'clock'}<Clock size={24} />{:else}<Package size={24} />{/if}
+			</span>
+			<div class="rqh">
+				<div class="rqk">
+					<span class="mono">{view.code}</span>
+					<span class="badge t-{trackerTone(view.status)}">{trackerLabel(view.status)}</span>
 				</div>
+				<h2>{view.head}</h2>
+				<p class="rqeta"><Clock size={14} />{view.eta}</p>
+			</div>
+			<div class="rqacts">
+				<a class="btn primary" href="/student/request">Open my request<ChevronRight size={16} /></a>
 			</div>
 		</div>
-	{:else if performanceStats}
-			{@const trust = trustTierConfig(performanceStats.trustScore.tier)}
-			{@const score = performanceStats.trustScore.score}
-			<div data-tour="student-dash-trust" class="rounded-xl bg-white p-3 shadow-sm ring-1 ring-gray-100 sm:p-4">
-				<div class="flex items-center gap-3 sm:gap-4">
-					<!-- Gauge -->
-					<div class="flex shrink-0 flex-col items-center gap-1">
-						<div class="relative flex h-16 w-16 items-center justify-center sm:h-20 sm:w-20">
-							<svg viewBox="0 0 120 120" class="h-full w-full -rotate-90">
-								<circle cx="60" cy="60" r="50" fill="none" stroke="#d1d5db" stroke-width="10" />
-								<circle
-									cx="60"
-									cy="60"
-									r="50"
-									fill="none"
-									stroke-width="10"
-									stroke-linecap="round"
-									class={trust.stroke}
-									stroke-dasharray={Math.PI * 2 * 50}
-									stroke-dashoffset={Math.PI * 2 * 50 * (1 - score / 100)}
-									style="transition: stroke-dashoffset 700ms ease;"
-								/>
-							</svg>
-							<div class="absolute inset-0 flex flex-col items-center justify-center">
-								<p class="text-xl font-bold {trust.text} sm:text-2xl">{score}</p>
-								<p class="text-[9px] text-gray-500 sm:text-[10px]">/ 100</p>
-							</div>
-						</div>
-						<span
-							class="inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-medium {trustTierBadgeClass(
-								performanceStats.trustScore.tier
-							)} sm:text-xs"
-						>
-							<ShieldCheck class="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-							{trust.label}
-						</span>
-					</div>
-
-					<!-- Text content -->
-					<div class="min-w-0 flex-1 space-y-1">
-						<h2 class="text-base font-semibold {trust.text} sm:text-lg">Trust Score</h2>
-						<p class="text-xs text-gray-600 sm:text-sm">{trust.description}</p>
-
-						<div
-							class="flex flex-wrap gap-x-4 gap-y-1.5 text-[10px] text-gray-500 sm:gap-x-5 sm:text-xs"
-						>
-							<span class="inline-flex items-center"
-								><span class="mr-1.5 inline-block h-1 w-1 rounded-full bg-red-500 sm:h-1.5 sm:w-1.5"
-								></span>Critical &lt;40</span
-							>
-							<span class="inline-flex items-center"
-								><span
-									class="mr-1.5 inline-block h-1 w-1 rounded-full bg-orange-500 sm:h-1.5 sm:w-1.5"
-								></span>Poor 40-59</span
-							>
-							<span class="inline-flex items-center"
-								><span
-									class="mr-1.5 inline-block h-1 w-1 rounded-full bg-amber-500 sm:h-1.5 sm:w-1.5"
-								></span>Fair 60-74</span
-							>
-							<span class="inline-flex items-center"
-								><span
-									class="mr-1.5 inline-block h-1 w-1 rounded-full bg-pink-500 sm:h-1.5 sm:w-1.5"
-								></span>Good 75-89</span
-							>
-							<span class="inline-flex items-center"
-								><span
-									class="mr-1.5 inline-block h-1 w-1 rounded-full bg-emerald-500 sm:h-1.5 sm:w-1.5"
-								></span>Excellent 90+</span
-							>
-						</div>
-
-						<button
-							onclick={() => (showScoreBreakdown = !showScoreBreakdown)}
-							class="inline-flex items-center gap-0.5 text-xs font-semibold {trust.text} hover:underline sm:text-sm"
-						>
-							{#if showScoreBreakdown}
-								<ChevronUp class="h-3 w-3 sm:h-3.5 sm:w-3.5" />Hide breakdown
-							{:else}
-								<ChevronDown class="h-3 w-3 sm:h-3.5 sm:w-3.5" />View breakdown
-							{/if}
-						</button>
-
-						{#if showScoreBreakdown}
-							<div class="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
-								<div class="rounded-lg border border-red-100 bg-white p-3">
-									<p class="text-xs font-semibold tracking-wide text-red-600 uppercase">
-										Penalties
-									</p>
-									<div class="mt-2 space-y-1 text-xs text-gray-700">
-										<div class="flex justify-between">
-											<span>Missing items</span><span class="font-semibold text-red-600"
-												>-{performanceStats.trustScore.breakdown.missingItemPenalty}</span
-											>
-										</div>
-										<div class="flex justify-between">
-											<span>Damaged items</span><span class="font-semibold text-red-600"
-												>-{performanceStats.trustScore.breakdown.damagedItemPenalty}</span
-											>
-										</div>
-										<div class="flex justify-between">
-											<span>Late returns</span><span class="font-semibold text-red-600"
-												>-{performanceStats.trustScore.breakdown.lateReturnPenalty}</span
-											>
-										</div>
-										<div class="flex justify-between">
-											<span>Cancelled after approval</span><span class="font-semibold text-red-600"
-												>-{performanceStats.trustScore.breakdown
-													.cancelledAfterApprovalPenalty}</span
-											>
-										</div>
-										<div class="flex justify-between">
-											<span>Pending obligations</span><span class="font-semibold text-red-600"
-												>-{performanceStats.trustScore.breakdown.pendingObligationPenalty}</span
-											>
-										</div>
-									</div>
-									<div class="mt-2 border-t border-red-100 pt-2 text-xs font-bold text-red-700">
-										Total penalties: -{performanceStats.trustScore.totalPenalties}
-									</div>
-								</div>
-								<div class="rounded-lg border border-emerald-100 bg-white p-3">
-									<p class="text-xs font-semibold tracking-wide text-emerald-600 uppercase">
-										Bonuses
-									</p>
-									<div class="mt-2 space-y-1 text-xs text-gray-700">
-										<div class="flex justify-between">
-											<span>Clean returns</span><span class="font-semibold text-emerald-600"
-												>+{performanceStats.trustScore.breakdown.cleanReturnBonus}</span
-											>
-										</div>
-										<div class="flex justify-between">
-											<span>Resolved obligations</span><span class="font-semibold text-emerald-600"
-												>+{performanceStats.trustScore.breakdown.resolvedObligationBonus}</span
-											>
-										</div>
-									</div>
-									<div
-										class="mt-2 border-t border-emerald-100 pt-2 text-xs font-bold text-emerald-700"
-									>
-										Total bonuses: +{performanceStats.trustScore.totalBonuses}
-									</div>
-								</div>
-							</div>
-						{/if}
-					</div>
-				</div>
-			</div>
-		{/if}
-
-		{#if cardsLoading}
-			<div class="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3">
-				{#each Array(4) as _}
-					<div class="space-y-3 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 animate-pulse">
-						<Skeleton class="h-3.5 w-28" />
-						<Skeleton class="h-9 w-16" />
-					</div>
-				{/each}
-			</div>
-		{:else}
-			<!-- ── KPI cards ───────────────────────────────────────────────────── -->
-			<div data-tour="student-dash-stats" class="grid grid-cols-2 gap-2 lg:grid-cols-4 lg:gap-3">
-				<button
-					onclick={() => goto('/student/requests?tab=active')}
-					class="rounded-xl border border-violet-200 bg-violet-50 p-3 shadow-sm hover:shadow-md hover:border-violet-300/60 hover:bg-violet-100/30 transition-all duration-200 active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-violet-500/20 sm:p-4"
-				>
-					<div
-						class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-violet-700 uppercase"
-					>
-						<Package size={12} />
-						<span>Currently Borrowed</span>
-					</div>
-					<p class="mt-2 text-3xl font-bold text-violet-700 sm:text-4xl">{metrics.currentlyBorrowed}</p>
-					<p class="mt-0.5 text-xs text-violet-500">Borrowed or returning</p>
-				</button>
-
-				<button
-					onclick={() => goto('/student/requests?tab=history')}
-					class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 shadow-sm hover:shadow-md hover:border-emerald-300/60 hover:bg-emerald-100/30 transition-all duration-200 active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-emerald-500/20 sm:p-4"
-				>
-					<div
-						class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-emerald-700 uppercase"
-					>
-						<CheckCircle2 size={12} />
-						<span>Returned Requests</span>
-					</div>
-					<p class="mt-2 text-3xl font-bold text-emerald-700 sm:text-4xl">{metrics.returnedCount}</p>
-					<p class="mt-0.5 text-xs text-emerald-500">Successfully returned</p>
-				</button>
-
-				<button
-					onclick={() => goto('/student/requests?tab=pending')}
-					class="rounded-xl border border-amber-200 bg-amber-50 p-3 shadow-sm hover:shadow-md hover:border-amber-300/60 hover:bg-amber-100/30 transition-all duration-200 active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 focus:ring-amber-500/20 sm:p-4"
-				>
-					<div
-						class="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-amber-700 uppercase"
-					>
-						<Clock size={12} />
-						<span>Under Review</span>
-					</div>
-					<p class="mt-2 text-3xl font-bold text-amber-700 sm:text-4xl">{metrics.pendingCount}</p>
-					<p class="mt-0.5 text-xs text-amber-500">Awaiting action</p>
-				</button>
-
-				<button
-					onclick={() => goto('/student/requests?tab=overdue')}
-					class="rounded-xl border {metrics.overdueCount > 0
-						? 'border-red-200 bg-red-50 hover:border-red-300/60 hover:bg-red-100/30 focus:ring-red-500/20'
-						: 'border-gray-200 bg-gray-50 hover:border-gray-300/60 hover:bg-gray-100/30 focus:ring-gray-500/20'} p-3 shadow-sm transition-all duration-200 active:scale-98 cursor-pointer text-left focus:outline-none focus:ring-2 sm:p-4"
-				>
-					<div
-						class="flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase {metrics.overdueCount >
-						0
-							? 'text-red-700'
-							: 'text-gray-600'}"
-					>
-						<TriangleAlert size={12} />
-						<span>Overdue Returns</span>
-					</div>
-					<p
-						class="mt-2 text-3xl font-bold {metrics.overdueCount > 0
-							? 'text-red-700'
-							: 'text-gray-700'} sm:text-4xl"
-					>
-						{metrics.overdueCount}
-					</p>
-					<p class="mt-0.5 text-xs {metrics.overdueCount > 0 ? 'text-red-500' : 'text-gray-500'}">
-						Past return date
-					</p>
-				</button>
-			</div>
-		{/if}
-
-		{#if returnPerfHealthReplLoading}
-			<div class="grid gap-4 md:grid-cols-3">
-				{#each Array(3) as _}
-					<div class="space-y-4 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 animate-pulse">
-						<Skeleton class="h-5 w-40" />
-						<Skeleton class="h-4 w-full" />
-						<Skeleton class="h-8 w-1/2" />
-					</div>
-				{/each}
-			</div>
-		{:else if performanceStats}
-			<!-- ── Performance Snapshot Cards ──────────────────────────────── -->
-			<div class="grid gap-4 md:grid-cols-3">
-				<!-- Return Performance -->
-				<div class="rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100">
-					<div class="mb-4 flex items-center gap-2">
-						<div class="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50">
-							<TrendingUp class="h-4 w-4 text-blue-600" />
-						</div>
-						<h3 class="font-semibold text-gray-900">Return Performance</h3>
-					</div>
-					<div class="space-y-3">
-						<div class="flex items-center justify-between">
-							<span class="text-sm text-gray-500">On-time rate</span>
-							<span
-								class="text-sm font-bold {performanceStats.returnPerformance.onTimeRate === null
-									? 'text-gray-500'
-									: performanceStats.returnPerformance.onTimeRate >= 80
-										? 'text-emerald-600'
-										: performanceStats.returnPerformance.onTimeRate >= 60
-											? 'text-amber-600'
-											: 'text-red-600'}"
-							>
-								{performanceStats.returnPerformance.onTimeRate === null
-									? 'N/A'
-									: `${performanceStats.returnPerformance.onTimeRate}%`}
+		{#if view.track.length}
+			<div class="card rqtrackcard">
+				<ol class="rqtrack" aria-label="Where your request is">
+					{#each view.track as step, i (i)}
+						<li class={step.state} aria-current={step.state === 'now' ? 'step' : undefined}>
+							<span class="td">
+								{#if step.state === 'done'}<Check size={14} strokeWidth={3} />{:else if step.state === 'bad'}<X size={14} strokeWidth={3} />{:else if step.state === 'now'}<i></i>{/if}
 							</span>
-						</div>
-						<div class="h-2 w-full overflow-hidden rounded-full bg-gray-100">
-							<div
-								class="h-2 rounded-full {performanceStats.returnPerformance.onTimeRate === null
-									? 'bg-gray-300'
-									: performanceStats.returnPerformance.onTimeRate >= 80
-										? 'bg-emerald-500'
-										: performanceStats.returnPerformance.onTimeRate >= 60
-											? 'bg-amber-500'
-											: 'bg-red-500'}"
-								style="width: {performanceStats.returnPerformance.onTimeRate ?? 0}%"
-							></div>
-						</div>
-						<div class="grid grid-cols-3 gap-2 pt-1">
-							<div class="rounded-lg bg-emerald-50 p-2 text-center">
-								<p class="text-2xl font-bold text-emerald-700">
-									{performanceStats.returnPerformance.onTime}
-								</p>
-								<p class="text-xs text-emerald-500">On time</p>
-							</div>
-							<div class="rounded-lg bg-red-50 p-2 text-center">
-								<p class="text-2xl font-bold text-red-700">
-									{performanceStats.returnPerformance.late}
-								</p>
-								<p class="text-xs text-red-500">Late</p>
-							</div>
-							<div class="rounded-lg bg-gray-100 p-2 text-center">
-								<p class="text-2xl font-bold text-gray-700">
-									{performanceStats.returnPerformance.unknown}
-								</p>
-								<p class="text-xs text-gray-500">Unknown</p>
-							</div>
-						</div>
-					</div>
-				</div>
-
-				<!-- Item Health -->
-				<div class="rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100">
-					<div class="mb-4 flex items-center gap-2">
-						<div class="flex h-8 w-8 items-center justify-center rounded-lg bg-pink-50">
-							<PackageCheck class="h-4 w-4 text-pink-600" />
-						</div>
-						<h3 class="font-semibold text-gray-900">Item Health</h3>
-					</div>
-					{#if performanceStats.itemHealth.totalInspected === 0}
-						<div class="space-y-3">
-							<div class="flex items-center justify-between text-sm">
-								<span class="text-gray-500">Good condition rate</span>
-								<span class="font-bold text-gray-500">N/A</span>
-							</div>
-							<div class="h-2 w-full overflow-hidden rounded-full bg-gray-100">
-								<div class="h-2 rounded-full bg-gray-300" style="width: 0%"></div>
-							</div>
-							<div class="grid grid-cols-3 gap-2 pt-1">
-								<div class="rounded-lg bg-emerald-50 p-2 text-center">
-									<p class="text-2xl font-bold text-emerald-700">0</p>
-									<p class="text-xs text-emerald-500">Good</p>
-								</div>
-								<div class="rounded-lg bg-orange-50 p-2 text-center">
-									<p class="text-2xl font-bold text-orange-700">0</p>
-									<p class="text-xs text-orange-500">Damaged</p>
-								</div>
-								<div class="rounded-lg bg-red-50 p-2 text-center">
-									<p class="text-2xl font-bold text-red-700">0</p>
-									<p class="text-xs text-red-500">Missing</p>
-								</div>
-							</div>
-							<p class="text-xs text-gray-400">No inspections recorded yet.</p>
-						</div>
-					{:else}
-						<div class="space-y-3">
-							<div class="flex items-center justify-between text-sm">
-								<span class="text-gray-500">Good condition rate</span>
-								<span
-									class="font-bold {performanceStats.itemHealth.goodRate === null
-										? 'text-gray-500'
-										: performanceStats.itemHealth.goodRate >= 90
-											? 'text-emerald-600'
-											: performanceStats.itemHealth.goodRate >= 70
-												? 'text-amber-600'
-												: 'text-red-600'}"
-								>
-									{performanceStats.itemHealth.goodRate === null
-										? 'N/A'
-										: `${performanceStats.itemHealth.goodRate}%`}
-								</span>
-							</div>
-							<div class="h-2 w-full overflow-hidden rounded-full bg-gray-100">
-								<div
-									class="h-2 rounded-full bg-emerald-500"
-									style="width: {performanceStats.itemHealth.goodRate ?? 0}%"
-								></div>
-							</div>
-							<div class="grid grid-cols-3 gap-2 pt-1">
-								<div class="rounded-lg bg-emerald-50 p-2 text-center">
-									<p class="text-2xl font-bold text-emerald-700">
-										{performanceStats.itemHealth.goodCondition}
-									</p>
-									<p class="text-xs text-emerald-500">Good</p>
-								</div>
-								<div class="rounded-lg bg-orange-50 p-2 text-center">
-									<p class="text-2xl font-bold text-orange-700">
-										{performanceStats.itemHealth.damaged}
-									</p>
-									<p class="text-xs text-orange-500">Damaged</p>
-								</div>
-								<div class="rounded-lg bg-red-50 p-2 text-center">
-									<p class="text-2xl font-bold text-red-700">
-										{performanceStats.itemHealth.missing}
-									</p>
-									<p class="text-xs text-red-500">Missing</p>
-								</div>
-							</div>
-							<p class="text-xs text-gray-400">
-								{performanceStats.itemHealth.totalInspected} items inspected
-							</p>
-						</div>
-					{/if}
-				</div>
-
-				<!-- Replacement Record -->
-				<div class="rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100">
-					<div class="mb-4 flex items-center gap-2">
-						<div class="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50">
-							<PackageX class="h-4 w-4 text-emerald-600" />
-						</div>
-						<h3 class="font-semibold text-gray-900">Replacement Record</h3>
-					</div>
-					{#if performanceStats.replacement.totalObligations === 0}
-						<div class="space-y-3">
-							<div class="flex items-center justify-between text-sm">
-								<span class="text-gray-500">Outstanding items</span>
-								<span class="font-bold text-gray-500">0 items</span>
-							</div>
-							<div class="grid grid-cols-2 gap-2">
-								<div class="rounded-lg bg-red-50 p-2 text-center">
-									<p class="text-2xl font-bold text-red-700">0</p>
-									<p class="text-xs text-red-500">Pending cases</p>
-								</div>
-								<div class="rounded-lg bg-emerald-50 p-2 text-center">
-									<p class="text-2xl font-bold text-emerald-700">0</p>
-									<p class="text-xs text-emerald-500">Resolved cases</p>
-								</div>
-							</div>
-							<div class="space-y-1 text-xs text-gray-400">
-								<div class="flex justify-between">
-									<span>Recorded ({performanceStats.periodLabel})</span>
-									<span>0 items</span>
-								</div>
-								<div class="flex justify-between">
-									<span>Total items affected</span>
-									<span>0 items</span>
-								</div>
-								<div class="flex justify-between">
-									<span>Items replaced</span>
-									<span>0 items</span>
-								</div>
-							</div>
-							<p class="text-xs text-gray-400">No replacement records yet.</p>
-						</div>
-					{:else}
-						<div class="space-y-3">
-							<div class="flex items-center justify-between text-sm">
-								<span class="text-gray-500">Outstanding items</span>
-								<span
-									class="font-bold {performanceStats.replacement.balance > 0
-										? 'text-red-600'
-										: 'text-emerald-600'}"
-								>
-									{performanceStats.replacement.balance} item{performanceStats.replacement
-										.balance !== 1
-										? 's'
-										: ''}
-								</span>
-							</div>
-							<div class="grid grid-cols-2 gap-2">
-								<div class="rounded-lg bg-red-50 p-2 text-center">
-									<p class="text-2xl font-bold text-red-700">
-										{performanceStats.replacement.pendingCount}
-									</p>
-									<p class="text-xs text-red-500">Pending cases</p>
-								</div>
-								<div class="rounded-lg bg-emerald-50 p-2 text-center">
-									<p class="text-2xl font-bold text-emerald-700">
-										{performanceStats.replacement.resolvedCount}
-									</p>
-									<p class="text-xs text-emerald-500">Resolved cases</p>
-								</div>
-							</div>
-							<div class="space-y-1 text-xs text-gray-400">
-								<div class="flex justify-between">
-									<span>Recorded ({performanceStats.periodLabel})</span>
-									<span
-										>{performanceStats.replacement.periodIncurredAmount} item{performanceStats
-											.replacement.periodIncurredAmount !== 1
-											? 's'
-											: ''}</span
-									>
-								</div>
-								<div class="flex justify-between">
-									<span>Total items affected</span>
-									<span
-										>{performanceStats.replacement.totalAmount} item{performanceStats.replacement
-											.totalAmount !== 1
-											? 's'
-											: ''}</span
-									>
-								</div>
-								<div class="flex justify-between">
-									<span>Items replaced</span>
-									<span class="text-emerald-600"
-										>{performanceStats.replacement.amountPaid} item{performanceStats.replacement
-											.amountPaid !== 1
-											? 's'
-											: ''}</span
-									>
-								</div>
-							</div>
-						</div>
-					{/if}
-				</div>
+							<b>{step.label}</b>
+							<small>{step.when}</small>
+						</li>
+					{/each}
+				</ol>
 			</div>
 		{/if}
-
-
-		<!-- ── Main 2-col grid ─────────────────────────────────────────────── -->
-		<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
-			<!-- LEFT col ────────────────────────────────────────────────────── -->
-			<div class="space-y-6 lg:col-span-2">
-				<!-- Currently Borrowed -->
-				{#if borrowedNotificationsLoading}
-					<div class="space-y-4 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 animate-pulse">
-						<Skeleton class="h-5 w-40" />
-						<div class="space-y-2">
-							<Skeleton class="h-12 w-full" />
-							<Skeleton class="h-12 w-full" />
-						</div>
-					</div>
-				{:else}
-					<div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-gray-100">
-					<div class="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-						<div class="flex items-center gap-2">
-							<PackageOpen size={18} class="text-violet-600" />
-							<h2 class="text-sm font-semibold text-gray-900">Currently Borrowed</h2>
-						</div>
-						<a
-							href="/student/requests?tab=active"
-							class="flex items-center gap-1 text-xs font-medium text-pink-600 hover:text-pink-700"
-						>
-							View all <ArrowRight size={13} />
-						</a>
-					</div>
-
-					{#if activeRequests.length === 0}
-						<div class="flex min-h-48 flex-col items-center justify-center px-5 py-10 text-center">
-							<PackageCheck size={32} class="mx-auto text-pink-600" />
-							<p class="mt-2 text-sm text-gray-500">No currently borrowed items</p>
-						</div>
-					{:else}
-						<ul class="divide-y divide-gray-50">
-							{#each activeRequests as req}
-								{@const Icon = statusIcon(req.status)}
-								{@const badge = req.daysUntilDue !== null ? dueBadge(req.daysUntilDue) : null}
-								<li class="px-4 py-3 transition-colors hover:bg-gray-50/60 sm:px-5 sm:py-4">
-									<div class="flex items-start gap-3">
-										<!-- Item images -->
-										<div class="flex shrink-0 -space-x-2">
-											{#each req.items.slice(0, 2) as item}
-												{#if item.picture}
-													{@const imgId = `al-${req.rawId}-${item.name}`}
-													<img
-														src={item.picture}
-														alt={item.name}
-														id={imgId}
-														class="h-10 w-10 rounded-lg object-cover ring-2 ring-white sm:h-12 sm:w-12"
-														onerror={(e) => {
-															(e.currentTarget as HTMLImageElement).style.display = 'none';
-															(
-																e.currentTarget as HTMLImageElement
-															).nextElementSibling?.removeAttribute('style');
-														}}
-													/>
-													<div
-														class="h-10 w-10 overflow-hidden rounded-lg ring-2 ring-white sm:h-12 sm:w-12"
-														style="display:none"
-													>
-														<ItemImagePlaceholder size="sm" />
-													</div>
-												{:else}
-													<div
-														class="h-10 w-10 overflow-hidden rounded-lg ring-2 ring-white sm:h-12 sm:w-12"
-													>
-														<ItemImagePlaceholder size="sm" />
-													</div>
-												{/if}
-											{/each}
-											{#if req.items.length > 2}
-												<div
-													class="flex h-10 w-10 items-center justify-center rounded-lg bg-gray-200 text-[10px] font-semibold text-gray-600 ring-2 ring-white sm:h-12 sm:w-12 sm:text-xs"
-												>
-													+{req.items.length - 2}
-												</div>
-											{/if}
-										</div>
-
-										<!-- Content -->
-										<div class="min-w-0 flex-1">
-											<p class="truncate text-sm font-semibold text-gray-900 sm:text-base">
-												{req.items[0]?.name || 'Item'}{req.items.length > 1
-													? ` +${req.items.length - 1}`
-													: ''}
-											</p>
-											<div
-												class="mt-1 flex flex-col gap-0.5 text-xs text-gray-500 sm:flex-row sm:items-center sm:gap-2"
-											>
-												<span class="font-mono text-[11px] sm:text-xs">{req.id}</span>
-												<span class="hidden sm:inline">·</span>
-												<span class="text-[11px] sm:text-xs"
-													>Due {new Date(req.returnDate).toLocaleDateString('en-US', {
-														month: 'short',
-														day: 'numeric'
-													})}</span
-												>
-											</div>
-											<!-- Status badges on mobile -->
-											<div class="mt-2 flex flex-wrap items-center gap-1.5 sm:hidden">
-												<span
-													class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {statusColor(
-														req.status
-													)}"
-												>
-													<Icon size={10} />
-													{req.statusLabel}
-												</span>
-												{#if badge}
-													<span
-														class="rounded-full px-2 py-0.5 text-[10px] font-semibold {badge.color}"
-													>
-														{badge.label}
-													</span>
-												{/if}
-											</div>
-										</div>
-
-										<!-- Status badges on desktop -->
-										<div class="hidden shrink-0 flex-col items-end gap-1.5 sm:flex">
-											<span
-												class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium {statusColor(
-													req.status
-												)}"
-											>
-												<Icon size={11} />
-												{req.statusLabel}
-											</span>
-											{#if badge}
-												<span class="rounded-full px-2.5 py-1 text-xs font-semibold {badge.color}">
-													{badge.label}
-												</span>
-											{/if}
-										</div>
-									</div>
-								</li>
-							{/each}
-						</ul>
-					{/if}
-				</div>
-				{/if}
-
-				<!-- Pending Requests -->
-				{#if pendingReqPerformanceLoading}
-					<div class="space-y-4 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 animate-pulse">
-						<Skeleton class="h-5 w-40" />
-						<div class="space-y-2">
-							<Skeleton class="h-12 w-full" />
-							<Skeleton class="h-12 w-full" />
-						</div>
-					</div>
-				{:else}
-					<div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-gray-100">
-					<div class="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-						<div class="flex items-center gap-2">
-							<Clock size={18} class="text-yellow-500" />
-							<h2 class="text-sm font-semibold text-gray-900">Recent Requests</h2>
-						</div>
-						<a
-							href="/student/requests"
-							class="flex items-center gap-1 text-xs font-medium text-pink-600 hover:text-pink-700"
-						>
-							View all <ArrowRight size={13} />
-						</a>
-					</div>
-
-					{#if pendingRequests.length === 0}
-						<div class="flex min-h-48 flex-col items-center justify-center px-5 py-10 text-center">
-							<CheckCircle2 size={32} class="mx-auto text-pink-600" />
-							<p class="mt-2 text-sm text-gray-500">No pending requests</p>
-						</div>
-					{:else}
-						<ul class="divide-y divide-gray-50">
-							{#each pendingRequests as req}
-								{@const Icon = statusIcon(req.status)}
-								<li class="px-4 py-3 transition-colors hover:bg-gray-50/60 sm:px-5 sm:py-4">
-									<div class="flex items-start gap-3">
-										<!-- Item images -->
-										<div class="flex shrink-0 -space-x-2">
-											{#each req.items.slice(0, 2) as item}
-												{#if item.picture}
-													<img
-														src={item.picture}
-														alt={item.name}
-														class="h-10 w-10 rounded-lg object-cover ring-2 ring-white sm:h-12 sm:w-12"
-														onerror={(e) => {
-															(e.currentTarget as HTMLImageElement).style.display = 'none';
-															(
-																e.currentTarget as HTMLImageElement
-															).nextElementSibling?.removeAttribute('style');
-														}}
-													/>
-													<div
-														class="h-10 w-10 overflow-hidden rounded-lg ring-2 ring-white sm:h-12 sm:w-12"
-														style="display:none"
-													>
-														<ItemImagePlaceholder size="sm" />
-													</div>
-												{:else}
-													<div
-														class="h-10 w-10 overflow-hidden rounded-lg ring-2 ring-white sm:h-12 sm:w-12"
-													>
-														<ItemImagePlaceholder size="sm" />
-													</div>
-												{/if}
-											{/each}
-											{#if req.items.length > 2}
-												<div
-													class="flex h-10 w-10 items-center justify-center rounded-lg bg-gray-200 text-[10px] font-semibold text-gray-600 ring-2 ring-white sm:h-12 sm:w-12 sm:text-xs"
-												>
-													+{req.items.length - 2}
-												</div>
-											{/if}
-										</div>
-
-										<!-- Content -->
-										<div class="min-w-0 flex-1">
-											<p class="truncate text-sm font-semibold text-gray-900 sm:text-base">
-												{req.items[0]?.name || 'Item'}{req.items.length > 1
-													? ` +${req.items.length - 1}`
-													: ''}
-											</p>
-											<div
-												class="mt-1 flex flex-col gap-0.5 text-xs text-gray-500 sm:flex-row sm:items-center sm:gap-2"
-											>
-												<span class="font-mono text-[11px] sm:text-xs">{req.id}</span>
-												<span class="hidden sm:inline">·</span>
-												<span class="flex items-center gap-1 text-[11px] sm:text-xs">
-													<CalendarDays size={11} class="shrink-0" />
-													<span class="truncate"
-														>{new Date(req.borrowDate).toLocaleDateString('en-US', {
-															month: 'short',
-															day: 'numeric'
-														})} – {new Date(req.returnDate).toLocaleDateString('en-US', {
-															month: 'short',
-															day: 'numeric'
-														})}</span
-													>
-												</span>
-											</div>
-											<!-- Status badge on mobile -->
-											<div class="mt-2 sm:hidden">
-												<span
-													class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {statusColor(
-														req.status
-													)}"
-												>
-													<Icon size={10} />
-													{req.statusLabel}
-												</span>
-											</div>
-										</div>
-
-										<!-- Status badge on desktop -->
-										<div class="hidden shrink-0 sm:block">
-											<span
-												class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium {statusColor(
-													req.status
-												)}"
-											>
-												<Icon size={11} />
-												{req.statusLabel}
-											</span>
-										</div>
-									</div>
-								</li>
-							{/each}
-						</ul>
-					{/if}
-				</div>
-				{/if}
-
-				<!-- Recent History -->
-				{#if recentHistoryLoading}
-					<div class="space-y-4 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 animate-pulse">
-						<Skeleton class="h-5 w-40" />
-						<div class="space-y-2">
-							<Skeleton class="h-10 w-full" />
-							<Skeleton class="h-10 w-full" />
-						</div>
-					</div>
-				{:else if recentHistory.length > 0}
-					<div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-gray-100">
-						<div class="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-							<div class="flex items-center gap-2">
-								<CheckCircle2 size={18} class="text-teal-500" />
-								<h2 class="text-sm font-semibold text-gray-900">Recent History</h2>
-							</div>
-							<a
-								href="/student/account/history"
-								class="flex items-center gap-1 text-xs font-medium text-pink-600 hover:text-pink-700"
-							>
-								View all <ArrowRight size={13} />
-							</a>
-						</div>
-						<ul class="divide-y divide-gray-50">
-							{#each recentHistory as req}
-								{@const Icon = statusIcon(req.status)}
-								<li class="flex items-center gap-4 px-5 py-4 transition-colors hover:bg-gray-50/60">
-									<div class="min-w-0 flex-1">
-										<p class="truncate text-sm font-medium text-gray-800">
-											{req.items
-												.slice(0, 2)
-												.map((i) => i.name)
-												.join(', ')}{req.items.length > 2 ? ` +${req.items.length - 2}` : ''}
-										</p>
-										<p class="mt-0.5 font-mono text-xs text-gray-400">{req.id}</p>
-									</div>
-									<div class="flex shrink-0 flex-col items-end gap-1">
-										<span
-											class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium {statusColor(
-												req.status
-											)}"
-										>
-											<Icon size={10} />
-											{req.statusLabel}
-										</span>
-										<span class="text-xs text-gray-400">{relativeTime(req.createdAt)}</span>
-									</div>
-								</li>
-							{/each}
-						</ul>
-					</div>
-				{/if}
+	{:else if !loading && !caseCount}
+		<div class="rqhero t-green">
+			<span class="rqic"><Plus size={24} /></span>
+			<div class="rqh">
+				<div class="rqk">No open request</div>
+				<h2>Need equipment for a lab?</h2>
+				<p class="rqeta"><Clock size={14} />The earliest day you can book is {shortDay(earliest, true)}</p>
 			</div>
-
-			<!-- RIGHT sidebar ─────────────────────────────────────────────── -->
-			<div class="space-y-6 lg:sticky lg:top-6 lg:self-start">
-				<!-- Notifications -->
-				{#if notificationsLoading}
-					<div class="space-y-4 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 animate-pulse">
-						<Skeleton class="h-5 w-40" />
-						<div class="space-y-2">
-							<Skeleton class="h-10 w-full" />
-							<Skeleton class="h-10 w-full" />
-							<Skeleton class="h-10 w-full" />
-						</div>
-					</div>
-				{:else}
-					<div class="overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-gray-100">
-						<!-- Header -->
-						<div class="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-							<div class="flex items-center gap-2">
-								<BellRing size={17} class="text-orange-500" />
-								<h2 class="text-sm font-semibold text-gray-900">Notifications</h2>
-							</div>
-							{#if notificationUnreadCount > 0}
-								<span
-									class="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-semibold text-orange-700"
-								>{notificationUnreadCount} unread</span>
-							{/if}
-						</div>
-
-						{#if dashboardNotifications.length === 0}
-							<div class="flex min-h-36 flex-col items-center justify-center px-5 py-8 text-center">
-								<BellRing size={28} class="mx-auto text-pink-300" />
-								<p class="mt-2 text-xs text-gray-400">No notifications at the moment</p>
-							</div>
-						{:else}
-							<ul class="divide-y divide-gray-50">
-								{#each dashboardNotifications.slice(0, 3) as notif (notif.id)}
-									<li>
-										<button
-											type="button"
-											onclick={() => openNotification(notif)}
-											class="flex w-full px-5 py-3 text-left transition-colors hover:bg-orange-50/70 {notif.isRead
-												? 'bg-white'
-												: 'bg-orange-50/60'}"
-										>
-										<div class="flex items-start gap-2.5">
-											<!-- Unread dot -->
-											{#if !notif.isRead}
-												<span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-orange-500"></span>
-											{:else}
-												<span class="mt-1.5 h-1.5 w-1.5 shrink-0"></span>
-											{/if}
-											<div class="min-w-0 flex-1">
-												<p class="truncate text-xs font-semibold {notif.isRead ? 'text-gray-700' : 'text-gray-900'}">
-													{notif.title}
-												</p>
-												<p class="mt-0.5 line-clamp-2 text-[11px] text-gray-500">{notif.message}</p>
-												<p class="mt-1 text-[10px] text-gray-400">{relativeTime(notif.createdAt)}</p>
-											</div>
-										</div>
-										</button>
-									</li>
-								{/each}
-							</ul>
-							<div class="border-t border-gray-100 px-5 py-3">
-								<a
-									href="/student/account/notifications"
-									class="flex items-center gap-1 text-xs font-medium text-pink-600 hover:text-pink-700"
-								>
-									View all notifications <ArrowRight size={12} />
-								</a>
-							</div>
-						{/if}
-					</div>
-				{/if}
-
-				<!-- Performance -->
-				{#if pendingReqPerformanceLoading}
-					<div class="space-y-4 rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100 animate-pulse">
-						<Skeleton class="h-5 w-32" />
-						{#each Array(4) as _}
-							<Skeleton class="h-10 w-full rounded-lg" />
-						{/each}
-					</div>
-				{:else}
-					<div class="rounded-xl bg-white p-5 shadow-sm ring-1 ring-gray-100">
-						<div class="mb-4 flex items-center gap-2">
-							<TrendingUp size={17} class="text-pink-600" />
-							<h2 class="text-sm font-semibold text-gray-900">Performance</h2>
-						</div>
-						<div class="space-y-3">
-							{#each requestOverview.rows as row}
-								<div class="grid grid-cols-[auto_1fr_auto_80px] items-center gap-3">
-									<span class="h-2.5 w-2.5 rounded-full {row.dot}"></span>
-									<p class="text-sm text-gray-600">{row.label}</p>
-									<p class="text-lg font-semibold {row.text}">{row.value}</p>
-									<div class="h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
-										<div
-											class="h-1.5 rounded-full {row.bar}"
-											style="width: {(row.value / requestOverview.max) * 100}%"
-										></div>
-									</div>
-								</div>
-							{/each}
-						</div>
-					</div>
-				{/if}
+			<div class="rqacts">
+				<a class="btn primary" href="/student/request"><Plus size={16} />New request</a>
 			</div>
 		</div>
+	{/if}
+
+	<KpiStrip items={kpis} {loading} data-tour="student-dash-stats" />
+
+	<div class="dgrid dg-a">
+		<section class="card" data-tour="student-dash-trust">
+			<div class="ch">
+				<div>
+					<h3>Your trust score</h3>
+					<p class="s" style="margin:2px 0 0">Week by week this semester</p>
+				</div>
+				<a class="link" href="/student/rules">How it works</a>
+			</div>
+			<div class="headline">
+				<b>{trust?.score ?? '—'}</b><span>of 100{trust ? ` · ${trust.tierLabel}` : ''}</span>
+				{#if trustChange && trustChange.d !== 0}
+					<span class="delta {trustChange.d > 0 ? 'good' : 'bad'}">{trustChange.d > 0 ? '▲' : '▼'} {Math.abs(trustChange.d)} since {trustChange.month}</span>
+				{/if}
+			</div>
+			{#if trustPoints.length > 1}
+				<TrendChart points={trustPoints} names={['Trust score']} max={100} firstColumn="Week" aria="Your trust score week by week this semester, now {trust?.score ?? 'not scored'} of 100" />
+			{:else}
+				<p class="qempty">{loading ? 'Loading…' : 'Your score history starts with your first request.'}</p>
+			{/if}
+			{#if facts.length}
+				<div class="tsfacts">
+					{#each facts as [v, label] (label)}
+						<span><b class={v > 0 ? 'up' : 'down'}>{v > 0 ? `+${v}` : `−${Math.abs(v)}`}</b>{label}</span>
+					{/each}
+				</div>
+			{/if}
+		</section>
+
+		<section class="card">
+			<div class="ch"><h3>Your requests</h3><a class="link" href="/student/account/history">History</a></div>
+			<DonutChart {segments} center="requests">
+				{#snippet note()}
+					{#if badReturns}
+						<p class="dnote"><TriangleAlert size={15} />{plural(badReturns, 'return')} with missing or damaged equipment{owedPieces ? ', still to replace' : ', since replaced'}</p>
+					{:else if counts.returned}
+						<p class="dnote ok"><CircleCheck size={15} />Everything you returned was in good condition</p>
+					{/if}
+				{/snippet}
+			</DonutChart>
+		</section>
+	</div>
+
+	<div class="dgrid dg-b">
+		<DashCard title="Recent requests" sub="Finished, newest first" link={{ text: 'History', href: '/student/account/history' }} foot={`${plural(inSemester.length, 'request')} this semester`} footLink={{ text: 'See all', href: '/student/account/history' }}>
+			<div class="erows">
+				{#each recent as r (r.id)}
+					{@const st = shownStatus(r)}
+					<EntityRow onclick={() => openRequest(r.id)} code name={reqCode(r.id)} sub="{plural(r.items.length, 'equipment', 'equipment')} · {formatDate(r.borrowDate || r.createdAt)}" label="Open {reqCode(r.id)}">
+						{#snippet lead()}<EquipmentPhoto name={r.items[0]?.name ?? 'Equipment'} picture={r.items[0]?.picture ?? null} size={40} />{/snippet}
+						{#snippet val()}<span class="badge {statusTone(st)}">{statusText(st)}</span>{/snippet}
+					</EntityRow>
+				{:else}
+					<p class="qempty">{loading ? 'Loading…' : 'No finished requests yet.'}</p>
+				{/each}
+			</div>
+		</DashCard>
+
+		<DashCard title="Notifications" sub="Latest first" link={{ text: 'See all', href: '/student/account/notifications' }} foot={`${unread} unread`}>
+			<div class="erows">
+				{#each notes.slice(0, 4) as n (n.id)}
+					<EntityRow onclick={() => openNotification(n)} unread={!n.isRead} name={n.title} sub={n.message} label="Open notification: {n.title}">
+						{#snippet lead()}{@render ic(noteIcon(n))}{/snippet}
+						{#snippet val()}<span class="ntime">{noteWhen(n.createdAt)}</span>{/snippet}
+					</EntityRow>
+				{:else}
+					<p class="qempty"><Bell size={18} />{loading ? 'Loading…' : 'No notifications yet.'}</p>
+				{/each}
+			</div>
+		</DashCard>
+	</div>
+
+	<div class="dgrid dg-c">
+		<DashCard title="Returns" sub="On time or late" link={{ text: 'History', href: '/student/account/history' }} foot="All your returns" footRight={perf?.onTimeRate != null ? `${perf.onTimeRate}% on time` : ''}>
+			<div class="erows">
+				<EntityRow name="On time" sub="{share(perf?.onTime ?? 0, returnsTotal)}% of returns" bar={{ pct: share(perf?.onTime ?? 0, returnsTotal) }} valueSub="times">
+					{#snippet lead()}{@render ic(Check)}{/snippet}
+					{#snippet val()}<b>{perf?.onTime ?? 0}</b>{/snippet}
+				</EntityRow>
+				<EntityRow name="Late" sub="{share(perf?.late ?? 0, returnsTotal)}% of returns" bar={{ pct: share(perf?.late ?? 0, returnsTotal), tone: 'amber' }} valueSub="times">
+					{#snippet lead()}{@render ic(TriangleAlert)}{/snippet}
+					{#snippet val()}<b>{perf?.late ?? 0}</b>{/snippet}
+				</EntityRow>
+				<EntityRow name="Not picked up" sub="{share(expired, returnsTotal)}% of returns" bar={{ pct: share(expired, returnsTotal), tone: 'red' }} valueSub="times">
+					{#snippet lead()}{@render ic(TriangleAlert)}{/snippet}
+					{#snippet val()}<b>{expired}</b>{/snippet}
+				</EntityRow>
+			</div>
+		</DashCard>
+
+		<DashCard title="Equipment you returned" sub="As checked by the custodian" foot={health ? `${plural(health.totalInspected, 'equipment', 'equipment')} checked` : ''}>
+			<div class="erows">
+				<EntityRow name="Good" sub="{share(health?.goodCondition ?? 0, health?.totalInspected ?? 0)}% of equipment" bar={{ pct: share(health?.goodCondition ?? 0, health?.totalInspected ?? 0) }} valueSub="equipment">
+					{#snippet lead()}{@render ic(Check)}{/snippet}
+					{#snippet val()}<b>{health?.goodCondition ?? 0}</b>{/snippet}
+				</EntityRow>
+				<EntityRow name="Damaged" sub="{share(health?.damaged ?? 0, health?.totalInspected ?? 0)}% of equipment" bar={{ pct: share(health?.damaged ?? 0, health?.totalInspected ?? 0), tone: 'amber' }} valueSub="equipment">
+					{#snippet lead()}{@render ic(TriangleAlert)}{/snippet}
+					{#snippet val()}<b>{health?.damaged ?? 0}</b>{/snippet}
+				</EntityRow>
+				<EntityRow name="Missing" sub="{share(health?.missing ?? 0, health?.totalInspected ?? 0)}% of equipment" bar={{ pct: share(health?.missing ?? 0, health?.totalInspected ?? 0), tone: 'red' }} valueSub="equipment">
+					{#snippet lead()}{@render ic(TriangleAlert)}{/snippet}
+					{#snippet val()}<b>{health?.missing ?? 0}</b>{/snippet}
+				</EntityRow>
+			</div>
+		</DashCard>
+
+		<DashCard title="Good to know" sub="From the rules" link={{ text: 'Rules', href: '/student/rules' }}>
+			<div class="erows">
+				<EntityRow href="/student/rules" name="One request at a time" sub="the next one after this is returned">
+					{#snippet lead()}{@render ic(ClipboardList)}{/snippet}
+				</EntityRow>
+				<EntityRow href="/student/rules" name="Book two days ahead" sub="earliest day: {shortDay(earliest, true)}">
+					{#snippet lead()}{@render ic(CalendarDays)}{/snippet}
+				</EntityRow>
+				<EntityRow href="/student/rules" name="Check at pickup" sub="report damage before you leave the desk">
+					{#snippet lead()}{@render ic(ShieldCheck)}{/snippet}
+				</EntityRow>
+			</div>
+		</DashCard>
+	</div>
 </div>
