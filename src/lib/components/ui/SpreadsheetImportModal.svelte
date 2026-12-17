@@ -23,7 +23,8 @@
 	 * together, so an import never lands half-done.
 	 */
 	import type { Snippet } from 'svelte';
-	import { Upload, Download, X, FileSpreadsheet, CircleAlert, CircleCheck, LoaderCircle } from 'lucide-svelte';
+	import { Upload, Download, FileSpreadsheet, CircleAlert, CircleCheck, LoaderCircle, Check } from 'lucide-svelte';
+	import Dialog from '$lib/components/ui/Dialog.svelte';
 	import { ImportRowsError, type ImportRowIssue } from '$lib/api/imports';
 
 	type Row = Record<string, string | number | undefined>;
@@ -208,138 +209,50 @@
 	const previewColumns = $derived(columns.filter((c) => rows.some((r) => r[c.key] !== undefined) || c.required));
 </script>
 
-<div class="fixed inset-0 z-50 overflow-y-auto">
-	<button type="button" class="fixed inset-0 bg-black/40 backdrop-blur-sm" onclick={onClose} aria-label="Close" tabindex="-1"></button>
-
-	<div class="flex min-h-full items-end justify-center p-0 sm:items-center sm:p-4">
-		<div
-			class="relative flex max-h-[90vh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-w-3xl sm:rounded-3xl"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="import-title"
-		>
-			<div class="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 sm:px-6">
-				<div class="flex items-start gap-3">
-					<div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-pink-600 text-white">
-						<FileSpreadsheet size={20} />
-					</div>
-					<div>
-						<h2 id="import-title" class="text-base font-bold text-gray-900 sm:text-lg">{title}</h2>
-						<p class="mt-0.5 text-sm text-gray-500">{description}</p>
-					</div>
+<!-- Spreadsheet import in the redesign's dialog (preview MODALS.importdon):
+     Upload → Review → Done, nothing saved until every row is valid. -->
+<Dialog open size="wide" {title} subtitle={description} tone="pink" steps={['Upload', 'Review', 'Done']} step={done ? 2 : rows.length ? 1 : 0} busy={importing} onclose={onClose}>
+	{#snippet icon()}<FileSpreadsheet size={22} />{/snippet}
+	{#if done}
+		<ul class="mnext" style="grid-column:1/-1" role="status"><li><CircleCheck size={15} /><span><b>Import complete.</b> {done}</span></li></ul>
+	{:else}
+		{#if extra}<div style="grid-column:1/-1">{@render extra()}</div>{/if}
+		<label class="drop" style="grid-column:1/-1;padding:28px" class:busy={parsing}>
+			{#if parsing}<LoaderCircle size={22} class="animate-spin" /><b>Reading the file…</b>{:else}<Upload size={22} /><b>{fileName || 'Drop a file here or choose one'}</b><small>{fileName ? 'Click to choose another file' : 'Excel or CSV · first sheet only · up to ' + MAX_ROWS + ' rows'}</small>{/if}
+			<input type="file" accept=".xlsx,.xls,.csv" hidden disabled={parsing} onchange={(e) => readFile(e.currentTarget)} />
+		</label>
+		<p class="hint" style="grid-column:1/-1;margin:0"><span>Columns: {columns.map((c) => c.label + (c.required ? ' *' : '')).join(', ')}</span><button type="button" class="btn sm" style="margin-left:auto" onclick={downloadTemplate}><Download size={14} />Template</button></p>
+		{#if parseError}
+			<p class="callout" style="grid-column:1/-1;margin:0" role="alert"><CircleAlert size={16} /><span>{parseError}</span></p>
+		{/if}
+		{#if issues.length}
+			<div class="callout" style="grid-column:1/-1;margin:0;display:block" role="alert">
+				<b>{issues.length} {issues.length === 1 ? 'problem' : 'problems'} to fix in the file. Nothing has been imported.</b>
+				<ul style="margin:6px 0 0;padding-left:18px;max-height:160px;overflow-y:auto;font-size:12px">
+					{#each issues.slice(0, 100) as issue, i (i)}<li><b>Row {issue.row}:</b> {issue.message}</li>{/each}
+				</ul>
+			</div>
+		{/if}
+		{#if rows.length}
+			<div style="grid-column:1/-1">
+				<p class="ml" style="margin:0 0 8px">{rows.length} {rows.length === 1 ? 'row' : 'rows'} {issues.length ? 'read' : 'ready'}{rows.length > PREVIEW_ROWS ? ` · showing the first ${PREVIEW_ROWS}` : ''}</p>
+				<div class="tw" style="overflow-x:auto;max-height:300px">
+					<table>
+						<thead><tr><th>Row</th>{#each previewColumns as column (column.key)}<th style="white-space:nowrap">{column.label}</th>{/each}</tr></thead>
+						<tbody>
+							{#each rows.slice(0, PREVIEW_ROWS) as row, i (i)}
+								<tr><td class="s">{i + 2}</td>{#each previewColumns as column (column.key)}<td title={String(row[column.key] ?? '')} style="max-width:12rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{row[column.key] ?? '—'}</td>{/each}</tr>
+							{/each}
+						</tbody>
+					</table>
 				</div>
-				<button type="button" onclick={onClose} class="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600" aria-label="Close">
-					<X size={20} />
-				</button>
 			</div>
-
-			<div class="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
-				{#if done}
-					<div class="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4" role="status">
-						<CircleCheck size={20} class="mt-0.5 shrink-0 text-emerald-600" />
-						<div>
-							<p class="text-sm font-semibold text-emerald-900">Import complete</p>
-							<p class="mt-0.5 text-sm text-emerald-800">{done}</p>
-						</div>
-					</div>
-				{:else}
-					{@render extra?.()}
-
-					<div class="flex flex-col gap-3 rounded-xl border border-dashed border-gray-300 bg-gray-50 p-4 sm:flex-row sm:items-center sm:justify-between">
-						<div class="min-w-0">
-							<p class="text-sm font-semibold text-gray-900">{fileName || 'Choose an Excel or CSV file'}</p>
-							<p class="mt-0.5 text-xs text-gray-500">
-								First sheet only · up to {MAX_ROWS} rows · columns: {columns.map((c) => c.label + (c.required ? '*' : '')).join(', ')}
-							</p>
-						</div>
-						<div class="flex shrink-0 flex-wrap gap-2">
-							<button
-								type="button"
-								onclick={downloadTemplate}
-								class="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
-							>
-								<Download size={15} /> Template
-							</button>
-							<label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-pink-600 px-3 py-2 text-sm font-semibold text-white hover:bg-pink-700 {parsing ? 'pointer-events-none opacity-60' : ''}">
-								{#if parsing}
-									<LoaderCircle size={15} class="animate-spin" /> Reading…
-								{:else}
-									<Upload size={15} /> {fileName ? 'Choose another file' : 'Choose file'}
-								{/if}
-								<input type="file" accept=".xlsx,.xls,.csv" class="sr-only" disabled={parsing} onchange={(e) => readFile(e.currentTarget)} />
-							</label>
-						</div>
-					</div>
-
-					{#if parseError}
-						<div class="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
-							<CircleAlert size={16} class="mt-0.5 shrink-0" />
-							<span>{parseError}</span>
-						</div>
-					{/if}
-
-					{#if issues.length}
-						<div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3" role="alert">
-							<p class="text-sm font-semibold text-amber-900">
-								{issues.length} problem{issues.length === 1 ? '' : 's'} to fix in the file. Nothing has been imported.
-							</p>
-							<ul class="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-amber-900">
-								{#each issues.slice(0, 100) as issue, i (i)}
-									<li><span class="font-semibold">Row {issue.row}:</span> {issue.message}</li>
-								{/each}
-							</ul>
-						</div>
-					{/if}
-
-					{#if rows.length}
-						<div>
-							<p class="mb-2 text-sm font-semibold text-gray-900">
-								{rows.length} row{rows.length === 1 ? '' : 's'} {issues.length ? 'read' : 'ready'}
-								{#if rows.length > PREVIEW_ROWS}<span class="font-normal text-gray-500"> · showing the first {PREVIEW_ROWS}</span>{/if}
-							</p>
-							<div class="overflow-x-auto rounded-lg border border-gray-200">
-								<table class="min-w-full divide-y divide-gray-200 text-xs">
-									<thead class="bg-gray-50 text-left font-semibold tracking-wide text-gray-500 uppercase">
-										<tr>
-											<th scope="col" class="px-3 py-2">Row</th>
-											{#each previewColumns as column (column.key)}
-												<th scope="col" class="px-3 py-2 whitespace-nowrap">{column.label}</th>
-											{/each}
-										</tr>
-									</thead>
-									<tbody class="divide-y divide-gray-100 bg-white">
-										{#each rows.slice(0, PREVIEW_ROWS) as row, i (i)}
-											<tr>
-												<td class="px-3 py-2 text-gray-400 tabular-nums">{i + 2}</td>
-												{#each previewColumns as column (column.key)}
-													<td class="max-w-48 truncate px-3 py-2 text-gray-800" title={String(row[column.key] ?? '')}>{row[column.key] ?? '—'}</td>
-												{/each}
-											</tr>
-										{/each}
-									</tbody>
-								</table>
-							</div>
-						</div>
-					{/if}
-				{/if}
-			</div>
-
-			<div class="flex items-center justify-end gap-3 border-t border-gray-200 px-5 py-4 sm:px-6">
-				<button type="button" onclick={onClose} class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">
-					{done ? 'Close' : 'Cancel'}
-				</button>
-				{#if !done}
-					<button
-						type="button"
-						onclick={runImport}
-						disabled={importing || !ready || rows.length === 0 || issues.length > 0}
-						class="inline-flex items-center gap-2 rounded-lg bg-pink-600 px-5 py-2 text-sm font-semibold text-white hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-50"
-					>
-						{#if importing}<LoaderCircle size={15} class="animate-spin" />{/if}
-						{importing ? 'Importing…' : `Import ${rows.length || ''} row${rows.length === 1 ? '' : 's'}`}
-					</button>
-				{/if}
-			</div>
-		</div>
-	</div>
-</div>
+		{/if}
+	{/if}
+	{#snippet footer()}
+		<button type="button" class="btn" onclick={onClose} disabled={importing}>{done ? 'Close' : 'Cancel'}</button>
+		{#if !done}
+			<button type="button" class="btn primary" onclick={runImport} disabled={importing || !ready || rows.length === 0 || issues.length > 0}>{#if importing}<LoaderCircle size={15} class="animate-spin" />{:else}<Check size={15} />{/if}{importing ? 'Importing…' : `Import ${rows.length || ''} ${rows.length === 1 ? 'row' : 'rows'}`}</button>
+		{/if}
+	{/snippet}
+</Dialog>
