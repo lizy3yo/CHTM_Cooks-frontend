@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to the CHTM Cooks frontend are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.0.0] - 2026-12-17
+
+A full redesign of every page for every role.
+
+### Added
+- A shared design system (`redesign.css`) and one app shell (sidebar, top bar,
+  bottom bar, QR scan) for all roles.
+- One details panel for the whole app: clicking any equipment, request number,
+  person or replacement case opens its details on top of the current page.
+- Photos of people and equipment throughout, and the photos open their details.
+- Replacement cases with a ratio (1:3 by default), a unit price kept from when
+  the case opened, a full history of who changed what, pings and receipts.
+- A student card for equipment still owed, and a request tracker with a
+  full-screen QR code.
+- An equipment panel with counts, trends, the records behind each number and a
+  replacement ledger.
+- Rebuilt role dashboards, requests workspace, history, reports, walk-ins and
+  account pages.
+
+### Changed
+- Students book from the day after tomorrow up to a week ahead and have one
+  open request at a time.
+- Admins can manage equipment; instructors can edit an item's details.
+
+### Removed
+- The old replacement obligation modal, the separate QR card on the request
+  page, and the per-role navigation components.
+
+## [1.0.0] - 2026-10-15
+
+The first production release.
+
+[2.0.0]: https://github.com/lizy3yo/CHTM_Cooks-frontend/compare/v1.0.0...release/2.0.0
+[1.0.0]: https://github.com/lizy3yo/CHTM_Cooks-frontend/releases/tag/v1.0.0
