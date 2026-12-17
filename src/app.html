@@ -42,7 +42,7 @@
 	</noscript>
 
 	<!-- PWA Service Worker Registration -->
-	<script>
+	<script nonce="%sveltekit.nonce%">
 		if ('serviceWorker' in navigator) {
 			window.addEventListener('load', function () {
 				navigator.serviceWorker.register('/sw.js', { scope: '/' })
@@ -59,7 +59,7 @@
 	</script>
 
 	<!-- Theme init: apply 'dark' class early to avoid flash -->
-	<script>
+	<script nonce="%sveltekit.nonce%">
 		(function () {
 			try {
 				var theme = localStorage.getItem('theme');

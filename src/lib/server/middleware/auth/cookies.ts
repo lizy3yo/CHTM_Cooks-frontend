@@ -135,17 +135,14 @@ export function clearRememberMeCookie(event: RequestEvent): void {
  * Get client IP address from request
  */
 export function getClientIp(event: RequestEvent): string | undefined {
-	const forwarded = event.request.headers.get('x-forwarded-for');
-	if (forwarded) {
-		return forwarded.split(',')[0].trim();
+	// The platform adapter reads the address from the hosting proxy it trusts.
+	// X-Forwarded-For / X-Real-IP straight from the request can be made up by
+	// anyone, so they are not read here.
+	try {
+		return event.getClientAddress() || undefined;
+	} catch {
+		return undefined;
 	}
-	
-	const realIp = event.request.headers.get('x-real-ip');
-	if (realIp) {
-		return realIp;
-	}
-	
-	return event.getClientAddress();
 }
 
 

@@ -13,7 +13,9 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { createHash } from 'crypto';
-import { encrypt, decrypt } from '$lib/server/utils/crypto';
+import { encrypt } from '$lib/server/utils/crypto';
+import { backendHeaders, fetchSessionUser, laravelBaseUrl, readBackendJson } from '$lib/server/backend';
+import { sniffFileType } from '$lib/server/fileSniff';
 
 /** Allowed MIME types for profile photos */
 const ALLOWED_MIME_TYPES = new Set([
@@ -27,18 +29,27 @@ const ALLOWED_MIME_TYPES = new Set([
 /** 5 MiB maximum upload size for profile photos */
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 
-export const POST: RequestHandler = async ({ request, cookies }) => {
+export const POST: RequestHandler = async (event) => {
+	const { request, cookies } = event;
 	// ── Authentication ────────────────────────────────────────────────────────
+	// Checked with Laravel before anything is uploaded: a cookie with the
+	// right name is not a session.
 	const accessToken = cookies.get('access_token');
-	if (!accessToken) {
-		return json({ error: 'Unauthorized', message: 'No active session.' }, { status: 401 });
+	const session = await fetchSessionUser(event, accessToken);
+	if (session.status !== 'ok') {
+		return json(
+			{ error: 'Unauthorized', message: 'Your session has ended. Please sign in again.' },
+			{ status: session.status === 'error' ? 503 : 401 }
+		);
 	}
 
 	// ── Cloudinary configuration ──────────────────────────────────────────────
 	const cloudName = env.CLOUDINARY_CLOUD_NAME;
 	const apiKey = env.CLOUDINARY_API_KEY;
 	const apiSecret = env.CLOUDINARY_API_SECRET;
-	const folder = env.CLOUDINARY_FOLDER || 'chtm_cooks';
+	// Each person's photos live in their own folder; Laravel accepts a photo
+	// only from this folder, and only deletes what is inside it.
+	const folder = `${env.CLOUDINARY_FOLDER || 'chtm_cooks'}/profiles/${session.user.id}`;
 
 	if (!cloudName || !apiKey || !apiSecret) {
 		console.error('[profile-photo] Cloudinary is not configured. Check CLOUDINARY_* env variables.');
@@ -64,6 +75,13 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	}
 
 	// ── Server-side validation ────────────────────────────────────────────────
+	const sniffed = await sniffFileType(file);
+	if (ALLOWED_MIME_TYPES.has(file.type) && (!sniffed || !ALLOWED_MIME_TYPES.has(sniffed))) {
+		return json(
+			{ error: 'Validation failed', message: 'This file is not a real image. It may be damaged or renamed.' },
+			{ status: 422 }
+		);
+	}
 	if (!ALLOWED_MIME_TYPES.has(file.type)) {
 		return json(
 			{
@@ -141,8 +159,6 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	}
 
 	// ── Update Laravel Backend via Encrypted JSON API ─────────────────────────
-	const laravelBaseUrl = env.LARAVEL_API_URL || 'http://127.0.0.1:8000';
-	
 	const backendPayload = {
 		profile_photo_url: uploadResult.url,
 		profile_photo_public_id: uploadResult.filename
@@ -151,43 +167,26 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	const encryptedPayload = encrypt(backendPayload);
 
 	try {
-		const laravelRes = await fetch(`${laravelBaseUrl}/api/auth/profile/photo`, {
+		const laravelRes = await fetch(`${laravelBaseUrl()}/api/auth/profile/photo`, {
 			method: 'POST',
 			headers: {
 				'Authorization': `Bearer ${accessToken}`,
 				'Content-Type': 'application/json',
-				'Accept': 'application/json'
+				'Accept': 'application/json',
+				...backendHeaders(event)
 			},
 			body: JSON.stringify(encryptedPayload)
 		});
 
-		const responseText = await laravelRes.text();
-		
 		if (!laravelRes.ok) {
-			console.error('[profile-photo] Backend rejected profile photo update:', responseText);
+			console.error('[profile-photo] Backend rejected profile photo update:', laravelRes.status);
 			return json(
 				{ error: 'Update failed', message: 'Could not update profile information in backend.' },
 				{ status: laravelRes.status }
 			);
 		}
 
-		// Decrypt backend response
-		const isEncrypted = laravelRes.headers.get('X-Response-Encrypted') === 'true' ||
-			laravelRes.headers.get('x-response-encrypted') === 'true';
-
-		let finalData;
-		if (isEncrypted && responseText) {
-			const encryptedJson = JSON.parse(responseText);
-			finalData = decrypt(
-				encryptedJson.payload,
-				encryptedJson.iv,
-				encryptedJson.tag,
-				encryptedJson.timestamp
-			);
-		} else {
-			finalData = JSON.parse(responseText);
-		}
-
+		const finalData = await readBackendJson(laravelRes);
 		return json(finalData);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : 'Unknown error';
@@ -199,53 +198,34 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 	}
 };
 
-export const DELETE: RequestHandler = async ({ cookies }) => {
+export const DELETE: RequestHandler = async (event) => {
 	// ── Authentication ────────────────────────────────────────────────────────
-	const accessToken = cookies.get('access_token');
+	// Laravel checks the token itself on the forwarded call.
+	const accessToken = event.cookies.get('access_token');
 	if (!accessToken) {
 		return json({ error: 'Unauthorized', message: 'No active session.' }, { status: 401 });
 	}
 
-	const laravelBaseUrl = env.LARAVEL_API_URL || 'http://127.0.0.1:8000';
-
 	try {
 		// Forward delete request to Laravel
-		const laravelRes = await fetch(`${laravelBaseUrl}/api/auth/profile/photo`, {
+		const laravelRes = await fetch(`${laravelBaseUrl()}/api/auth/profile/photo`, {
 			method: 'DELETE',
 			headers: {
 				'Authorization': `Bearer ${accessToken}`,
-				'Accept': 'application/json'
+				'Accept': 'application/json',
+				...backendHeaders(event)
 			}
 		});
 
-		const responseText = await laravelRes.text();
-		
 		if (!laravelRes.ok) {
-			console.error('[profile-photo] Backend rejected profile photo removal:', responseText);
+			console.error('[profile-photo] Backend rejected profile photo removal:', laravelRes.status);
 			return json(
 				{ error: 'Removal failed', message: 'Could not remove profile photo in backend.' },
 				{ status: laravelRes.status }
 			);
 		}
 
-		// Decrypt backend response if encrypted
-		const isEncrypted = laravelRes.headers.get('X-Response-Encrypted') === 'true' ||
-			laravelRes.headers.get('x-response-encrypted') === 'true';
-
-		let finalData;
-		if (isEncrypted && responseText) {
-			const encryptedJson = JSON.parse(responseText);
-			finalData = decrypt(
-				encryptedJson.payload,
-				encryptedJson.iv,
-				encryptedJson.tag,
-				encryptedJson.timestamp
-			);
-		} else {
-			finalData = JSON.parse(responseText);
-		}
-
-		return json(finalData);
+		return json(await readBackendJson(laravelRes));
 	} catch (err) {
 		const message = err instanceof Error ? err.message : 'Unknown error';
 		console.error('[profile-photo] Error communicating with Laravel backend:', message);

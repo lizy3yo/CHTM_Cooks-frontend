@@ -1,7 +1,6 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { dev } from '$app/environment';
-import { env } from '$env/dynamic/private';
 import { json } from '@sveltejs/kit';
 import {
 	initializeRequestContext,
@@ -19,20 +18,13 @@ import {
 import type { AppError } from '$lib/server/errors/AppError';
 import { securityHeadersMiddleware } from '$lib/server/middleware/security';
 import { encrypt, decrypt } from '$lib/server/utils/crypto';
+import { backendHeaders, fetchSessionUser, laravelBaseUrl } from '$lib/server/backend';
 
 // Signed-in pages are rendered on the server with their data, so dates the
 // server formats must read the way users see them: Philippine time, UTC+8
 // (Asia/Manila has no daylight saving), not the host's UTC.
 process.env.TZ = 'Asia/Manila';
 
-/** The browser's IP address, or null where the platform cannot tell. */
-function clientAddress(event: { getClientAddress(): string }): string | null {
-	try {
-		return event.getClientAddress() || null;
-	} catch {
-		return null;
-	}
-}
 import {
 	setAuthTokens,
 	clearAuthCookies,
@@ -81,27 +73,37 @@ const laravelProxyHandler: Handle = async ({ event, resolve }) => {
 		// src/routes/api/inventory/upload/+server.ts which uploads directly to Cloudinary.
 		// Bypassing the BFF proxy here avoids multipart boundary corruption in
 		// serverless environments (Vercel) when proxying through to Render.
-		if (event.url.pathname === '/api/inventory/upload' || event.url.pathname === '/api/auth/profile/photo') {
+		// Compared without trailing slashes: '/api/auth/profile/photo/' must not
+		// slip past its endpoint's checks into the generic proxy.
+		const path = event.url.pathname.replace(/\/+$/, '');
+		if (path === '/api/inventory/upload' || path === '/api/auth/profile/photo') {
 			return resolve(event);
 		}
 
-		const laravelBaseUrl = env.LARAVEL_API_URL || 'http://127.0.0.1:8000';
-		const laravelUrl = `${laravelBaseUrl}${event.url.pathname}${event.url.search}`;
+		const laravelUrl = `${laravelBaseUrl()}${event.url.pathname}${event.url.search}`;
 
 		const headers = new Headers();
 
-		// Copy incoming headers, omitting specific connection/host headers
+		// Copy incoming headers, omitting connection/host headers and the ones
+		// only this server may set (a browser must not choose its own IP or
+		// pretend to be this server).
+		const serverOnly = ['host', 'connection', 'content-length', 'x-client-ip', 'x-bff-secret', 'x-refresh-token', 'x-remember-token', 'x-forwarded-for', 'x-real-ip'];
 		for (const [key, value] of event.request.headers.entries()) {
-			if (['host', 'connection', 'content-length', 'x-client-ip'].includes(key.toLowerCase())) {
-				continue;
-			}
+			if (serverOnly.includes(key.toLowerCase())) continue;
 			headers.set(key, value);
 		}
 
-		// The browser's address, for the API's audit trail and blocked-address
-		// list. Set here only, so a browser cannot choose its own.
-		const clientIp = clientAddress(event);
-		if (clientIp) headers.set('X-Client-IP', clientIp);
+		// The browser's address (for the API's audit trail and blocked-address
+		// list) and the shared secret that makes Laravel trust it.
+		for (const [key, value] of Object.entries(backendHeaders(event))) headers.set(key, value);
+
+		// Refresh and sign-out work from the refresh token (the access token may
+		// already have expired). Laravel rotates it on every refresh; the new one
+		// is stored below from the response.
+		if (event.url.pathname === '/api/auth/refresh' || event.url.pathname === '/api/auth/logout') {
+			const refreshToken = event.cookies.get('refresh_token');
+			if (refreshToken) headers.set('X-Refresh-Token', refreshToken);
+		}
 
 		// Forward authentication cookie as Bearer token if available
 		const accessToken = event.cookies.get('access_token');
@@ -218,7 +220,7 @@ const laravelProxyHandler: Handle = async ({ event, resolve }) => {
 			if (isAuthRoute && responseData) {
 				try {
 					const jsonResponse = JSON.parse(responseData);
-					const isLogin = event.url.pathname === '/api/auth/login' || event.url.pathname === '/api/auth/shortcut-login' || event.url.pathname === '/api/auth/2fa/verify';
+					const isLogin = event.url.pathname === '/api/auth/login' || event.url.pathname === '/api/auth/2fa/verify';
 					const isRefresh = event.url.pathname === '/api/auth/refresh';
 					const isLogout = event.url.pathname === '/api/auth/logout';
 					const isAutoLogin = event.url.pathname === '/api/auth/auto-login';
@@ -344,55 +346,20 @@ const authHandler: Handle = async ({ event, resolve }) => {
 	if (!event.url.pathname.startsWith('/api')) {
 		const accessToken = event.cookies.get('access_token');
 		if (accessToken) {
-			try {
-				const laravelBaseUrl = env.LARAVEL_API_URL || 'http://127.0.0.1:8000';
-				const meResponse = await fetch(`${laravelBaseUrl}/api/auth/me`, {
-					headers: {
-						'Authorization': `Bearer ${accessToken}`,
-						'Accept': 'application/json',
-						// A page load is the person using the app (idle timeout).
-						'X-User-Active': '1',
-						...(clientAddress(event) ? { 'X-Client-IP': clientAddress(event)! } : {})
-					}
-				});
-
-				if (meResponse.ok) {
-					const responseText = await meResponse.text();
-					const isEncrypted = meResponse.headers.get('X-Response-Encrypted') === 'true' ||
-						meResponse.headers.get('x-response-encrypted') === 'true';
-
-					let data;
-					if (isEncrypted && responseText) {
-						const encryptedJson = JSON.parse(responseText);
-						data = decrypt(
-							encryptedJson.payload,
-							encryptedJson.iv,
-							encryptedJson.tag,
-							encryptedJson.timestamp
-						);
-					} else {
-						data = JSON.parse(responseText);
-					}
-
-					if (data && data.user) {
-						event.locals.user = {
-							userId: data.user.id,
-							email: data.user.email,
-							role: data.user.role
-						};
-						event.locals.userId = data.user.id;
-						event.locals.userRole = data.user.role;
-						// Same object the browser gets from /api/auth/me; handed to the
-						// page so signed-in pages render on the server without a second
-						// round trip.
-						event.locals.sessionUser = data.user;
-					}
-				} else if (meResponse.status === 401) {
-					// Access token is invalid/expired, clear cookies
-					clearAuthCookies(event);
-				}
-			} catch (error) {
-				console.error('Failed to retrieve user session from Laravel:', error);
+			// A page load is the person using the app (idle timeout).
+			const check = await fetchSessionUser(event, accessToken, { active: true });
+			if (check.status === 'ok') {
+				const user = check.user;
+				event.locals.user = { userId: user.id, email: user.email ?? '', role: user.role as never };
+				event.locals.userId = user.id;
+				event.locals.userRole = user.role as never;
+				// Same object the browser gets from /api/auth/me; handed to the
+				// page so signed-in pages render on the server without a second
+				// round trip.
+				event.locals.sessionUser = user as never;
+			} else if (check.status === 'unauthorized') {
+				// Access token is invalid/expired, clear cookies
+				clearAuthCookies(event);
 			}
 		}
 	}
@@ -412,7 +379,7 @@ const corsHandler: Handle = async ({ event, resolve }) => {
 			return new Response(null, {
 				status: 204,
 				headers: {
-					'Access-Control-Allow-Origin': getAllowedOrigin(event.request.headers.get('origin')),
+					'Access-Control-Allow-Origin': getAllowedOrigin(event.request.headers.get('origin'), event.url.origin),
 					'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
 					'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-ID',
 					'Access-Control-Max-Age': '86400',
@@ -428,7 +395,7 @@ const corsHandler: Handle = async ({ event, resolve }) => {
 	if (event.url.pathname.startsWith('/api')) {
 		response.headers.set(
 			'Access-Control-Allow-Origin',
-			getAllowedOrigin(event.request.headers.get('origin'))
+			getAllowedOrigin(event.request.headers.get('origin'), event.url.origin)
 		);
 		response.headers.set('Access-Control-Allow-Credentials', 'true');
 	}
@@ -437,32 +404,15 @@ const corsHandler: Handle = async ({ event, resolve }) => {
 };
 
 /**
- * Get allowed origin for CORS
- * In production, check against whitelist
- * In development, allow all origins
+ * Allowed origin for CORS. The browser app is served from this same server,
+ * so the only origin that may call /api with credentials is this site's own.
+ * In development any origin is allowed.
  */
-function getAllowedOrigin(origin: string | null): string {
+function getAllowedOrigin(origin: string | null, siteOrigin: string): string {
 	if (dev) {
 		return origin || '*';
 	}
-
-	// Production: whitelist specific origins
-	const allowedOrigins = [
-		'http://localhost:5173',
-		'http://localhost:3000',
-		'http://localhost:5412',
-		'https://chtmcooks.vercel.app',
-		'https://yourdomain.com',
-		'https://www.yourdomain.com'
-		// Add your production domains here
-	];
-
-	if (origin && allowedOrigins.includes(origin)) {
-		return origin;
-	}
-
-	// Default to first allowed origin
-	return allowedOrigins[0];
+	return siteOrigin;
 }
 
 /**
@@ -518,9 +468,10 @@ const errorHandler: Handle = async ({ event, resolve }) => {
  */
 export const handle = sequence(
 	requestContextHandler,
+	// Before the proxy, so proxied /api responses get the same headers.
+	securityHeadersMiddleware,
 	laravelProxyHandler,
 	authHandler,
-	securityHeadersMiddleware,
 	corsHandler,
 	errorHandler
 );

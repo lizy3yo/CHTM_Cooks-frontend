@@ -64,23 +64,28 @@ export default defineConfig(({ mode }) => ({
 				skipWaiting: true,
 				runtimeCaching: [
 					{
-						// Page loads: always try the network first (fresh data), keep a
-						// copy of each page opened, and offline serve that copy. A page
-						// never opened before shows the offline page. Signed-in pages
-						// carry the user's data, so sign-out deletes this cache
-						// (utils/cacheManager.ts).
+						// Page loads: always the network while there is one (no timeout,
+						// so a slow connection still gets the live page); offline, the
+						// copy saved when the page was last opened. A page never saved
+						// shows the offline page. Signed-in pages carry the user's data:
+						// the server marks a page savable (x-offline-cache) only for
+						// "Keep me signed in" sessions and never for pages listing other
+						// people's data (routes/+layout.server.ts); sign-in, sign-out and
+						// a lapsed session delete this cache (utils/cacheManager.ts,
+						// routes/+layout.svelte).
 						urlPattern: ({ request }) => request.mode === 'navigate',
 						handler: 'NetworkFirst',
 						options: {
 							cacheName: 'pages',
-							networkTimeoutSeconds: 5,
 							expiration: {
 								maxEntries: 40,
-								maxAgeSeconds: 60 * 60 * 24 * 7
+								maxAgeSeconds: 60 * 60 * 24
 							},
-							// Only real pages: never a redirect or an error page.
+							// Only real pages the server allows: never a redirect, an
+							// error page, or a page it did not mark.
 							cacheableResponse: {
-								statuses: [200]
+								statuses: [200],
+								headers: { 'x-offline-cache': 'allow' }
 							},
 							precacheFallback: {
 								fallbackURL: '/offline'

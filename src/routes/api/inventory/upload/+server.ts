@@ -7,7 +7,7 @@
  * boundary corruption that occurs when proxying through serverless environments.
  *
  * Security:
- *  - Requires a valid HttpOnly access_token cookie (JWT).
+ *  - Requires a live session (checked with Laravel) and a staff role.
  *  - Uses a signed upload with SHA-1 HMAC to prevent unauthorized client uploads.
  *  - Validates file MIME type and size server-side before sending to Cloudinary.
  *
@@ -22,6 +22,8 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { createHash } from 'crypto';
+import { fetchSessionUser } from '$lib/server/backend';
+import { sniffFileType } from '$lib/server/fileSniff';
 
 /** Allowed MIME types for inventory images */
 const ALLOWED_MIME_TYPES = new Set([
@@ -41,11 +43,27 @@ const DEED_MIME_TYPES = new Set([...ALLOWED_MIME_TYPES, 'application/pdf']);
 /** 10 MiB maximum upload size */
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
-export const POST: RequestHandler = async ({ request, cookies }) => {
+/**
+ * Roles whose pages upload here: equipment pictures, deeds of donation,
+ * return-inspection and replacement-case photos. Instructors may edit only
+ * an item's descriptive text, never its picture.
+ */
+const UPLOAD_ROLES = new Set(['custodian', 'admin', 'superadmin']);
+
+export const POST: RequestHandler = async (event) => {
+	const { request, cookies } = event;
 	// ── Authentication ────────────────────────────────────────────────────────
-	const accessToken = cookies.get('access_token');
-	if (!accessToken) {
-		return json({ error: 'Unauthorized', message: 'No active session.' }, { status: 401 });
+	// Checked with Laravel before anything is uploaded: a cookie with the
+	// right name is not a session.
+	const session = await fetchSessionUser(event, cookies.get('access_token'));
+	if (session.status !== 'ok') {
+		return json(
+			{ error: 'Unauthorized', message: 'Your session has ended. Please sign in again.' },
+			{ status: session.status === 'error' ? 503 : 401 }
+		);
+	}
+	if (!UPLOAD_ROLES.has(session.user.role)) {
+		return json({ error: 'Forbidden', message: 'You cannot upload files here.' }, { status: 403 });
 	}
 
 	// ── Cloudinary configuration ──────────────────────────────────────────────
@@ -82,7 +100,15 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
 
 	// ── Server-side validation ────────────────────────────────────────────────
 	const isDeed = formData.get('purpose') === 'deed';
-	if (!(isDeed ? DEED_MIME_TYPES : ALLOWED_MIME_TYPES).has(file.type)) {
+	const allowed = isDeed ? DEED_MIME_TYPES : ALLOWED_MIME_TYPES;
+	const sniffed = await sniffFileType(file);
+	if (allowed.has(file.type) && (!sniffed || !allowed.has(sniffed))) {
+		return json(
+			{ error: 'Validation failed', message: 'This file is not a real image or PDF. It may be damaged or renamed.' },
+			{ status: 422 }
+		);
+	}
+	if (!allowed.has(file.type)) {
 		return json(
 			{
 				error: 'Validation failed',
