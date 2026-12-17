@@ -4,9 +4,9 @@ import { analyticsReportUrl, analyticsSummaryUrl } from '$lib/api/analyticsRepor
 import { walkInsListUrl } from '$lib/api/walkInTransactions';
 import { donationsListUrl } from '$lib/api/donations';
 import { usersListUrl } from '$lib/api/users';
-import { inventoryActivityLogsUrl } from '$lib/api/inventoryActivityLogs';
 import { borrowRequestsListUrl } from '$lib/api/borrowRequests';
 import { inventoryItemsListUrl, inventoryCategoriesUrl } from '$lib/api/inventory';
+import { inventoryActivityLogsUrl, archivedItemsUrl, deletedItemsUrl } from '$lib/api/inventoryActivityLogs';
 
 /**
  * Seed lists for the components several roles share. Dates are computed
@@ -18,17 +18,8 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const localISO = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 /** OperationsDashboard (admin, custodian dashboards). Mirrors its getMonthRange(). */
-export const OPERATIONS_DASHBOARD = () => {
-	const now = new Date();
-	return [
-		operationsOverviewUrl(),
-		analyticsReportUrl({
-			period: 'month',
-			from: localISO(new Date(now.getFullYear(), now.getMonth(), 1)),
-			to: localISO(now)
-		})
-	];
-};
+/** The dashboard reads only the live snapshot (every card is in it). */
+export const OPERATIONS_DASHBOARD = () => [operationsOverviewUrl()];
 
 /** ReportsAnalytics default view: this month to date, overview tab. */
 export const REPORTS = () => {
@@ -48,7 +39,7 @@ export const TRANSACTIONS = () => [
 ];
 
 /**
- * RequestHistoryDashboard: requests, student directory, adjustments. About
+ * RequestHistoryDashboard: requests and the student directory (adjustments come from the stock ledger). About
  * 1 MB of JSON, so it is streamed rather than rendered: the page shell arrives
  * at once and the data lands without a second round trip.
  */
@@ -56,9 +47,7 @@ export const HISTORY: PageSeedSpec = {
 	render: () => [],
 	later: () => [
 		borrowRequestsListUrl({ limit: 1000 }),
-		usersListUrl({ role: 'student', limit: 1000 }),
-		donationsListUrl({ limit: 500 }),
-		inventoryActivityLogsUrl({ limit: 500 })
+		usersListUrl({ role: 'student', limit: 1000 })
 	]
 };
 
@@ -67,3 +56,9 @@ export const INVENTORY = () => [
 	inventoryItemsListUrl({ includeArchived: true, page: 1, limit: 500 }),
 	inventoryCategoriesUrl({ includeArchived: true })
 ];
+
+/** ActivityLogPage (custodian, admin, instructor): latest log window, then the archived and deleted tabs. */
+export const ACTIVITY_LOG: PageSeedSpec = {
+	render: () => [inventoryActivityLogsUrl({ page: 1, limit: 500 })],
+	later: () => [archivedItemsUrl({ page: 1, limit: 200 }), deletedItemsUrl({ page: 1, limit: 200 })]
+};

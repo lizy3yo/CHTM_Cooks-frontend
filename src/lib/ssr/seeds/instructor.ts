@@ -1,9 +1,9 @@
+import { replacementObligationsListUrl } from '$lib/api/replacementObligations';
 import type { RoleSeeds } from './index';
-import { HISTORY, INVENTORY, REPORTS, TRANSACTIONS } from './shared';
+import { ACTIVITY_LOG, HISTORY, INVENTORY, REPORTS, TRANSACTIONS } from './shared';
 import { borrowRequestsListUrl } from '$lib/api/borrowRequests';
 import { notificationsListUrl } from '$lib/api/notifications';
-import { inventoryActivityLogsUrl } from '$lib/api/inventoryActivityLogs';
-import { analyticsReportUrl } from '$lib/api/analyticsReports';
+import { roleDashboardUrl } from '$lib/components/dashboard/parts/roleDashboards';
 import { catalogUrl } from '$lib/api/catalog';
 import { profileUrl } from '$lib/api/profile';
 
@@ -22,32 +22,11 @@ export const instructorSeeds: RoleSeeds = {
 		// The full request list (~700 KB) is streamed, not rendered.
 		'/(protected)/instructor/requests': {
 			render: () => [],
-			later: () => [borrowRequestsListUrl({ limit: 1000 })]
+			later: () => [borrowRequestsListUrl({ limit: 1000 }), replacementObligationsListUrl({ limit: 500 })]
 		},
 		'/(protected)/instructor/notifications': () => [notificationsListUrl(200, 0)],
-		'/(protected)/instructor/account/activity-logs': {
-			render: () => [inventoryActivityLogsUrl({ page: 1, limit: 10 })],
-			later: () => [
-				borrowRequestsListUrl({
-					statuses: ['returned', 'resolved', 'cancelled', 'rejected'],
-					page: 1,
-					limit: 10
-				})
-			]
-		},
-		'/(protected)/instructor/dashboard': () => [
-			analyticsReportUrl({ period: 'semester' }),
-			borrowRequestsListUrl({
-				statuses: [
-					'pending_instructor',
-					'approved_instructor',
-					'ready_for_pickup',
-					'borrowed',
-					'pending_return'
-				],
-				limit: 50
-			})
-		],
+		'/(protected)/instructor/account/activity-logs': ACTIVITY_LOG,
+		'/(protected)/instructor/dashboard': () => [roleDashboardUrl('instructor')],
 		'/(protected)/instructor/catalog': () => [
 			catalogUrl({ availability: 'all', sortBy: 'name', page: 1, limit: 20 })
 		],

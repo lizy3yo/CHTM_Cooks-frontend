@@ -6,6 +6,8 @@ import { catalogUrl, CATALOG_MAX_PAGE_SIZE } from '$lib/api/catalog';
 import { cartUrl } from '$lib/api/cart';
 import { replacementObligationsListUrl } from '$lib/api/replacementObligations';
 import { profileUrl } from '$lib/api/profile';
+import { borrowSettingsUrl } from '$lib/api/borrowSettings';
+import { roleDashboardUrl } from '$lib/components/dashboard/parts/roleDashboards';
 
 /** Read by the catalog and request pages on every load (raw fetch). */
 const MY_CLASSES = '/api/class-codes/my-classes';
@@ -16,6 +18,7 @@ const OPEN_REQUEST_CHECK = borrowRequestsListUrl({
 		'pending_instructor',
 		'approved_instructor',
 		'ready_for_pickup',
+		'borrowed',
 		'pending_return',
 		'pending_appeal',
 		'missing'
@@ -29,6 +32,7 @@ const ONBOARDING_OPEN_REQUEST_CHECK = borrowRequestsListUrl({
 		'pending_instructor',
 		'approved_instructor',
 		'ready_for_pickup',
+		'borrowed',
 		'pending_return',
 		'pending_appeal'
 	],
@@ -41,7 +45,10 @@ const OBLIGATION_CHECKS = [
 	borrowRequestsListUrl({ status: 'missing', limit: 1 })
 ];
 
-/** The two days a student can book (tomorrow, the day after): request page. */
+/**
+ * The bookable days on the request page's day strip with the default booking
+ * window: the day after tomorrow up to a week ahead.
+ */
 function bookableDates(): string[] {
 	const pad = (n: number) => String(n).padStart(2, '0');
 	const day = (offset: number) => {
@@ -49,7 +56,7 @@ function bookableDates(): string[] {
 		d.setDate(d.getDate() + offset);
 		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 	};
-	return [day(1), day(2)];
+	return [2, 3, 4, 5, 6, 7].map(day);
 }
 
 /** Support tickets (raw fetch on the help/support pages). */
@@ -64,7 +71,9 @@ export const studentSeeds: RoleSeeds = {
 		'/(protected)/student/dashboard': () => [
 			studentStatisticsUrl('all'),
 			borrowRequestsListUrl({ limit: 100 }),
-			notificationsListUrl(10, 0)
+			replacementObligationsListUrl({ status: 'pending', limit: 20 }),
+			notificationsListUrl(10, 0),
+			roleDashboardUrl('student')
 		],
 		'/(protected)/student/catalog': {
 			render: () => [
@@ -73,11 +82,13 @@ export const studentSeeds: RoleSeeds = {
 			later: () => [OPEN_REQUEST_CHECK, ...OBLIGATION_CHECKS]
 		},
 		'/(protected)/student/request': {
-			// Eligibility banners (drawn at the top of the form).
+			// The tracker (latest requests, anything owed) or, with none open, the
+			// form (booking window, trust score).
 			render: () => [
-				OPEN_REQUEST_CHECK,
-				...OBLIGATION_CHECKS,
-				borrowRequestsListUrl({ statuses: ['borrowed', 'pending_return'], limit: 20 }),
+				borrowRequestsListUrl({}),
+				replacementObligationsListUrl({ status: 'pending', limit: 20 }),
+				borrowRequestsListUrl({ status: 'missing', limit: 1 }),
+				borrowSettingsUrl(),
 				studentStatisticsUrl('180d')
 			],
 			// The equipment list is drawn once the saved list (browser-side) is in.
@@ -94,10 +105,9 @@ export const studentSeeds: RoleSeeds = {
 					})
 				)
 		},
-		'/(protected)/student/requests': () => [borrowRequestsListUrl({})],
 		'/(protected)/student/account/history': () => [
 			borrowRequestsListUrl({
-				statuses: ['returned', 'resolved', 'cancelled', 'rejected', 'expired'],
+				statuses: ['returned', 'resolved', 'cancelled', 'rejected', 'expired', 'missing'],
 				sortBy: 'createdAt',
 				page: 1,
 				limit: 10
