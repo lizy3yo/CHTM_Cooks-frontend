@@ -55,10 +55,38 @@ export default defineConfig(({ mode }) => ({
 			},
 			workbox: {
 				globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
+				// No page is prerendered, so there is no app shell to fall back to:
+				// the default ('/') was never precached and offline loads failed.
+				// Pages are handled by the 'pages' route below instead.
+				navigateFallback: null,
 				cleanupOutdatedCaches: true,
 				clientsClaim: true,
 				skipWaiting: true,
 				runtimeCaching: [
+					{
+						// Page loads: always try the network first (fresh data), keep a
+						// copy of each page opened, and offline serve that copy. A page
+						// never opened before shows the offline page. Signed-in pages
+						// carry the user's data, so sign-out deletes this cache
+						// (utils/cacheManager.ts).
+						urlPattern: ({ request }) => request.mode === 'navigate',
+						handler: 'NetworkFirst',
+						options: {
+							cacheName: 'pages',
+							networkTimeoutSeconds: 5,
+							expiration: {
+								maxEntries: 40,
+								maxAgeSeconds: 60 * 60 * 24 * 7
+							},
+							// Only real pages: never a redirect or an error page.
+							cacheableResponse: {
+								statuses: [200]
+							},
+							precacheFallback: {
+								fallbackURL: '/offline'
+							}
+						}
+					},
 					{
 						urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
 						handler: 'CacheFirst',

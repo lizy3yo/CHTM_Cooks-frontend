@@ -51,7 +51,15 @@ export function clearAllApplicationCaches(): void {
 	try { requestCartStore.reset(); } catch (e) { console.error('[CacheManager] requestCartStore reset error', e); }
 	try { clearViewMemory(); } catch (e) { console.error('[CacheManager] view memory clear error', e); }
 
-	// 3. Offline IndexedDB Cache
+	// 3. Pages the service worker saved for offline use (vite.config.ts 'pages').
+	// They were rendered for this account, so they must not outlive it.
+	if ('caches' in window) {
+		caches.delete('pages').catch((err) => {
+			console.error('[CacheManager] Saved pages clear error:', err);
+		});
+	}
+
+	// 4. Offline IndexedDB Cache
 	try {
 		clearOfflineDBCaches().catch((err) => {
 			console.error('[CacheManager] Offline DB cache clear error:', err);

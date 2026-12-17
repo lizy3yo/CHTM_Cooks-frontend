@@ -6,7 +6,6 @@
 -->
 
 <script lang="ts">
-	import { page } from '$app/stores';
 	// Status only: the sync engine (and IndexedDB layer) is loaded on demand.
 	import { syncStatus, type SyncResult } from '$lib/services/syncStatus';
 	import { fade, slide } from 'svelte/transition';
@@ -37,17 +36,6 @@
 		} finally {
 			syncing = false;
 		}
-	}
-
-	function formatLastSync(timestamp: number | null): string {
-		if (!timestamp) return 'Never';
-
-		const seconds = Math.floor((Date.now() - timestamp) / 1000);
-
-		if (seconds < 60) return 'Just now';
-		if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-		if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-		return `${Math.floor(seconds / 86400)}d ago`;
 	}
 </script>
 
@@ -190,25 +178,6 @@
 	</div>
 {/if}
 
-<!-- Sync Info (Bottom Left - Desktop Only) -->
-{#if $syncStatus.online && $syncStatus.lastSync && ($page.url.pathname === '/' || $page.url.pathname.startsWith('/auth'))}
-	<div
-		class="sync-badge-left fixed bottom-4 left-4 z-40 hidden rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-sm transition-all duration-300 md:block"
-		transition:fade={{ duration: 200 }}
-	>
-		<div class="flex items-center gap-2">
-			<div
-				class="h-2 w-2 rounded-full {$syncStatus.syncing
-					? 'animate-pulse bg-blue-500'
-					: 'bg-green-500'}"
-				aria-hidden="true"
-			></div>
-			<span class="text-xs font-medium text-gray-600">
-				Last sync: {formatLastSync($syncStatus.lastSync)}
-			</span>
-		</div>
-	</div>
-{/if}
 
 <style>
 	@keyframes spin {
@@ -222,30 +191,5 @@
 
 	.animate-spin {
 		animation: spin 1s linear infinite;
-	}
-
-	@keyframes pulse {
-		0%,
-		100% {
-			opacity: 1;
-		}
-		50% {
-			opacity: 0.5;
-		}
-	}
-
-	.animate-pulse {
-		animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-	}
-
-	/* Adjust bottom-left sync badge position dynamically on desktop when a sidebar is present */
-	@media (min-width: 1024px) {
-		:global(body:has(aside)) .sync-badge-left {
-			left: 19rem; /* Sidebar expanded width (18rem/w-72) + left-4 offset (1rem) */
-		}
-
-		:global(body:has(aside:has(.lg\:w-20))) .sync-badge-left {
-			left: 6rem; /* Sidebar collapsed width (5rem/lg:w-20) + left-4 offset (1rem) */
-		}
 	}
 </style>
