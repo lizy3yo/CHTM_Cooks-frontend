@@ -10,7 +10,9 @@
 		{ id: 'home', label: 'Home' },
 		{ id: 'core-features', label: 'Core Features' },
 		{ id: 'request-flow', label: 'Request Flow' },
-		{ id: 'smart-features', label: 'Smart Tech' }
+		{ id: 'smart-features', label: 'Smart Tech' },
+		{ id: 'roles', label: 'Roles' },
+		{ id: 'faq', label: 'FAQ' }
 	];
 
 	function scrollToSection(sectionId: string) {
