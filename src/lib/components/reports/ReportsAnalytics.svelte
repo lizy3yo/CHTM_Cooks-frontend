@@ -342,33 +342,26 @@
 		reorderDetail = {
 			title: titleCase(a.itemName ?? a.name),
 			subtitle: [a.specification, a.category].filter(Boolean).join(' · '),
+			media: { kind: 'equipment', id: String(a._id), name: titleCase(a.itemName ?? a.name), picture: a.picture ?? null },
 			badge: { label: a.status === 'out' ? 'None available' : 'Running low', cls: a.status === 'out' ? statusBadge('overdue') : statusBadge('pending_instructor') },
 			sections: [
 				{
 					title: 'Right now',
 					rows: [
 						{ label: 'On the shelf', value: String(a.onShelf ?? a.quantity), tone: (a.onShelf ?? a.quantity) ? undefined : 'red' },
-						{ label: 'Borrowed', value: String(a.onLoan ?? 0) },
-						{ label: 'Under repair', value: String(a.underRepair ?? 0) }
-					]
-				},
-				{
-					title: 'Reorder',
-					rows: [
-						{ label: 'Reorder level', value: a.reorderLevel != null ? String(a.reorderLevel) : 'Not set' },
-						{ label: 'Suggested order', value: a.suggestedOrder ? `Buy ${a.suggestedOrder}` : '—' }
+						{ label: 'Borrowed', value: String(a.onLoan ?? 0) }
 					]
 				}
 			],
-			action: { label: 'Open this item in the inventory', href: `${roleBase}/inventory?item=${a.itemId ?? a._id}` }
+			action: { label: 'Open this equipment in the inventory', href: `${roleBase}/inventory?item=${a.itemId ?? a._id}` }
 		};
 	}
 	const topCategory = $derived(
 		[...(report?.inventory?.valuation?.categories ?? [])].sort((a, b) => b.value - a.value)[0] ?? null
 	);
 	function downloadReorder(): void {
-		downloadCsv(`reorder-list-${rangeSlug}.csv`, ['Item', 'Category', 'On the shelf', 'Borrowed', 'Under repair', 'Reorder level', 'Suggested order', 'Status'],
-			reorderRows.map((a) => [(a.itemName ?? a.name) + (a.specification ? ` · ${a.specification}` : ''), a.category, a.onShelf ?? a.quantity, a.onLoan ?? 0, a.underRepair ?? 0, a.reorderLevel ?? '', a.suggestedOrder ?? '', a.status === 'out' ? 'None available' : 'Running low']));
+		downloadCsv(`running-out-${rangeSlug}.csv`, ['Equipment', 'Category', 'On the shelf', 'Borrowed', 'Status'],
+			reorderRows.map((a) => [(a.itemName ?? a.name) + (a.specification ? ` · ${a.specification}` : ''), a.category, a.onShelf ?? a.quantity, a.onLoan ?? 0, a.status === 'out' ? 'None available' : 'Running low']));
 	}
 	const pesoFmt = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 0 });
 
@@ -891,7 +884,7 @@
 						loading={!kpi}
 						onclick={() => openReportDetail(requestsDetail('Requests', formatRangeLabel(), detailEntries))}
 					/>
-					<StatCard label="Items borrowed" value={numberFmt.format(kpi?.unitsBorrowed ?? 0)} hint="units" loading={!kpi} />
+					<StatCard label="Pieces borrowed" value={numberFmt.format(kpi?.unitsBorrowed ?? 0)} hint="pieces" loading={!kpi} />
 					<StatCard
 						label="Returned on time"
 						value={kpi?.onTimeRate == null ? '—' : `${kpi.onTimeRate}%`}
@@ -907,14 +900,14 @@
 						loading={!kpi}
 						onclick={() => openReportDetail(overdueDetail(report?.borrowRequests?.overdueRequests ?? []))}
 					/>
-					<StatCard label="Missing items" value={numberFmt.format(kpi?.missingUnits ?? 0)} tone="critical" hint={kpi?.missingUnits ? 'not returned' : 'none reported'} loading={!kpi} />
+					<StatCard label="Missing pieces" value={numberFmt.format(kpi?.missingUnits ?? 0)} tone="critical" hint={kpi?.missingUnits ? 'not returned' : 'none reported'} loading={!kpi} />
 				</StatBar>
 			</div>
 
 			<div class="grid gap-4 lg:grid-cols-2">
 				<section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
 					<div class="flex items-baseline justify-between gap-3">
-						<h3 class="text-base font-semibold text-gray-900">Most borrowed items</h3>
+						<h3 class="text-base font-semibold text-gray-900">Most borrowed equipment</h3>
 						<span class="text-xs text-gray-600">units</span>
 					</div>
 					{#if topBorrowedOverview.length === 0}
@@ -926,7 +919,7 @@
 									<button
 										type="button"
 										class="grid min-h-8 w-full grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 rounded-md px-1 text-left text-sm hover:bg-gray-50"
-										title="{titleCase(item.name)}: {item.totalQuantity} units. Click for who borrowed it."
+										title="{titleCase(item.name)}: {item.totalQuantity} pieces. Click for who borrowed it."
 										onclick={() => openReportDetail(borrowedItemDetail(item, detailEntries))}
 									>
 										<span class="truncate">{titleCase(item.name)}</span>
@@ -1021,33 +1014,32 @@
 			{:else if !report}
 				<ReportsSkeletonLoader view="inventory" />
 			{:else if equipView === 'list'}
-				<StatBar class="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
-					<StatCard label="Equipment in the catalog" value={numberFmt.format(report.inventory.valuation?.totals?.items ?? 0)} hint="items" />
+				<StatBar class="grid-cols-2 lg:grid-cols-4">
+					<StatCard label="Equipment in the catalog" value={numberFmt.format(report.inventory.valuation?.totals?.items ?? 0)} hint="kinds of equipment" />
 					<StatCard label="None available" value={numberFmt.format(inventorySummary.outOfStockCount ?? 0)} tone="critical" hint="nothing on the shelf" />
-					<StatCard label="Running low" value={numberFmt.format(inventorySummary.lowStockCount ?? 0)} tone="attention" hint="at the reorder level" />
-					<StatCard label="Under repair" value={numberFmt.format(inventorySummary.underRepairUnits ?? 0)} hint="pieces" />
-					<StatCard label="Equipment value" value={pesoFmt.format(report.inventory.valuation?.totals?.value ?? 0)} hint="{report.inventory.valuation?.totals?.priced ?? 0} of {report.inventory.valuation?.totals?.items ?? 0} items priced" />
+					<StatCard label="Running low" value={numberFmt.format(inventorySummary.lowStockCount ?? 0)} tone="attention" hint="few pieces left" />
+					<StatCard label="Equipment value" value={pesoFmt.format(report.inventory.valuation?.totals?.value ?? 0)} hint="{report.inventory.valuation?.totals?.priced ?? 0} of {report.inventory.valuation?.totals?.items ?? 0} priced" />
 				</StatBar>
 
 				<section class="space-y-2 pt-2">
 					<div class="flex items-end justify-between gap-3">
 						<div>
-							<h3 class="text-base font-semibold text-gray-900">What to reorder</h3>
+							<h3 class="text-base font-semibold text-gray-900">Equipment running out</h3>
 							<p class="text-sm text-gray-600">Right now, not limited to the period.</p>
 						</div>
 						<button type="button" onclick={downloadReorder} disabled={!reorderRows.length} class="flex min-h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40"><Download size={15} />Download</button>
 					</div>
 					<div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
 						{#if reorderRows.length === 0}
-							<p class="p-8 text-center text-sm text-gray-600">Nothing to reorder. Items are listed here when they run out or drop to their reorder level.</p>
+							<p class="p-8 text-center text-sm text-gray-600">Nothing is running out. Equipment is listed here when none is left on the shelf or only a few pieces are.</p>
 						{:else}
 							<table class="rtable">
 								<colgroup><col style="width:46%" /><col style="width:22%" /><col style="width:32%" /><col style="width:2.25rem" /></colgroup>
-								<thead><tr><th>Item</th><th>On the shelf</th><th>Status</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
+								<thead><tr><th>Equipment</th><th>On the shelf</th><th>Status</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
 								<tbody>
 									{#each reorderRows.slice((reorderPage - 1) * 10, reorderPage * 10) as a (a._id)}
 										<tr class="rrow" class:ropen={reorderOpen === String(a._id)} tabindex="0" onclick={() => showReorder(a)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showReorder(a); } }}>
-											<td data-label="Item"><span class="font-semibold">{titleCase(a.itemName ?? a.name)}</span><span class="rsub">{[a.specification, a.category].filter(Boolean).join(' · ')}</span></td>
+											<td data-label="Equipment"><span class="font-semibold">{titleCase(a.itemName ?? a.name)}</span><span class="rsub">{[a.specification, a.category].filter(Boolean).join(' · ')}</span></td>
 											<td data-label="On the shelf" class="tabular-nums">{a.onShelf ?? a.quantity}</td>
 											<td data-label="Status" class="font-semibold {a.status === 'out' ? 'text-red-700' : 'text-amber-700'}">{a.status === 'out' ? 'None available' : 'Running low'}</td>
 											<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
@@ -1056,7 +1048,7 @@
 								</tbody>
 							</table>
 							<div class="rfoot">
-								<span>None available first, then running low · click a row for how many to buy</span>
+								<span>None available first, then running low · click a row for the details</span>
 								{#if reorderRows.length > 10}<Pagination class="rpager" currentPage={reorderPage} totalPages={Math.ceil(reorderRows.length / 10)} totalItems={reorderRows.length} itemsPerPage={10} onPageChange={(p) => (reorderPage = p)} />{/if}
 							</div>
 						{/if}
@@ -1068,14 +1060,14 @@
 						<h3 class="text-lg font-semibold text-gray-900">What the equipment is worth</h3>
 						<dl class="mt-3 divide-y divide-gray-100 text-sm">
 							<div class="flex justify-between py-2.5"><dt class="text-gray-700">Total value</dt><dd class="font-semibold tabular-nums">{pesoFmt.format(report.inventory.valuation?.totals?.value ?? 0)}</dd></div>
-							<div class="flex justify-between py-2.5"><dt class="text-gray-700">Items with a price</dt><dd class="font-semibold tabular-nums">{report.inventory.valuation?.totals?.priced ?? 0} of {report.inventory.valuation?.totals?.items ?? 0}</dd></div>
+							<div class="flex justify-between py-2.5"><dt class="text-gray-700">Equipment with a price</dt><dd class="font-semibold tabular-nums">{report.inventory.valuation?.totals?.priced ?? 0} of {report.inventory.valuation?.totals?.items ?? 0}</dd></div>
 							<div class="flex justify-between gap-3 py-2.5"><dt class="text-gray-700">Highest value category</dt><dd class="text-right font-semibold">{topCategory ? `${topCategory.category} · ${pesoFmt.format(topCategory.value)}` : '—'}</dd></div>
 						</dl>
 					</section>
 					<section class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-						<h3 class="text-lg font-semibold text-gray-900">Items nobody borrowed</h3>
+						<h3 class="text-lg font-semibold text-gray-900">Equipment nobody borrowed</h3>
 						<dl class="mt-3 divide-y divide-gray-100 text-sm">
-							<div class="flex justify-between py-2.5"><dt class="text-gray-700">In this period</dt><dd class="font-semibold tabular-nums">{numberFmt.format(report.inventory.unusedItems?.length ?? 0)} items</dd></div>
+							<div class="flex justify-between py-2.5"><dt class="text-gray-700">In this period</dt><dd class="font-semibold tabular-nums">{numberFmt.format(report.inventory.unusedItems?.length ?? 0)} equipment</dd></div>
 						</dl>
 						<p class="mt-2 text-xs text-gray-600">Full list in the export. Helps decide what to stop keeping.</p>
 					</section>

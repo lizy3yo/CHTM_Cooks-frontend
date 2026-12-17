@@ -59,6 +59,7 @@
 		detail = {
 			title: titleCase(d.itemName),
 			subtitle: [d.donor, formatDate(d.date)].filter(Boolean).join(' · '),
+			media: { kind: 'equipment', id: d.itemId, name: titleCase(d.itemName) },
 			badge: signedBadge(d.deedStatus === 'signed', 'Deed signed', 'Deed waiting for signature'),
 			sections: [
 				{

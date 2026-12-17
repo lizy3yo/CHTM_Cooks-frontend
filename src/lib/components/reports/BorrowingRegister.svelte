@@ -5,6 +5,8 @@
 	 * and who checked it back in. Click a row for its full timeline.
 	 */
 	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import RecordLink from '$lib/components/details/RecordLink.svelte';
+	import ReportWho from './ReportWho.svelte';
 	import StatCard from '$lib/components/ui/StatCard.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import { formatDate, formatDateTime } from '$lib/utils/dates';
@@ -191,12 +193,11 @@
 							}}
 						>
 							<td data-label="Request">
-								<span class="font-mono text-[13px] font-semibold">{r.reference}</span>
+								<span class="font-mono text-[13px] font-semibold">{#if r.kind === 'request'}<RecordLink kind="request" id={r.id} label="Open {r.reference}">{r.reference}</RecordLink>{:else}{r.reference}{/if}</span>
 								<span class="rsub">{r.kind === 'walk_in' ? 'Walk-in · ' : ''}{formatDate(r.requestedAt)}</span>
 							</td>
 							<td data-label="Borrower">
-								<span class="font-semibold">{r.borrower.name}</span>
-								<span class="rsub">{[r.borrower.number, r.borrower.class].filter(Boolean).join(' · ') || '—'}</span>
+								<ReportWho id={r.borrower.id} name={r.borrower.name} photo={r.borrower.photo} sub={[r.borrower.number, r.borrower.class].filter(Boolean).join(' · ') || '—'} equipment={r.items} />
 							</td>
 							<td data-label="Due">
 								{formatDate(r.dueAt)}

@@ -27,9 +27,14 @@ export interface ReportScope {
 export interface Step {
 	name: string | null;
 	at: string | null;
+	/** The person who did it, and their photo. */
+	id?: string | null;
+	photo?: string | null;
 }
 
 export interface RegisterItem {
+	itemId?: string | null;
+	picture?: string | null;
 	name: string;
 	quantity: number;
 	damaged: number;
@@ -41,6 +46,7 @@ export interface Borrower {
 	name: string;
 	number: string | null;
 	class: string | null;
+	photo?: string | null;
 }
 
 /** One request or desk walk-in, with who did each step. */
@@ -113,9 +119,22 @@ export interface DamageCase {
 	reference: string;
 	requestId: string | null;
 	student: Borrower;
+	instructor?: string | null;
 	type: 'damaged' | 'missing';
+	itemId?: string | null;
 	itemName: string;
+	picture?: string | null;
+	/** Pieces to bring back (lost × ratio). */
 	quantity: number;
+	/** Pieces lost or broken. */
+	lost?: number;
+	/** Pieces back for each one lost (3 = 1:3). */
+	ratio?: number;
+	received?: number;
+	unitPrice?: number | null;
+	receivedValue?: number | null;
+	/** The replacement case, for request cases. */
+	obligationId?: string | null;
 	/** Units still to replace; null for walk-ins (not tracked). */
 	outstanding: number | null;
 	status: 'pending' | 'replaced' | 'recorded';
@@ -123,6 +142,21 @@ export interface DamageCase {
 	dueAt: string | null;
 	resolvedAt: string | null;
 	notes: string | null;
+}
+
+export interface DamageChange {
+	id: string;
+	at: string | null;
+	type: 'ratio' | 'price';
+	actorName: string | null;
+	actorRole: string | null;
+	oldValue: string | null;
+	newValue: string | null;
+	note: string | null;
+	caseId: string | null;
+	reference: string | null;
+	studentName: string | null;
+	itemName: string | null;
 }
 
 export interface DamageReport {
@@ -136,7 +170,12 @@ export interface DamageReport {
 		damagedUnits: number;
 		missingUnits: number;
 		damageRate: number;
+		receivedUnits?: number;
+		receivedValue?: number;
+		changes?: number;
 	};
+	/** Every ratio or price change, naming who made it. */
+	changes?: DamageChange[];
 	cases: DamageCase[];
 	topItems: { name: string; cases: number; units: number }[];
 }
@@ -146,6 +185,7 @@ export type PeopleView = 'students' | 'classes' | 'instructors' | 'staff';
 export interface StudentRow {
 	id: string;
 	name: string;
+	photo?: string | null;
 	number: string | null;
 	class: string | null;
 	timesBorrowed: number;
@@ -175,6 +215,7 @@ export interface ClassRow {
 export interface InstructorRow {
 	id: string;
 	name: string;
+	photo?: string | null;
 	received: number;
 	approved: number;
 	declined: number;
@@ -185,6 +226,7 @@ export interface InstructorRow {
 export interface StaffRow {
 	id: string;
 	name: string;
+	photo?: string | null;
 	role: string;
 	prepared: number;
 	handedOver: number;

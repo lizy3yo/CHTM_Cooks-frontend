@@ -37,7 +37,6 @@
 		{ id: 'donations', label: 'Donations', types: ['donation', 'donation_edit', 'donation_removed'] },
 		{ id: 'borrowing', label: 'Borrowed and returned', types: ['pickup', 'return', 'walk_in_out', 'walk_in_return', 'confidential_out', 'confidential_return'] },
 		{ id: 'corrections', label: 'Corrections', types: ['adjustment', 'edit', 'count_correction', 'reconcile', 'replacement_received'] },
-		{ id: 'repairs', label: 'Repairs', types: ['repair_out', 'repair_return', 'condition'] },
 		{ id: 'writeoff', label: 'Written off', types: ['disposal'] },
 		{ id: 'items', label: 'Equipment added, edited or deleted', types: ['item_created', 'import'] }
 	];
@@ -112,7 +111,6 @@
 	const added = $derived(counted.filter((m) => m.change > 0 && m.type !== 'repair_return').reduce((n, m) => n + m.change, 0));
 	const removed = $derived(counted.filter((m) => m.change < 0 && m.type !== 'repair_out' && m.type !== 'disposal').reduce((n, m) => n - m.change, 0));
 	const writtenOff = $derived(counted.filter((m) => m.type === 'disposal').reduce((n, m) => n + Math.abs(m.change), 0));
-	const toRepair = $derived(counted.filter((m) => m.type === 'repair_out').reduce((n, m) => n + Math.abs(m.change), 0));
 
 	// Monthly count: expected (month-end count) against what is counted now.
 	const countRows = $derived(eomVariance.filter((v) => v.variance !== 0).sort((a, b) => Math.abs(b.variance) - Math.abs(a.variance)));
@@ -150,6 +148,7 @@
 		detail = {
 			title: titleCase(m.itemName),
 			subtitle: formatDateTime(m.createdAt),
+			media: { kind: 'equipment', id: m.itemId, name: titleCase(m.itemName), picture: m.picture ?? null },
 			sections: [
 				{
 					title: 'Change',
@@ -170,6 +169,7 @@
 		detail = {
 			title: titleCase(v.name),
 			subtitle: v.category,
+			media: { kind: 'equipment', id: v._id, name: titleCase(v.name), picture: v.picture ?? null },
 			sections: [
 				{
 					title: 'Monthly count',
@@ -191,22 +191,21 @@
 	};
 
 	function downloadChanges() {
-		downloadCsv(`equipment-changes-${rangeSlug}.csv`, ['When', 'Item', 'What happened', 'Change', 'Before', 'After', 'Reason', 'Reference', 'Done by'],
+		downloadCsv(`equipment-changes-${rangeSlug}.csv`, ['When', 'Equipment', 'What happened', 'Change', 'Before', 'After', 'Reason', 'Reference', 'Done by'],
 			filtered.map((m) => [formatDateTime(m.createdAt), m.itemName, m.typeLabel, m.change, m.before, m.after, m.reason ?? '', m.sourceLabel ?? '', m.userName ?? '']));
 	}
 	function downloadCount() {
-		downloadCsv(`monthly-count-${rangeSlug}.csv`, ['Item', 'Category', 'Expected', 'Counted', 'Difference', 'Explained by'],
+		downloadCsv(`monthly-count-${rangeSlug}.csv`, ['Equipment', 'Category', 'Expected', 'Counted', 'Difference', 'Explained by'],
 			countRows.map((v) => [v.name, v.category, v.eomCount, v.quantity, v.variance, explainedBy(v)]));
 	}
 	const dl = 'flex min-h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40';
 </script>
 
 <div class="space-y-4">
-	<StatBar class="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+	<StatBar class="grid-cols-2 lg:grid-cols-4">
 		<StatCard label="Pieces added" value={added} hint="pieces" loading={!moves} />
 		<StatCard label="Pieces removed" value={removed} loading={!moves} />
 		<StatCard label="Written off" value={writtenOff} tone="critical" hint="pieces" loading={!moves} />
-		<StatCard label="Sent for repair" value={toRepair} tone="attention" hint="pieces" loading={!moves} />
 		<StatCard
 			label="Monthly count difference"
 			value={countDiff > 0 ? `+${countDiff}` : countDiff < 0 ? `−${Math.abs(countDiff)}` : '0'}
@@ -237,12 +236,12 @@
 		{:else}
 			<table class="rtable">
 				<colgroup><col style="width:44%" /><col style="width:24%" /><col style="width:32%" /><col style="width:2.25rem" /></colgroup>
-				<thead><tr><th>Item</th><th>Change</th><th>When</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
+				<thead><tr><th>Equipment</th><th>Change</th><th>When</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
 				<tbody>
 					{#each shown as m (m.id)}
 						{@const c = changeText(m)}
 						<tr class="rrow" class:ropen={openId === 'm' + m.id} tabindex="0" onclick={() => showMove(m)} onkeydown={(e) => onKey(e, () => showMove(m))}>
-							<td data-label="Item"><span class="font-semibold">{titleCase(m.itemName)}</span><span class="rsub">{m.typeLabel}</span></td>
+							<td data-label="Equipment"><span class="font-semibold">{titleCase(m.itemName)}</span><span class="rsub">{m.typeLabel}</span></td>
 							<td data-label="Change" class="font-semibold tabular-nums {c.cls}">{c.text}</td>
 							<td data-label="When">{formatDateTime(m.createdAt)}</td>
 							<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
@@ -267,15 +266,15 @@
 		</div>
 		<div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
 			{#if countRows.length === 0}
-				<p class="p-8 text-center text-sm text-gray-600">Every item matches its expected count.</p>
+				<p class="p-8 text-center text-sm text-gray-600">All equipment matches its expected count.</p>
 			{:else}
 				<table class="rtable">
 					<colgroup><col style="width:60%" /><col style="width:40%" /><col style="width:2.25rem" /></colgroup>
-					<thead><tr><th>Item</th><th>Difference</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
+					<thead><tr><th>Equipment</th><th>Difference</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
 					<tbody>
 						{#each countShown as v (v._id)}
 							<tr class="rrow" class:ropen={openId === 'c' + v._id} tabindex="0" onclick={() => showCount(v)} onkeydown={(e) => onKey(e, () => showCount(v))}>
-								<td data-label="Item"><span class="font-semibold">{titleCase(v.name)}</span><span class="rsub">{v.category}</span></td>
+								<td data-label="Equipment"><span class="font-semibold">{titleCase(v.name)}</span><span class="rsub">{v.category}</span></td>
 								<td data-label="Difference" class="font-semibold tabular-nums {v.variance < 0 ? 'text-red-700' : 'text-emerald-700'}">{v.variance > 0 ? `+${v.variance}` : `−${Math.abs(v.variance)}`}<span class="rsub font-normal">expected {v.eomCount}, counted {v.quantity}</span></td>
 								<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
 							</tr>
@@ -283,7 +282,7 @@
 					</tbody>
 				</table>
 				<div class="rfoot">
-					<span>{countRows.length} {countRows.length === 1 ? 'item differs' : 'items differ'} from the expected count · click a row for what explains it</span>
+					<span>{countRows.length} {countRows.length === 1 ? 'equipment differs' : 'equipment differ'} from the expected count · click a row for what explains it</span>
 					{#if countPages > 1}<Pagination class="rpager" currentPage={Math.min(countPage, countPages)} totalPages={countPages} totalItems={countRows.length} itemsPerPage={PER_PAGE} onPageChange={(p) => (countPage = p)} />{/if}
 				</div>
 			{/if}

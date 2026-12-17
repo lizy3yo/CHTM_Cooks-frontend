@@ -6,6 +6,7 @@
 	 * Custodians: who prepared, handed over and checked equipment back in.
 	 */
 	import StatBar from '$lib/components/ui/StatBar.svelte';
+	import ReportWho from './ReportWho.svelte';
 	import StatCard from '$lib/components/ui/StatCard.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import ReportSwitch from './ReportSwitch.svelte';
@@ -108,6 +109,7 @@
 		detail = {
 			title: r.name,
 			subtitle: [r.number, r.class].filter(Boolean).join(' · '),
+			media: { kind: 'person', id: r.id, name: r.name, photo: r.photo ?? null },
 			sections: [
 				{
 					title: 'In this period',
@@ -141,6 +143,7 @@
 		detail = {
 			title: r.name,
 			subtitle: 'Instructor',
+			media: { kind: 'person', id: r.id, name: r.name, photo: r.photo ?? null },
 			sections: [{ title: 'Requests in this period', rows: [num('Received', r.received), num('Approved', r.approved), num('Declined', r.declined), num('Still waiting', r.waiting, 'amber'), { label: 'Average time to decide', value: hours(r.avgHoursToDecide) }] }]
 		};
 	}
@@ -149,6 +152,7 @@
 		detail = {
 			title: r.name,
 			subtitle: ROLE[r.role] ?? r.role,
+			media: { kind: 'person', id: r.id, name: r.name, photo: r.photo ?? null },
 			sections: [{ title: 'At the lab desk in this period', rows: [num('Requests prepared', r.prepared), num('Handed over', r.handedOver), num('Returns checked', r.returnsChecked), num('Walk-ins handled', r.walkIns), num('Equipment changes made', r.equipmentChanges)] }]
 		};
 	}
@@ -214,7 +218,7 @@
 					<tbody>
 						{#each students as r (r.id)}
 							<tr class="rrow" class:ropen={openId === r.id} tabindex="0" onclick={() => showStudent(r)} onkeydown={(e) => onKey(e, () => showStudent(r))}>
-								<td data-label="Student"><span class="font-semibold">{r.name}</span><span class="rsub">{[r.number, r.class].filter(Boolean).join(' · ') || '—'}</span></td>
+								<td data-label="Student"><ReportWho id={r.id} name={r.name} photo={r.photo} sub={[r.number, r.class].filter(Boolean).join(' · ') || '—'} /></td>
 								<td data-label="Times borrowed" class="tabular-nums">{r.timesBorrowed}</td>
 								<td data-label="Not returned" class="tabular-nums {r.notReturned ? 'font-semibold text-red-700' : ''}">{r.notReturned}</td>
 								<td data-label="Trust score" class="font-semibold {trustTone(r.trustTier)}">{r.trustScore != null ? `${r.trustScore} · ${r.trustLabel}` : '—'}</td>
@@ -245,7 +249,7 @@
 					<tbody>
 						{#each instructors as r (r.id)}
 							<tr class="rrow" class:ropen={openId === r.id} tabindex="0" onclick={() => showInstructor(r)} onkeydown={(e) => onKey(e, () => showInstructor(r))}>
-								<td data-label="Instructor"><span class="font-semibold">{r.name}</span>{#if r.waiting}<span class="rsub font-semibold text-amber-700!">{r.waiting} still waiting</span>{/if}</td>
+								<td data-label="Instructor"><ReportWho id={r.id} name={r.name} photo={r.photo} sub={r.waiting ? `${r.waiting} still waiting` : ''} /></td>
 								<td data-label="Approved" class="tabular-nums">{r.approved} <span class="text-gray-600">of {r.received}</span></td>
 								<td data-label="Average time to decide">{hours(r.avgHoursToDecide)}</td>
 								<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
@@ -260,7 +264,7 @@
 					<tbody>
 						{#each staff as r (r.id)}
 							<tr class="rrow" class:ropen={openId === r.id} tabindex="0" onclick={() => showStaff(r)} onkeydown={(e) => onKey(e, () => showStaff(r))}>
-								<td data-label="Custodian"><span class="font-semibold">{r.name}</span><span class="rsub">{ROLE[r.role] ?? r.role}</span></td>
+								<td data-label="Custodian"><ReportWho id={r.id} name={r.name} photo={r.photo} sub={ROLE[r.role] ?? r.role} /></td>
 								<td data-label="Handed over" class="tabular-nums">{r.handedOver}</td>
 								<td data-label="Returns checked" class="tabular-nums">{r.returnsChecked}</td>
 								<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
