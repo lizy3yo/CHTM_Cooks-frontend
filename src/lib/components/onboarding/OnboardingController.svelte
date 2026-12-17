@@ -58,6 +58,7 @@
 							'pending_instructor',
 							'approved_instructor',
 							'ready_for_pickup',
+							'borrowed',
 							'pending_return',
 							'pending_appeal'
 						],

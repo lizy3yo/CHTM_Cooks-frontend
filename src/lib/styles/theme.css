@@ -2102,3 +2102,11 @@ html.dark .list-switch { border-color: rgba(255,255,255,0.08); }
 html.dark .list-switch-on { box-shadow: inset 0 -2px 0 #f472b6; color: #f9fafb; }
 html.dark .list-switch-count.bg-pink-50 { background: rgba(236,72,153,0.15); color: #f9a8d4; }
 html.dark .list-switch-count.bg-gray-100 { background: rgba(255,255,255,0.08); color: #d1d5db; }
+
+/* Staff pages (custodian, admin, superadmin, instructor) use the system font of
+   the approved redesign preview; student, sign-in and legal pages keep Google Sans.
+   The class is set by routes/(protected)/+layout.svelte. */
+.staff-ui {
+	--font-primary: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	font-family: var(--font-primary);
+}
