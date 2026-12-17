@@ -14,9 +14,41 @@ export type ObligationType = 'missing' | 'damaged';
 export type ObligationStatus = 'pending' | 'replaced';
 export type ResolutionType = 'replacement';
 
+/** One step in a case, naming who took it. */
+export interface ReplacementCaseEvent {
+	id: string;
+	type: 'opened' | 'ratio' | 'price' | 'ping' | 'received' | 'due_date';
+	actorName: string | null;
+	actorRole: string | null;
+	quantity: number | null;
+	unitPrice: number | null;
+	totalValue: number | null;
+	oldValue: string | null;
+	newValue: string | null;
+	note: string | null;
+	reference: string | null;
+	photoUrl: string | null;
+	createdAt: string;
+}
+
 export interface ReplacementObligation {
 	id: string;
 	borrowRequestId: string;
+	requestCode?: string;
+	studentNumber?: string | null;
+	className?: string | null;
+	classTitle?: string | null;
+	instructorName?: string | null;
+	itemPicture?: string | null;
+	itemSpecification?: string | null;
+	/** Pieces brought back for each piece lost or broken (3 means 1:3). */
+	ratio?: number;
+	/** The equipment's price a piece, kept from when the case opened. */
+	unitPrice?: number | null;
+	totalValue?: number | null;
+	pingCount?: number;
+	lastPingAt?: string | null;
+	events?: ReplacementCaseEvent[];
 	studentId: string;
 	studentName?: string;
 	studentEmail?: string;
@@ -24,6 +56,7 @@ export interface ReplacementObligation {
 	itemId: string;
 	itemName: string;
 	itemCategory?: string;
+	/** Pieces lost or broken. */
 	quantity: number;
 	type: ObligationType;
 	status: ObligationStatus;
@@ -54,6 +87,7 @@ export interface ResolveReplacementObligationRequest {
 	amountPaid?: number; // Quantity of items being replaced
 	resolutionNotes?: string;
 	paymentReference?: string; // Replacement tracking reference
+	photoUrl?: string;
 }
 
 // ─── Internal types ──────────────────────────────────────────────────────────
@@ -240,12 +274,36 @@ export const replacementObligationsAPI = {
 	async resolveObligation(
 		id: string,
 		resolution: ResolveReplacementObligationRequest
-	): Promise<{ success: boolean; message: string; settled?: number; surplus?: number }> {
+	): Promise<{ success: boolean; message: string; settled?: number; surplus?: number; reference?: string | null }> {
 		const res = await fetch(
 			`/api/replacement-obligations/${id}`,
 			getFetchOptions('PATCH', resolution)
 		);
-		const data = await handleResponse<{ success: boolean; message: string; settled?: number; surplus?: number }>(res);
+		const data = await handleResponse<{ success: boolean; message: string; settled?: number; surplus?: number; reference?: string | null }>(res);
+		invalidateAllCaches();
+		return data;
+	},
+
+	/** Change the ratio (pieces back for each one lost); saved with who and why. */
+	async changeRatio(id: string, ratio: number, reason: string): Promise<{ obligation: ReplacementObligation }> {
+		const res = await fetch(`/api/replacement-obligations/${id}/ratio`, getFetchOptions('PATCH', { ratio, reason }));
+		const data = await handleResponse<{ obligation: ReplacementObligation }>(res);
+		invalidateAllCaches();
+		return data;
+	},
+
+	/** Change the price a piece on this case only; saved with who and why. */
+	async changePrice(id: string, unitPrice: number, reason: string): Promise<{ obligation: ReplacementObligation }> {
+		const res = await fetch(`/api/replacement-obligations/${id}/price`, getFetchOptions('PATCH', { unitPrice, reason }));
+		const data = await handleResponse<{ obligation: ReplacementObligation }>(res);
+		invalidateAllCaches();
+		return data;
+	},
+
+	/** Ping the student: a notification and a school email. */
+	async ping(id: string, message: string): Promise<{ obligation: ReplacementObligation }> {
+		const res = await fetch(`/api/replacement-obligations/${id}/ping`, getFetchOptions('POST', { message }));
+		const data = await handleResponse<{ obligation: ReplacementObligation }>(res);
 		invalidateAllCaches();
 		return data;
 	},
