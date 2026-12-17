@@ -1,26 +1,34 @@
 <script lang="ts">
+	/**
+	 * Student equipment catalog (catalog-settings-preview.html, and the one-request
+	 * lock in f_onereq.js). One card per kind of equipment: the sizes of the same
+	 * piece share a card with size buttons, the photo fills the card and opens in
+	 * full, and the card shows what is free on the first two bookable days. Add
+	 * straight from the card; a request bar at the bottom. Students see only what
+	 * is free on the days they can book and their own history, never lab-wide
+	 * counts or names.
+	 */
+	import '$lib/styles/redesign.css';
 	import { sizedItemImage, EAGER_IMAGE_COUNT } from '$lib/utils/itemImage';
 	import { onMount } from 'svelte';
 	import SearchWithHistory from '$lib/components/ui/SearchWithHistory.svelte';
 	import { user } from '$lib/stores/auth';
 	import { goto } from '$app/navigation';
-	import {
-		catalogAPI,
-		type CatalogResponse,
-		type CatalogFilters,
-		type CatalogItem
-	} from '$lib/api/catalog';
+	import { catalogAPI, type CatalogResponse, type CatalogFilters, type CatalogItem } from '$lib/api/catalog';
+	import type { DayAvailability } from '$lib/api/inventory';
 	import { subscribeToInventoryChanges } from '$lib/api/inventory';
-	import { borrowRequestsAPI } from '$lib/api/borrowRequests';
+	import { borrowRequestsAPI, type BorrowRequestRecord } from '$lib/api/borrowRequests';
 	import { replacementObligationsAPI } from '$lib/api/replacementObligations';
 	import { requestCartCount, requestCartStore, requestCartItems, requestCartInitialized } from '$lib/stores/requestCart';
 	import { get } from 'svelte/store';
 	import { toastStore } from '$lib/stores/toast';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
-	import CatalogItemModal from '$lib/components/ui/CatalogItemModal.svelte';
-	import { formatSpecification } from '$lib/utils/specification';
-	import Pagination from '$lib/components/ui/Pagination.svelte';
-	import { ClipboardList, Package, PackageOpen, ShoppingCart } from 'lucide-svelte';
+	import StudentEquipmentPanel from '$lib/components/student/StudentEquipmentPanel.svelte';
+	import PhotoViewer, { type ViewerPhoto } from '$lib/components/ui/PhotoViewer.svelte';
+	import { equipmentName, sizeLabel, equipmentGroupKey } from '$lib/utils/equipmentDisplay';
+	import { statusLabel } from '$lib/utils/statusDisplay';
+	import { reqCode, shownStatus } from '$lib/components/requests/requestModel';
+	import { ClipboardList, Search, TriangleAlert, Plus, Minus, Lock, Trash2, ChevronRight, ChevronLeft, CircleX, Expand } from 'lucide-svelte';
 	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
 
 	// Where the student was on this page last time (search, filters, sort,
@@ -35,6 +43,26 @@
 		currentPage: number;
 	}>();
 
+	// ── The days a student can book ────────────────────────────────────────
+	// The earliest day is the day after tomorrow (same-day and next-day are
+	// never allowed; BorrowRequestController::bookingWindow), up to a week ahead
+	// (the default window), in the school's time zone. The cards show the first
+	// two days; the equipment panel shows them all. The same dates as the
+	// request page, so both read the same cached availability.
+	function bookableDay(offset: number) {
+		const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
+		const [y, m, d] = today.split('-').map(Number);
+		const day = new Date(Date.UTC(y, m - 1, d + offset));
+		const part = (o: Intl.DateTimeFormatOptions) => day.toLocaleDateString('en-US', { ...o, timeZone: 'UTC' });
+		return {
+			key: day.toISOString().slice(0, 10),
+			short: `${part({ weekday: 'short' })} ${part({ day: 'numeric' })}`,
+			long: `${part({ weekday: 'short' })}, ${part({ month: 'short', day: 'numeric' })}`
+		};
+	}
+	const days = [2, 3, 4, 5, 6, 7].map(bookableDay);
+	const CARD_DAYS = 2;
+
 	// UI State Management
 	let viewMode = $state<'grid' | 'list'>(saved.viewMode ?? 'grid');
 	let isLoading = $state(true);
@@ -46,19 +74,48 @@
 	// Results area shows placeholders during the first load and while searching.
 	const showSkeleton = $derived(isLoading || isSearching);
 	let error = $state<string | null>(null);
-	let selectedItem = $state<CatalogItem | null>(null);
-	const selectedItemRequestEntry = $derived.by(() => {
-		const itemId = selectedItem?.id;
-		if (!itemId) return null;
-		return $requestCartItems.find((entry) => entry.itemId === itemId) ?? null;
-	});
+	/** The kind of equipment open in the panel (its group key). */
+	let selectedKey = $state<string | null>(null);
 	let hasShownUnauthorizedToast = $state(false);
 	let hasNoEnrollment = $state(false);
 	let loadingClassCodes = $state(false);
+	/** Enrollment is unknown until the class list has been read once. */
+	let classCodesLoaded = $state(false);
 	let availableClassCodes = $state<any[]>([]);
-	let hasPendingRequest = $state(false);
-	let hasUnresolvedObligations = $state(false);
 	let unresolvedObligationCount = $state(0);
+
+	// This student's own requests (the server returns only theirs). They feed
+	// the one-request lock and "Your history with it" in the panel.
+	const MY_REQUESTS = { sortBy: 'createdAt' as const, limit: 1000 };
+	let myRequests = $state<BorrowRequestRecord[]>(borrowRequestsAPI.peekCachedList(MY_REQUESTS)?.requests ?? []);
+
+	/** Statuses that count as the one open request (the server blocks a second one). */
+	const OPEN = ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return', 'pending_appeal'];
+	// A quick first answer from the small "anything in progress?" read the server
+	// renders with the page; the full list above confirms it (and adds borrowed).
+	const QUICK_CHECK = {
+		statuses: ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return', 'pending_appeal', 'missing'] as BorrowRequestRecord['status'][],
+		limit: 1
+	};
+	let quickCheck = $state<BorrowRequestRecord | null>(borrowRequestsAPI.peekCachedList(QUICK_CHECK)?.requests[0] ?? null);
+	let myRequestsLoaded = $state(false);
+	const openRequest = $derived(
+		myRequests.find((r) => OPEN.includes(r.status)) ?? (!myRequestsLoaded && quickCheck && quickCheck.status !== 'missing' ? quickCheck : null)
+	);
+	const missingRequest = $derived(
+		myRequests.find((r) => r.status === 'missing') ?? (!myRequestsLoaded && quickCheck?.status === 'missing' ? quickCheck : null)
+	);
+	const hasUnresolvedObligations = $derived(!!missingRequest || unresolvedObligationCount > 0);
+	const hasPendingRequest = $derived(!!openRequest);
+	/** The latest request was declined and can still be appealed: say so, adding stays open. */
+	const declinedRequest = $derived.by(() => {
+		const latest = myRequests[0];
+		if (!latest || latest.status !== 'rejected' || (latest.appealCount ?? 0) > 0) return null;
+		if (latest.rejectReason === 'Request cancelled by student') return null;
+		return new Date(latest.borrowDate).getTime() >= Date.now() - 86_400_000 ? latest : null;
+	});
+	const lock = $derived<'hold' | 'open' | null>(hasUnresolvedObligations ? 'hold' : hasPendingRequest ? 'open' : null);
+	const notEnrolled = $derived(classCodesLoaded && (hasNoEnrollment || availableClassCodes.length === 0));
 
 	async function loadStudentClassCodes() {
 		loadingClassCodes = true;
@@ -82,19 +139,27 @@
 			hasNoEnrollment = true;
 		} finally {
 			loadingClassCodes = false;
+			classCodesLoaded = true;
 		}
 	}
 
 	async function checkPendingRequest(): Promise<void> {
 		try {
-			const res = await borrowRequestsAPI.list({
-				statuses: ['pending_instructor', 'approved_instructor', 'ready_for_pickup', 'pending_return', 'pending_appeal', 'missing'],
-				limit: 1
-			});
-			hasPendingRequest = res.total > 0;
+			const res = await borrowRequestsAPI.list(QUICK_CHECK);
+			quickCheck = res.requests[0] ?? null;
 		} catch (err) {
-			hasPendingRequest = false;
+			quickCheck = null;
 			console.error('[PENDING-CHECK] Failed to load pending request status:', err);
+		}
+	}
+
+	async function loadMyRequests(forceRefresh = false): Promise<void> {
+		try {
+			const res = await borrowRequestsAPI.list(MY_REQUESTS, { forceRefresh });
+			myRequests = res.requests;
+			myRequestsLoaded = true;
+		} catch (err) {
+			console.error('[MY-REQUESTS] Failed to load your requests:', err);
 		}
 	}
 
@@ -113,9 +178,7 @@
 			const pendingObligations = obResponse.total || 0;
 			const missingRequests = reqResponse.total || 0;
 			unresolvedObligationCount = Math.max(pendingObligations, missingRequests);
-			hasUnresolvedObligations = unresolvedObligationCount > 0;
 		} catch {
-			hasUnresolvedObligations = false;
 			unresolvedObligationCount = 0;
 		}
 	}
@@ -135,8 +198,7 @@
 	// visit, so server render and hydration still both use the defaults.
 	const initialCatalog = catalogAPI.peekCachedCatalog({
 		search: saved.searchQuery || undefined,
-		category:
-			saved.selectedCategory && saved.selectedCategory !== 'all' ? saved.selectedCategory : undefined,
+		category: saved.selectedCategory && saved.selectedCategory !== 'all' ? saved.selectedCategory : undefined,
 		availability: (saved.selectedAvailability as CatalogFilters['availability']) || 'all',
 		required: (saved.selectedRequired as CatalogFilters['required']) || 'all',
 		sortBy: (saved.sortBy as CatalogFilters['sortBy']) || 'name',
@@ -145,23 +207,43 @@
 	});
 	let catalogData = $state<CatalogResponse | null>(initialCatalog);
 	if (initialCatalog) isLoading = false;
-	let allItems = $derived.by(() => {
-		if (!catalogData) return [];
-		const items = [...catalogData.items];
-		const total = catalogData.total;
-		while (items.length < total) {
-			items.push({
-				id: 'placeholder-' + items.length,
-				isPlaceholder: true,
-				name: '',
-				category: '',
-				status: 'Available',
-				quantity: 0
-			} as any);
-		}
-		return items;
-	});
 	let categories = $derived.by(() => catalogData?.categories ?? []);
+
+	// What is free on the two bookable days, for every piece of equipment (one
+	// read of the whole catalog with per-day availability; cached and marked
+	// stale by the realtime hub like every catalog read).
+	const AVAIL_FILTERS = { availability: 'all' as const, sortBy: 'name' as const, dates: days.map((d) => d.key) };
+	const initialAvail = catalogAPI.peekFullCatalog(AVAIL_FILTERS);
+	let availItems = $state<CatalogItem[]>(initialAvail?.items ?? []);
+	const availById = $derived(new Map(availItems.map((i) => [String(i.id), i.availability ?? null])));
+
+	async function loadAvailability(forceRefresh = false): Promise<void> {
+		try {
+			const res = await catalogAPI.getFullCatalog(AVAIL_FILTERS, { forceRefresh });
+			availItems = res.items;
+		} catch (err) {
+			console.error('[CATALOG-AVAILABILITY] Failed to load per-day availability:', err);
+		}
+	}
+
+	/** Free pieces on each bookable day. Before the per-day read lands, the shelf count. */
+	function freeOn(item: CatalogItem): number[] {
+		const a: Record<string, DayAvailability> | null | undefined = availById.get(String(item.id)) ?? item.availability;
+		if (a) return days.map((d) => Math.max(0, a[d.key]?.free ?? 0));
+		const shelf = Math.max(0, item.available ?? item.quantity + (item.donations ?? 0));
+		return days.map(() => shelf);
+	}
+	const canBorrow = (item: CatalogItem) => freeOn(item).some((n) => n > 0);
+
+	/** Required equipment, from the whole catalog when it is known. */
+	const requiredNames = $derived.by(() => {
+		const source = availItems.length ? availItems : (catalogData?.items ?? []);
+		return [...new Set(source.filter((i) => i.isrequired).map((i) => i.name))];
+	});
+	function listNames(names: string[]): string {
+		if (names.length < 2) return names.join('');
+		return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+	}
 
 	let inFlightLoadId = 0;
 	const progressivePageSize = 20;
@@ -170,54 +252,89 @@
 	const itemsPerPageGrid = 20;
 	const itemsPerPageList = 10;
 	const itemsPerPage = $derived(viewMode === 'grid' ? itemsPerPageGrid : itemsPerPageList);
-	const totalPages = $derived(Math.max(1, Math.ceil(allItems.length / itemsPerPage)));
-	const filteredItems = $derived(
-		allItems.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
+	// One card per kind of equipment: items with the same name are its sizes
+	// (Baymard: combine variations into one list item). Kept in the server's
+	// order. While later pages are still loading, one placeholder per missing
+	// item holds their place.
+	interface EquipmentGroup {
+		key: string;
+		name: string;
+		items: CatalogItem[];
+		placeholder?: boolean;
+	}
+	const groups = $derived.by<EquipmentGroup[]>(() => {
+		if (!catalogData) return [];
+		const byKey = new Map<string, EquipmentGroup>();
+		const out: EquipmentGroup[] = [];
+		for (const item of catalogData.items) {
+			const key = equipmentGroupKey(item.name);
+			let g = byKey.get(key);
+			if (!g) {
+				g = { key, name: equipmentName(item.name), items: [] };
+				byKey.set(key, g);
+				out.push(g);
+			}
+			g.items.push(item);
+		}
+		for (let i = catalogData.items.length; i < catalogData.total; i++) out.push({ key: `placeholder-${i}`, name: '', items: [], placeholder: true });
+		return out;
+	});
+	const sizeCount = $derived(catalogData?.items.length ?? 0);
+	const totalPages = $derived(Math.max(1, Math.ceil(groups.length / itemsPerPage)));
+	const pageGroups = $derived(groups.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage));
+
+	// The size shown on each card: the one picked, else one already in the
+	// request, else the first.
+	let sizeSel = $state<Record<string, number>>({});
+	function sizeIndexOf(g: EquipmentGroup): number {
+		const picked = sizeSel[g.key];
+		if (picked !== undefined && picked < g.items.length) return picked;
+		const inCart = g.items.findIndex((i) => !!cartEntryFor(i.id));
+		return inCart >= 0 ? inCart : 0;
+	}
+	const shownItem = (g: EquipmentGroup) => g.items[sizeIndexOf(g)];
+	function pickSize(g: EquipmentGroup, index: number) {
+		sizeSel = { ...sizeSel, [g.key]: index };
+	}
+	const selectedGroup = $derived(selectedKey ? (groups.find((g) => g.key === selectedKey) ?? null) : null);
+	const selectedItem = $derived(selectedGroup && !selectedGroup.placeholder ? shownItem(selectedGroup) : null);
+
+	// The full photo, opened from a card (the panel has its own).
+	let viewerKey = $state<string | null>(null);
+	const viewerGroup = $derived(viewerKey ? (groups.find((g) => g.key === viewerKey) ?? null) : null);
+	const viewerSizes = $derived(viewerGroup ? viewerGroup.items.map((item, i) => ({ item, i })).filter((x) => !!x.item.picture) : []);
+	const viewerPhotos = $derived<ViewerPhoto[]>(
+		viewerSizes.map(({ item }) => ({ src: item.picture as string, alt: `${viewerGroup?.name ?? ''} ${sizeLabel(item.specification)}`.trim(), label: sizeLabel(item.specification) || undefined }))
 	);
-	const totalItems = $derived(allItems.length);
-
-	// UI requireds
-	const availabilityOptions = [
-		{ value: 'all', label: 'All Statuses' },
-		{ value: 'available', label: 'Available' },
-		{ value: 'borrowed', label: 'Borrowed' },
-		{ value: 'maintenance', label: 'In Maintenance' },
-		{ value: 'outofstock', label: 'None available' }
-	];
-
-	const requiredOptions = [
-		{ value: 'all', label: 'All Items' },
-		{ value: 'required', label: 'Required Items Only' }
-	];
+	const viewerIndex = $derived(viewerGroup ? Math.max(0, viewerSizes.findIndex((x) => x.i === sizeIndexOf(viewerGroup))) : 0);
 
 	const sortOptions = [
-		{ value: 'name', label: 'Name (A-Z)' },
+		{ value: 'name', label: 'Name (A–Z)' },
 		{ value: 'category', label: 'Category' },
-		{ value: 'availability', label: 'Availability' },
-		{ value: 'recent', label: 'Recently Added' },
-		{ value: 'updated', label: 'Recently Updated' }
+		{ value: 'availability', label: 'Most available' },
+		{ value: 'recent', label: 'Recently added' },
+		{ value: 'updated', label: 'Recently updated' }
 	];
 
-	/**
-	 * Get color utility classes based on availability status
-	 */
+	function getCategoryName(item: CatalogItem): string {
+		const cat = item.categoryId ? categories.find((c) => c.id === item.categoryId) : null;
+		return cat?.name ?? item.categoryName ?? item.category ?? 'Uncategorized';
+	}
 
-
-	/**
-	 * Get category name by ID
-	 */
-	function getCategoryName(categoryId: string | undefined): string {
-		if (!categoryId) return 'Uncategorized';
-		const cat = categories.find((c) => c.id === categoryId);
-		return cat?.name ?? 'Uncategorized';
+	function pageList(cur: number, total: number): (number | '…')[] {
+		if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+		const out: (number | '…')[] = [1];
+		if (cur > 3) out.push('…');
+		for (let p = Math.max(2, cur - 1); p <= Math.min(total - 1, cur + 1); p++) out.push(p);
+		if (cur < total - 2) out.push('…');
+		out.push(total);
+		return out;
 	}
 
 	/**
 	 * Fetch catalog data from API with current filters using progressive offloading and Promise.allSettled
 	 */
-	async function fetchCatalog(
-		options: { background?: boolean; forceRefresh?: boolean } = {}
-	): Promise<void> {
+	async function fetchCatalog(options: { background?: boolean; forceRefresh?: boolean } = {}): Promise<void> {
 		const background = options.background === true;
 		const loadId = ++inFlightLoadId;
 		const searchVersionAtStart = searchVersion;
@@ -238,10 +355,7 @@
 			};
 
 			// Step 1: Fetch first page
-			const firstPageRes = await catalogAPI.getCatalog(
-				{ ...baseFilters, page: 1 },
-				{ forceRefresh: options.forceRefresh }
-			);
+			const firstPageRes = await catalogAPI.getCatalog({ ...baseFilters, page: 1 }, { forceRefresh: options.forceRefresh });
 
 			if (loadId !== inFlightLoadId) return;
 			catalogData = firstPageRes;
@@ -286,11 +400,7 @@
 			if (isUnauthorized) {
 				if (!hasShownUnauthorizedToast) {
 					hasShownUnauthorizedToast = true;
-					toastStore.error(
-						'Your session has expired. Please sign in again.',
-						'Authentication Required',
-						4500
-					);
+					toastStore.error('Your session has expired. Please sign in again.', 'Authentication Required', 4500);
 				}
 				error = null;
 				await goto('/auth/login');
@@ -303,7 +413,7 @@
 			console.error('Catalog fetch error:', err);
 
 			if (!background) {
-				toastStore.error(`Error loading catalog: ${errorMsg}`, 'Catalog Error');
+				toastStore.error(`Could not load the catalog: ${errorMsg}`, 'Catalog');
 			}
 		} finally {
 			if (loadId === inFlightLoadId && !background) {
@@ -315,6 +425,8 @@
 			}
 		}
 	}
+
+	const filtersOn = $derived(!!searchQuery || selectedCategory !== 'all' || selectedRequired !== 'all' || sortBy !== 'name');
 
 	/**
 	 * Clear all filters and reset to default state
@@ -329,12 +441,8 @@
 		currentPage = 1;
 		error = null;
 		await fetchCatalog();
-		toastStore.info('Filters cleared', 'Catalog Filters');
 	}
 
-	/**
-	 * Handle page navigation
-	 */
 	function goToPage(pageNum: number): void {
 		if (pageNum >= 1 && pageNum <= totalPages) {
 			currentPage = pageNum;
@@ -356,50 +464,53 @@
 		}, 300);
 	}
 
-	/**
-	 * Handle filter changes
-	 */
 	function handleFilterChange(): void {
 		currentPage = 1;
 		fetchCatalog();
 	}
 
-	/**
-	 * Open details modal for the selected item
-	 */
-	function openDetailsModal(item: CatalogItem): void {
-		selectedItem = item;
+	function setRequired(v: 'all' | 'required') {
+		if (selectedRequired === v) return;
+		selectedRequired = v;
+		handleFilterChange();
 	}
 
-	/**
-	 * Close details modal
-	 */
-	function closeDetailsModal(): void {
-		selectedItem = null;
+	function openDetails(item: CatalogItem): void {
+		const key = equipmentGroupKey(item.name);
+		const g = groups.find((x) => x.key === key);
+		const index = g ? g.items.findIndex((i) => i.id === item.id) : -1;
+		if (g && index >= 0) pickSize(g, index);
+		selectedKey = key;
+	}
+	function openGroup(g: EquipmentGroup): void {
+		if (!g.placeholder) selectedKey = g.key;
+	}
+
+	function closeDetails(): void {
+		selectedKey = null;
+	}
+
+	/** Why adding is closed right now, or null when it is open. */
+	function blockedReason(): string | null {
+		if (hasUnresolvedObligations)
+			return 'You have missing or damaged equipment to replace. Replace it before you request more equipment.';
+		if (hasPendingRequest) return 'You already have a request in progress. You can send the next one once it is returned.';
+		if (notEnrolled) return 'You must be enrolled in a class to request equipment.';
+		return null;
 	}
 
 	/**
 	 * Add item to request cart (shop-style behavior without redirect).
 	 */
 	async function requestItem(item: CatalogItem): Promise<void> {
-		if (hasUnresolvedObligations) {
-			toastStore.error(
-				'You have unresolved replacement obligations for missing or damaged items. Please settle all obligations before requesting new items.',
-				'Request Restricted'
-			);
-			return;
-		}
-		if (hasPendingRequest) {
-			toastStore.error('You already have a pending borrow request awaiting action.', 'Restricted');
-			return;
-		}
-		if (hasNoEnrollment || availableClassCodes.length === 0) {
-			toastStore.error('You must be enrolled in a class to request equipment.', 'Restricted');
+		const blocked = blockedReason();
+		if (blocked) {
+			toastStore.error(blocked, 'Cannot add equipment');
 			return;
 		}
 
-		if (availableQuantityForItem(item) === 0) {
-			toastStore.error('None of this item is available right now', 'Cannot Request Item');
+		if (!canBorrow(item) && !item.isrequired) {
+			toastStore.error('None of this equipment is free on the days you can book.', 'Cannot add equipment');
 			return;
 		}
 
@@ -413,74 +524,20 @@
 			});
 
 			if (result === 'added') {
-				toastStore.success(`${item.name} was added to your request list.`, 'Item Added');
+				toastStore.success(`${item.name} was added to your request.`, 'Added');
 				return;
 			}
 
 			if (result === 'incremented') {
-				toastStore.success(
-					`${item.name} quantity updated in your request list.`,
-					'Request List Updated'
-				);
+				toastStore.success(`You now have more ${item.name} in your request.`, 'Request updated');
 				return;
 			}
 
-			toastStore.info(
-				`${item.name} is already at max available quantity in your request list.`,
-				'Max Quantity Reached'
-			);
+			toastStore.info(`Your request already has the most ${item.name} you can borrow.`, 'Most you can borrow');
 		} catch (error) {
 			console.error('Failed to add item to cart:', error);
-			toastStore.error('Failed to add item to request list. Please try again.', 'Error');
+			toastStore.error('Could not add it to your request. Please try again.', 'Error');
 		}
-	}
-
-	async function updateSelectedItemQuantity(
-		quantity: number,
-		element?: HTMLInputElement
-	): Promise<void> {
-		if (hasPendingRequest || hasUnresolvedObligations) return;
-		if (!selectedItem) return;
-
-		const currentQty = selectedItemRequestEntry?.quantity ?? 0;
-		const maxAllowed = availableQuantityForItem(selectedItem);
-		let finalQty = Math.max(1, Math.min(quantity, maxAllowed));
-
-		if (quantity > maxAllowed) {
-			toastStore.warning(
-				`Maximum available quantity for ${selectedItem.name} is ${maxAllowed}.`,
-				'Quantity Limit'
-			);
-		}
-
-		try {
-			await requestCartStore.setQuantity(selectedItem.id, finalQty);
-			if (element) {
-				element.value = String(finalQty);
-			}
-		} catch (error) {
-			console.error('Failed to update quantity:', error);
-			toastStore.error('Failed to update quantity. Please try again.', 'Error');
-			if (element) {
-				element.value = String(currentQty);
-			}
-		}
-	}
-
-	async function decrementSelectedItemQuantity(): Promise<void> {
-		if (hasPendingRequest || hasUnresolvedObligations) return;
-		if (!selectedItem || !selectedItemRequestEntry) return;
-		if (selectedItemRequestEntry.quantity <= 1) {
-			await removeItemFromRequest(selectedItem);
-			return;
-		}
-		await updateSelectedItemQuantity(selectedItemRequestEntry.quantity - 1);
-	}
-
-	async function incrementSelectedItemQuantity(): Promise<void> {
-		if (hasPendingRequest || hasUnresolvedObligations) return;
-		if (!selectedItem || !selectedItemRequestEntry) return;
-		await updateSelectedItemQuantity(selectedItemRequestEntry.quantity + 1);
 	}
 
 	// Helper: find cart entry for an item
@@ -492,10 +549,6 @@
 		return item.currentCount ?? item.quantity + (item.donations ?? 0);
 	}
 
-	function displayedQuantityForItem(item: CatalogItem): number {
-		return availableQuantityForItem(item);
-	}
-
 	async function incrementItem(item: CatalogItem) {
 		if (hasPendingRequest || hasUnresolvedObligations) return;
 		const entry = cartEntryFor(item.id);
@@ -504,17 +557,14 @@
 			return;
 		}
 		if (entry.quantity >= maxQuantityForItem(item)) {
-			toastStore.info(
-				`${item.name} is already at max available quantity in your request list.`,
-				'Max Quantity Reached'
-			);
+			toastStore.info(`Your request already has the most ${item.name} you can borrow.`, 'Most you can borrow');
 			return;
 		}
 		try {
 			await requestCartStore.setQuantity(item.id, entry.quantity + 1);
 		} catch (err) {
 			console.error('Failed to increment quantity', err);
-			toastStore.error('Unable to update quantity', 'Error');
+			toastStore.error('Could not change how many.', 'Error');
 		}
 	}
 
@@ -524,21 +574,20 @@
 		if (!entry) return;
 		try {
 			if (entry.quantity <= 1) {
+				if (item.isrequired) return;
 				await requestCartStore.removeItem(item.id);
 			} else {
 				await requestCartStore.setQuantity(item.id, entry.quantity - 1);
 			}
 		} catch (err) {
 			console.error('Failed to decrement quantity', err);
-			toastStore.error('Unable to update quantity', 'Error');
+			toastStore.error('Could not change how many.', 'Error');
 		}
 	}
 
 	function maxQuantityForItem(item: CatalogItem): number {
 		const availableQuantity = availableQuantityForItem(item);
-		return item.maxQuantityPerRequest
-			? Math.min(item.maxQuantityPerRequest, availableQuantity)
-			: availableQuantity;
+		return item.maxQuantityPerRequest ? Math.min(item.maxQuantityPerRequest, availableQuantity) : availableQuantity;
 	}
 
 	async function removeItemFromRequest(item: CatalogItem): Promise<void> {
@@ -546,18 +595,14 @@
 		if (!cartEntryFor(item.id)) return;
 		try {
 			await requestCartStore.removeItem(item.id);
-			toastStore.info(`${item.name} removed from your request list.`, 'Item Removed');
+			toastStore.info(`${item.name} was taken out of your request.`, 'Removed');
 		} catch (err) {
 			console.error('Failed to remove item from request list:', err);
-			toastStore.error('Failed to remove item. Please try again.', 'Error');
+			toastStore.error('Could not take it out. Please try again.', 'Error');
 		}
 	}
 
-	async function handleQuantityInput(
-		item: CatalogItem,
-		valueStr: string,
-		element?: HTMLInputElement
-	) {
+	async function handleQuantityInput(item: CatalogItem, valueStr: string, element?: HTMLInputElement) {
 		if (hasPendingRequest || hasUnresolvedObligations) return;
 		let quantity = parseInt(valueStr, 10);
 		const maxQty = maxQuantityForItem(item);
@@ -566,7 +611,7 @@
 			quantity = 1;
 		} else if (quantity > maxQty) {
 			quantity = maxQty;
-			toastStore.info(`Clamped to maximum available quantity of ${maxQty}.`, 'Quantity Adjusted');
+			toastStore.info(`You can borrow up to ${maxQty}.`, 'Changed to the most allowed');
 		}
 
 		if (element) {
@@ -577,7 +622,7 @@
 			await requestCartStore.setQuantity(item.id, quantity);
 		} catch (err) {
 			console.error('Failed to update quantity', err);
-			toastStore.error('Unable to update quantity', 'Error');
+			toastStore.error('Could not change how many.', 'Error');
 		}
 	}
 
@@ -585,10 +630,11 @@
 	 * Load catalog on component mount
 	 */
 	onMount(() => {
-		// Load student's class codes
 		loadStudentClassCodes();
 		checkPendingRequest();
+		loadMyRequests();
 		loadObligationStatus();
+		loadAvailability();
 
 		// Initialize cart from database
 		requestCartStore.init().catch((error) => {
@@ -620,19 +666,24 @@
 		// Set up refresh timer for periodic cache refresh (optional)
 		const refreshInterval = setInterval(
 			() => {
-				// Refresh in background without showing loading state
-				fetchCatalog({
-					background: true
-				}).catch((err) => {
+				fetchCatalog({ background: true }).catch((err) => {
 					console.warn('Background catalog refresh failed:', err);
 				});
 			},
 			5 * 60 * 1000
-		); // Refresh every 5 minutes
+		);
+
+		// The lock and "Your history with it" follow the student's own requests.
+		const unsubRequests = borrowRequestsAPI.subscribeToChanges(() => {
+			checkPendingRequest();
+			loadMyRequests();
+			loadObligationStatus();
+		});
 
 		return () => {
 			clearInterval(refreshInterval);
 			clearTimeout(searchTimeout);
+			unsubRequests();
 		};
 	});
 
@@ -705,17 +756,15 @@
 
 	// Real-time inventory updates via SSE
 	onMount(() => {
-		console.log('[STUDENT-CATALOG-SSE] Setting up inventory SSE subscription');
 		const unsub = subscribeToInventoryChanges(
 			(event) => {
-				console.log('[STUDENT-CATALOG-SSE] ✓ Inventory change received:', event);
 				// A (re)connect reports 'refresh', not a change: re-read through the
 				// cache (which the hub already marked stale if anything moved) instead
 				// of force-reloading every catalog page a few seconds after each visit.
 				const isRealChange = (event as { action?: string }).action !== 'refresh';
+				loadAvailability(isRealChange);
 				fetchCatalog({ background: true, forceRefresh: isRealChange })
 					.then(() => {
-						console.log('[STUDENT-CATALOG-SSE] Catalog refreshed successfully');
 						// Reload required items after inventory update
 						loadrequiredItemsToCart();
 					})
@@ -724,13 +773,10 @@
 					});
 			},
 			{
-				onConnect: () => console.log('[STUDENT-CATALOG-SSE] ✓ Connected to inventory stream'),
-				onError: (err) => console.error('[STUDENT-CATALOG-SSE] ✗ Connection error:', err)
+				onError: (err) => console.error('[STUDENT-CATALOG-SSE] Connection error:', err)
 			}
 		);
-		console.log('[STUDENT-CATALOG-SSE] Subscription created');
 		return () => {
-			console.log('[STUDENT-CATALOG-SSE] Unsubscribing from inventory stream');
 			unsub();
 		};
 	});
@@ -751,844 +797,748 @@
 		sortBy,
 		currentPage
 	}));
+
+	// ── Words on screen ───────────────────────────────────────────────────
+	const freeLevel = (n: number) => (n >= 3 ? 'ok' : n > 0 ? 'lo' : 'no');
+	/** "REQ-… is ready for pickup." */
+	function openPhrase(st: string): string {
+		if (st === 'pending_return') return 'being checked after the return';
+		if (st === 'pending_appeal') return 'appealed and under review';
+		return statusLabel(st).toLowerCase();
+	}
+	const holdLine = $derived.by(() => {
+		const r = missingRequest;
+		if (!r) return null;
+		const line = r.items.find((i) => i.inspection && i.inspection.status !== 'good');
+		const what = line ? `${line.inspection?.status === 'damaged' ? 'damaged' : 'missing'} ${line.name.toLowerCase()}` : 'missing equipment';
+		return { what, code: reqCode(r.id) };
+	});
+	const lockLabel = $derived(lock === 'hold' ? 'On hold' : lock === 'open' ? 'Request in progress' : notEnrolled ? 'Enrollment required' : '');
+	/** The panel's note on why adding is closed. */
+	const lockNote = $derived(
+		lock === 'hold'
+			? 'Borrowing is on hold until the equipment you owe is replaced'
+			: lock === 'open' && openRequest
+				? `You can add it once ${reqCode(openRequest.id)} is returned`
+				: notEnrolled
+					? 'You need to be in a class to request it'
+					: ''
+	);
+
+	const cartPieces = $derived($requestCartCount);
+	const cartKinds = $derived($requestCartItems.length);
+	const selectedEntry = $derived(selectedItem ? cartEntryFor(selectedItem.id) : undefined);
 </script>
 
-<svelte:window
-	onkeydown={(event) => {
-		if (event.key === 'Escape' && selectedItem) {
-			closeDetailsModal();
-		}
-	}}
-/>
-
 <svelte:head>
-	<title>Equipment Catalog - Student Portal</title>
-	<meta name="description" content="Browse and request available cooking equipment and utensils." />
+	<title>Equipment catalog - Student Portal</title>
+	<meta name="description" content="Browse the lab equipment and add what you need to your request." />
 </svelte:head>
 
-{#if selectedItem}
-	<CatalogItemModal
-		item={selectedItem}
-		{categories}
-		onClose={closeDetailsModal}
-		hideInventoryFields={true}
-		footerHint="Review details carefully before adding this item to your request list."
-	>
-		{#snippet footerAction()}
-			{#if selectedItemRequestEntry}
-				<div data-tour="student-catalog-actions" class="flex min-w-0 flex-1 items-center justify-center gap-2 sm:flex-none">
-					{#if !selectedItem?.isrequired}
-						<button
-							type="button"
-							disabled={hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-							onclick={() => selectedItem && removeItemFromRequest(selectedItem)}
-							class="inline-flex h-10 items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 text-sm font-semibold text-red-700 transition-colors hover:border-red-300 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
-							aria-label="Remove from request list"
-							title="Remove from request list"
-						>
-							<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2.2"
-									d="M6 18L18 6M6 6l12 12"
-								/>
-							</svg>
-							Remove
-						</button>
-					{/if}
-
-					<div
-						class="flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-1.5 shadow-sm"
-					>
-						<button
-							type="button"
-							onclick={() =>
-								updateSelectedItemQuantity(Math.max(1, selectedItemRequestEntry.quantity - 1))}
-							disabled={selectedItemRequestEntry.quantity <= 1 || hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-							class="flex h-8 w-8 items-center justify-center rounded-md border border-gray-300 bg-white text-gray-700 transition-all hover:border-pink-500 hover:bg-pink-50 hover:text-pink-600 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-gray-300 disabled:hover:bg-white disabled:hover:text-gray-700"
-							aria-label="Decrease requested quantity"
-							title="Decrease quantity"
-						>
-							<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2.5"
-									d="M20 12H4"
-								/>
-							</svg>
-						</button>
-
-						<div class="relative">
-							<input
-								type="number"
-								min="1"
-								max={selectedItemRequestEntry.maxQuantity}
-								value={selectedItemRequestEntry.quantity}
-								disabled={hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-								onchange={(e) =>
-									updateSelectedItemQuantity(
-										parseInt((e.target as HTMLInputElement).value, 10) || 1,
-										e.target as HTMLInputElement
-									)}
-								class="w-14 rounded-md border {selectedItem?.isrequired
-									? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-									: 'border-gray-300 bg-white text-gray-900'} px-1.5 py-1 text-center text-sm font-bold focus:border-pink-500 focus:ring-1 focus:ring-pink-500/20 disabled:cursor-not-allowed disabled:opacity-60"
-								title="Enter desired quantity"
-							/>
-						</div>
-
-						<button
-							type="button"
-							onclick={() =>
-								updateSelectedItemQuantity(
-									Math.min(
-										selectedItemRequestEntry.maxQuantity,
-										selectedItemRequestEntry.quantity + 1
-									)
-								)}
-							disabled={selectedItemRequestEntry.quantity >= selectedItemRequestEntry.maxQuantity || hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-							class="flex h-8 w-8 items-center justify-center rounded-md bg-pink-600 text-white transition-all hover:bg-pink-700 disabled:cursor-not-allowed disabled:bg-pink-300"
-							aria-label="Increase requested quantity"
-							title="Increase quantity"
-						>
-							<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path
-									stroke-linecap="round"
-									stroke-linejoin="round"
-									stroke-width="2.5"
-									d="M12 4v16m8-8H4"
-								/>
-							</svg>
-						</button>
-					</div>
-				</div>
-			{:else}
-				<button
-					type="button"
-					data-tour="student-catalog-actions"
-					onclick={() => selectedItem && requestItem(selectedItem)}
-					disabled={availableQuantityForItem(selectedItem!) === 0 || hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-					class="min-w-0 flex-1 rounded-lg bg-pink-600 px-4 py-2.5 text-center text-sm font-semibold text-white transition-colors hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
-				>
-					{availableQuantityForItem(selectedItem!) === 0 ? 'None available' : hasUnresolvedObligations ? 'Obligations Pending' : hasPendingRequest ? 'Awaiting Processing' : hasNoEnrollment ? 'Enrollment Required' : 'Add to Request List'}
-				</button>
-			{/if}
-		{/snippet}
-	</CatalogItemModal>
-{/if}
-
-<div class="space-y-6">
-	<!-- Page Header -->
-	<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-		<div>
-			<h1 data-tour="student-catalog-header" class="text-2xl font-bold text-gray-900 sm:text-3xl">Equipment Catalog</h1>
-			<p class="mt-1 text-sm text-gray-500">Browse and request available cooking equipment</p>
+<!-- [− 1 +] and a remove button; required equipment shows a lock instead (preview qtyCtl). -->
+{#snippet qtyCtl(item: CatalogItem, q: number)}
+	{@const max = maxQuantityForItem(item)}
+	<div class="qline">
+		<div class="qtyc" role="group" aria-label="How many {item.name}">
+			<button type="button" aria-label="Less" disabled={item.isrequired && q <= 1} onclick={(e) => (e.stopPropagation(), decrementItem(item))}><Minus size={14} /></button>
+			<input
+				value={q}
+				inputmode="numeric"
+				aria-label="How many"
+				onclick={(e) => e.stopPropagation()}
+				onkeydown={(e) => e.stopPropagation()}
+				onchange={(e) => handleQuantityInput(item, e.currentTarget.value, e.currentTarget)}
+			/>
+			<button type="button" aria-label="More" disabled={q >= max} onclick={(e) => (e.stopPropagation(), incrementItem(item))}><Plus size={14} /></button>
 		</div>
-		<div class="flex items-center gap-2">
-			{#if hasNoEnrollment || availableClassCodes.length === 0}
-				<button
-					disabled
-					data-tour="student-catalog-enroll"
-					class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-pink-600 px-3 py-2 text-xs font-medium text-white shadow-sm transition-colors opacity-60 cursor-not-allowed sm:px-4 sm:text-sm"
-					title="You must be enrolled in at least one class to request equipment"
-				>
-					<ClipboardList size={13} />
-					Request Equipment
-				</button>
-			{:else}
-				<a
-					href="/student/request"
-					class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-pink-600 px-3 py-2 text-xs font-medium text-white shadow-sm transition-colors hover:bg-pink-700 sm:px-4 sm:text-sm"
-					aria-label="Go to request equipment"
-					title="Go to request equipment"
-				>
-					<ClipboardList size={13} />
-					Request Equipment
-				</a>
-			{/if}
+		{#if item.isrequired}
+			<span class="qreq" title="Required for your class, so it stays in your request" aria-label="Required for your class"><Lock size={14} /></span>
+		{:else}
+			<button type="button" class="qrm" aria-label="Remove {item.name}" title="Remove" onclick={(e) => (e.stopPropagation(), removeItemFromRequest(item))}><Trash2 size={15} /></button>
+		{/if}
+	</div>
+{/snippet}
 
-			<!-- View Mode Toggle -->
-			<div class="flex overflow-hidden rounded-lg border border-gray-300">
-				<button
-					onclick={() => (viewMode = 'grid')}
-					aria-label="Grid view"
-					class="flex items-center px-2.5 py-2 text-sm transition-colors {viewMode === 'grid'
-						? 'bg-pink-100 text-pink-700'
-						: 'bg-white text-gray-600 hover:bg-gray-50'}"
-				>
-					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"
-						/>
-					</svg>
-				</button>
-				<button
-					onclick={() => (viewMode = 'list')}
-					aria-label="List view"
-					class="flex items-center border-l border-gray-300 px-2.5 py-2 text-sm transition-colors {viewMode ===
-					'list'
-						? 'bg-pink-100 text-pink-700'
-						: 'bg-white text-gray-600 hover:bg-gray-50'}"
-				>
-					<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M4 6h16M4 12h16M4 18h16"
-						/>
-					</svg>
-				</button>
-			</div>
+<!-- The card or row action (preview cartFoot, locked as in f_onereq.js). -->
+{#snippet cartFoot(item: CatalogItem)}
+	{@const entry = cartEntryFor(item.id)}
+	{#if lockLabel}
+		<button type="button" class="btn sm full" disabled>{lockLabel}</button>
+	{:else if entry}
+		{@render qtyCtl(item, entry.quantity)}
+	{:else if !canBorrow(item) && !item.isrequired}
+		<button type="button" class="btn sm" disabled>None available</button>
+	{:else}
+		<button type="button" class="btn sm primary full" onclick={(e) => (e.stopPropagation(), requestItem(item))}><Plus size={14} />Add to request</button>
+	{/if}
+{/snippet}
+
+<!-- What is free on the first two bookable days (dot + day + count). -->
+{#snippet dayChips(item: CatalogItem)}
+	<span class="frees">
+		{#each freeOn(item).slice(0, CARD_DAYS) as n, i (i)}
+			<span class="frc {freeLevel(n)}"><i></i>{days[i].short}<b>{n ? `${n} free` : 'None'}</b></span>
+		{/each}
+	</span>
+{/snippet}
+
+<!-- Size buttons for a kind of equipment, or its one size. -->
+{#snippet sizeRow(g: EquipmentGroup, max: number)}
+	{#if g.items.length < 2}
+		{@const one = sizeLabel(g.items[0]?.specification)}
+		<span class="sz1">{#if one}Size <b>{one}</b>{:else}One size{/if}</span>
+	{:else}
+		{@const sel = sizeIndexOf(g)}
+		{@const rest = g.items.length - max - (sel >= max ? 1 : 0)}
+		<span class="szs" role="radiogroup" aria-label="Size of {g.name}">
+			{#each g.items.slice(0, max) as item, i (item.id)}
+				<button type="button" class="sz" class:on={i === sel} role="radio" aria-checked={i === sel} onclick={(e) => (e.stopPropagation(), pickSize(g, i))}>{sizeLabel(item.specification) || `Size ${i + 1}`}</button>
+			{/each}
+			{#if sel >= max}
+				<button type="button" class="sz on" role="radio" aria-checked="true" onclick={(e) => e.stopPropagation()}>{sizeLabel(g.items[sel].specification) || `Size ${sel + 1}`}</button>
+			{/if}
+			{#if rest > 0}
+				<button type="button" class="sz more" onclick={(e) => (e.stopPropagation(), openGroup(g))}>+{rest} more</button>
+			{/if}
+		</span>
+	{/if}
+{/snippet}
+
+{#snippet pager()}
+	<span class="pages">
+		<button type="button" disabled={currentPage < 2} aria-label="Previous page" onclick={() => goToPage(currentPage - 1)}><ChevronLeft size={14} /></button>
+		{#each pageList(currentPage, totalPages) as p, i (i)}
+			{#if p === '…'}<span class="gap">…</span>{:else}<button type="button" class={p === currentPage ? 'on' : ''} onclick={() => goToPage(p)}>{p}</button>{/if}
+		{/each}
+		<button type="button" disabled={currentPage >= totalPages} aria-label="Next page" onclick={() => goToPage(currentPage + 1)}><ChevronRight size={14} /></button>
+	</span>
+{/snippet}
+
+<div class="rd w-full min-w-0">
+	<div class="top">
+		<div>
+			<h1 data-tour="student-catalog-header">Equipment catalog</h1>
+			<p class="sub">
+				{lock ? 'See each piece clearly, pick the size you need and check what is free on your day.' : 'See each piece clearly, pick the size you need and add it to your request.'}
+			</p>
+		</div>
+		<div class="acts">
+			{#if notEnrolled && !lock}
+				<button type="button" class="btn primary" disabled data-tour="student-catalog-enroll" title="You must be enrolled in a class to request equipment"><ClipboardList size={16} />My request</button>
+			{:else}
+				<a class="btn primary" href="/student/request"><ClipboardList size={16} />{lock === 'hold' ? 'Why on hold' : lock === 'open' ? 'My request' : `My request · ${cartPieces}`}</a>
+			{/if}
 		</div>
 	</div>
 
-
-	<!-- Search and Filters -->
-	<div class="rounded-lg bg-white p-3 shadow sm:p-4">
-		<!-- Search — always full width -->
-		<div class="relative mb-3">
-			<div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-				<svg class="h-4 w-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-					/>
-				</svg>
+	{#if lock === 'hold'}
+		<div class="callout danger" data-tour="student-catalog-pending">
+			<TriangleAlert size={18} />
+			<span>
+				{#if holdLine}
+					<b>Borrowing is on hold</b> until the {holdLine.what} from <span class="mono">{holdLine.code}</span> is replaced.
+				{:else}
+					<b>Borrowing is on hold</b> until the missing or damaged equipment you owe is replaced.
+				{/if}
+			</span>
+			<a class="btn sm" href="/student/request">Open</a>
+		</div>
+	{:else if lock === 'open' && openRequest}
+		<div class="callout" class:danger={shownStatus(openRequest) === 'overdue'} data-tour="student-catalog-pending">
+			<ClipboardList size={18} />
+			{#if shownStatus(openRequest) === 'overdue'}
+				<span><b><span class="mono">{reqCode(openRequest.id)}</span> is overdue.</b> Bring it back to the lab desk. You can send your next request once it is returned.</span>
+			{:else}
+				<span><b><span class="mono">{reqCode(openRequest.id)}</span> is {openPhrase(openRequest.status)}.</b> You can browse, and send your next request once it is returned.</span>
+			{/if}
+			<a class="btn sm" href="/student/request">Open</a>
+		</div>
+	{:else if notEnrolled}
+		<div class="callout danger">
+			<TriangleAlert size={18} />
+			<span><b>You are not enrolled in a class yet.</b> You can browse, but you need a class to request equipment. Ask your instructor to add you to their class.</span>
+		</div>
+	{:else}
+		{#if declinedRequest}
+			<div class="callout">
+				<ClipboardList size={18} />
+				<span><b><span class="mono">{reqCode(declinedRequest.id)}</span> was declined.</b> Start a new request from Request equipment, or appeal it there.</span>
+				<a class="btn sm" href="/student/request">Open</a>
 			</div>
+		{/if}
+		{#if requiredNames.length}
+			<div class="callout">
+				<TriangleAlert size={18} />
+				<span><b>Required for your class:</b> {listNames(requiredNames)} {requiredNames.length === 1 ? 'was' : 'were'} added to your request for you. You can change how many, but not remove {requiredNames.length === 1 ? 'it' : 'them'}.</span>
+			</div>
+		{/if}
+	{/if}
+
+	{#if error}
+		<div class="callout danger">
+			<CircleX size={18} />
+			<span><b>The catalog did not load.</b> {error}</span>
+			<button type="button" class="btn sm" onclick={() => fetchCatalog({ forceRefresh: true })}>Try again</button>
+		</div>
+	{/if}
+
+	<div class="tools">
+		<label class="search">
+			<Search size={16} />
 			<SearchWithHistory
 				bind:value={searchQuery}
 				onSearch={handleSearch}
 				storageKey={`catalog:${$user?.id ?? 'guest'}`}
 				tourId="student-catalog-search"
-				placeholder="Search by name or description…"
+				placeholder="Search by name or size, e.g. baking pan 10"
 				ariaLabel="Search equipment"
 				busy={isSearching}
 			/>
+		</label>
+		<select
+			value={selectedCategory}
+			onchange={(e) => {
+				selectedCategory = e.currentTarget.value;
+				handleFilterChange();
+			}}
+			aria-label="Category"
+		>
+			<option value="all">All categories</option>
+			{#each categories as category (category.id)}
+				<option value={category.id}>{category.name}</option>
+			{/each}
+		</select>
+		<select
+			value={sortBy}
+			onchange={(e) => {
+				sortBy = e.currentTarget.value;
+				handleFilterChange();
+			}}
+			aria-label="Sort"
+		>
+			{#each sortOptions as option (option.value)}
+				<option value={option.value}>{option.label}</option>
+			{/each}
+		</select>
+		<div class="seg tight" role="group" aria-label="Which equipment">
+			<button type="button" class:on={selectedRequired !== 'required'} aria-pressed={selectedRequired !== 'required'} onclick={() => setRequired('all')}>All</button>
+			<button type="button" class:on={selectedRequired === 'required'} aria-pressed={selectedRequired === 'required'} onclick={() => setRequired('required')}>Required</button>
 		</div>
-
-		<!-- Filters — 2 cols on mobile, 3 on sm+ -->
-		<div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
-			<select
-				id="category"
-				value={selectedCategory}
-				onchange={(e) => {
-					selectedCategory = (e.target as HTMLSelectElement).value;
-					handleFilterChange();
-				}}
-				class="block w-full rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-pink-500 focus:ring-pink-500"
-				aria-label="Filter by category"
-				disabled={isLoading}
-			>
-				<option value="all">All Categories</option>
-				{#each categories as category}
-					<option value={category.id}>{category.name}</option>
-				{/each}
-			</select>
-
-
-
-			<select
-				id="required"
-				value={selectedRequired}
-				onchange={(e) => {
-					selectedRequired = (e.target as HTMLSelectElement).value;
-					handleFilterChange();
-				}}
-				class="block w-full rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-pink-500 focus:ring-pink-500"
-				aria-label="Filter by required items"
-				disabled={isLoading}
-			>
-				{#each requiredOptions as option}
-					<option value={option.value}>{option.label}</option>
-				{/each}
-			</select>
-
-			<select
-				id="sort"
-				value={sortBy}
-				onchange={(e) => {
-					sortBy = (e.target as HTMLSelectElement).value;
-					handleFilterChange();
-				}}
-				class="block w-full rounded-lg border border-gray-300 px-2 py-2 text-sm focus:border-pink-500 focus:ring-pink-500"
-				aria-label="Sort items"
-				disabled={isLoading}
-			>
-				{#each sortOptions as option}
-					<option value={option.value}>{option.label}</option>
-				{/each}
-			</select>
+		<div class="seg tight" role="group" aria-label="Layout">
+			<button type="button" class:on={viewMode === 'grid'} aria-pressed={viewMode === 'grid'} onclick={() => (viewMode = 'grid')}>Cards</button>
+			<button type="button" class:on={viewMode === 'list'} aria-pressed={viewMode === 'list'} onclick={() => (viewMode = 'list')}>List</button>
 		</div>
+		{#if filtersOn}<button type="button" class="link clear" onclick={clearFilters}>Clear filters</button>{/if}
 	</div>
 
-	{#if hasNoEnrollment}
-		<div class="rounded-xl border border-red-200 bg-red-50 p-4 shadow-sm animate-fadeIn">
-			<div class="flex gap-3">
-				<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-500 text-white shadow-sm">
-					<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-					</svg>
-				</div>
-				<div class="flex-1 min-w-0">
-					<h3 class="text-sm font-bold text-red-900">Enrollment Required</h3>
-					<p class="mt-1 text-xs text-red-700 leading-relaxed">
-						You are not currently enrolled in any active class. You must be enrolled in at least one class to request equipment. Please contact your instructor or administrator to be added to a class.
-					</p>
-				</div>
-			</div>
-		</div>
-	{/if}
-
-	{#if hasUnresolvedObligations}
-		<div class="rounded-xl border border-rose-200 bg-rose-50 p-4 shadow-sm animate-fadeIn">
-			<div class="flex gap-3">
-				<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white shadow-sm">
-					<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-					</svg>
-				</div>
-				<div class="flex-1 min-w-0">
-					<div class="flex items-center justify-between gap-2">
-						<h3 class="text-sm font-bold text-rose-900">Replacement Obligation Pending</h3>
-						<a
-							href="/student/requests?tab=unresolved"
-							class="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 hover:text-rose-900 underline"
-						>
-							View Obligations
-							<svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-							</svg>
-						</a>
-					</div>
-					<p class="mt-1 text-xs text-rose-700 leading-relaxed">
-						You have {unresolvedObligationCount} unresolved replacement obligation{unresolvedObligationCount === 1 ? '' : 's'} for missing or damaged equipment. Requesting equipment is locked until outstanding items are processed and settled.
-					</p>
-				</div>
-			</div>
-		</div>
-	{/if}
-
-	{#if hasPendingRequest}
-		<div class="rounded-xl border border-pink-200 bg-pink-50 p-4 shadow-sm animate-fadeIn" data-tour="student-catalog-pending">
-			<div class="flex gap-3">
-				<div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-pink-600 text-white shadow-sm">
-					<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-					</svg>
-				</div>
-				<div class="flex-1 min-w-0">
-					<h3 class="text-sm font-bold text-pink-900">Active Request Pending</h3>
-					<p class="mt-1 text-xs text-pink-700 leading-relaxed">
-						You already have a pending borrow request awaiting action. You cannot request equipment or modify item lists until your current request is processed.
-					</p>
-				</div>
-			</div>
-		</div>
-	{/if}
-
-	<!-- Error State -->
-	{#if error}
-		<div class="rounded-lg border border-red-200 bg-red-50 p-4">
-			<div class="flex">
-				<div class="shrink-0">
-					<svg class="h-5 w-5 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M12 8v4m0 4v.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-						/>
-					</svg>
-				</div>
-				<div class="ml-3">
-					<h3 class="text-sm font-medium text-red-800">Error Loading Catalog</h3>
-					<p class="mt-1 text-sm text-red-700">{error}</p>
-				</div>
-			</div>
-		</div>
-	{/if}
-
-	<!-- Results Info and Clear Filters -->
-	{#if !isLoading}
-		<div class="flex items-center justify-between">
-			{#if isSearching}
-				<p class="flex items-center gap-2 text-sm text-gray-700" role="status" aria-live="polite">
-					<span class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-pink-200 border-t-pink-600" aria-hidden="true"></span>
-					{#if searchQuery.trim()}
-						Searching for <span class="font-medium">“{searchQuery.trim()}”</span>…
-					{:else}
-						Loading all items…
-					{/if}
-				</p>
-			{:else}
-				<p class="text-sm text-gray-700">
-					Showing <span class="font-medium">{allItems.length}</span>
-					{allItems.length === 1 ? 'item' : 'items'}
-				</p>
-			{/if}
-			{#if
-				searchQuery ||
-				selectedCategory !== 'all' ||
-				selectedAvailability !== 'all' ||
-				selectedRequired !== 'all' ||
-				sortBy !== 'name'
-			}
-				<button
-					onclick={clearFilters}
-					class="text-sm font-medium text-pink-600 transition-colors hover:text-pink-700"
-					title="Reset all filters"
-				>
-					Clear all filters
-				</button>
-			{/if}
-		</div>
-	{/if}
-
-	<!-- Loading State -->
 	{#if showSkeleton}
-		<div class="animate-pulse">
-			{#if viewMode === 'grid'}
-				<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 lg:gap-3">
-					{#each Array(8) as _}
-						<div class="overflow-hidden rounded-lg bg-white shadow-sm">
-							<div class="aspect-4/3 bg-gray-200"></div>
-							<div class="space-y-1.5 p-2">
-								<div class="h-3 w-full rounded bg-gray-200"></div>
-								<div class="h-3 w-3/4 rounded bg-gray-200"></div>
-								<div class="flex gap-1 pt-0.5">
-									<div class="h-4 w-16 rounded bg-gray-200"></div>
-									<div class="h-4 w-12 rounded bg-gray-200"></div>
-								</div>
-								<div class="flex gap-1 pt-1">
-									<div class="h-7 flex-1 rounded-md bg-gray-200"></div>
-									<div class="h-7 w-14 rounded-md bg-gray-200"></div>
-								</div>
+		{#if viewMode === 'grid'}
+			<div class="pgrid" aria-busy="true" aria-label="Loading equipment">
+				{#each Array(8) as _, i (i)}
+					<div class="pc skel"><div class="pc-media"></div><div class="pc-body"><i></i><i class="w60"></i><i class="w80"></i></div></div>
+				{/each}
+			</div>
+		{:else}
+			<div class="tw"><p class="empty">{isSearching && searchQuery.trim() ? `Searching for “${searchQuery.trim()}”…` : 'Loading the equipment…'}</p></div>
+		{/if}
+	{:else if groups.length === 0}
+		<div class="tw">
+			<p class="empty">
+				{filtersOn ? 'No equipment matches. Try another name.' : 'No equipment in the catalog yet.'}
+				{#if filtersOn}<br /><button type="button" class="link" onclick={clearFilters}>Clear filters</button>{/if}
+			</p>
+		</div>
+	{:else}
+		<div class="pcount">
+			<span><b>{groups.filter((g) => !g.placeholder).length}</b> kinds of equipment{#if sizeCount > groups.length}{' · '}{sizeCount} sizes in all{/if}</span>
+			<span class="legend" aria-hidden="true"><span><i class="ok"></i>3 or more free</span><span><i class="lo"></i>1–2 free</span><span><i class="no"></i>None free</span></span>
+		</div>
+		{#if viewMode === 'grid'}
+			<div class="pgrid">
+				{#each pageGroups as g, gi (g.key)}
+					{#if g.placeholder}
+						<div class="pc skel"><div class="pc-media"></div><div class="pc-body"><i></i><i class="w60"></i><i class="w80"></i></div></div>
+					{:else}
+						{@const item = shownItem(g)}
+						{@const size = sizeLabel(item.specification)}
+						<article class="pc" data-tour="student-catalog-item">
+							<button type="button" class="pc-media" onclick={() => openGroup(g)} aria-label="See {g.name}{size ? ` ${size}` : ''}">
+								{#if item.picture}
+									<img
+										src={sizedItemImage(item.picture, 280)}
+										alt="{g.name} {size}"
+										loading={gi < EAGER_IMAGE_COUNT ? 'eager' : 'lazy'}
+										fetchpriority={gi < EAGER_IMAGE_COUNT ? 'high' : 'auto'}
+									/>
+								{:else}
+									<span class="noimg"><ItemImagePlaceholder size="lg" /></span>
+								{/if}
+								{#if g.items.some((i) => i.isrequired)}<span class="pcb req">Required</span>{/if}
+								{#if g.items.length > 1}<span class="pcb nsz">{g.items.length} sizes</span>{/if}
+							</button>
+							{#if item.picture}
+								<button type="button" class="pc-zoom" onclick={() => (viewerKey = g.key)} aria-label="View the full photo of {g.name}" title="View full photo"><Expand size={16} /></button>
+							{/if}
+							<div class="pc-body">
+								<span class="pc-type">{getCategoryName(item)}</span>
+								<button type="button" class="pc-name" onclick={() => openGroup(g)}>{g.name}</button>
+								{@render sizeRow(g, 3)}
+								{@render dayChips(item)}
 							</div>
-						</div>
-					{/each}
-				</div>
-			{:else}
-				<div class="space-y-2">
-					{#each Array(5) as _}
-						<div class="h-16 rounded-lg bg-gray-200"></div>
-					{/each}
+							<div class="pc-foot">{@render cartFoot(item)}</div>
+						</article>
+					{/if}
+				{/each}
+			</div>
+			{#if totalPages > 1}
+				<div class="foot gridfoot">
+					<span>Showing {(currentPage - 1) * itemsPerPage + 1}–{(currentPage - 1) * itemsPerPage + pageGroups.length} of {groups.length} · open a card for every size and day</span>
+					{@render pager()}
 				</div>
 			{/if}
-		</div>
-	{/if}
-
-	<!-- Equipment Grid View -->
-	{#if !showSkeleton && viewMode === 'grid' && filteredItems.length > 0}
-		<div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 lg:gap-3">
-			{#each filteredItems as item, i (item.id)}
-				{#if item.isPlaceholder}
-					<div class="animate-pulse overflow-hidden rounded-lg bg-white shadow-sm">
-						<div class="aspect-4/3 bg-gray-200"></div>
-						<div class="space-y-1.5 p-2">
-							<div class="h-3 w-full rounded bg-gray-200"></div>
-							<div class="h-3 w-3/4 rounded bg-gray-200"></div>
-							<div class="flex gap-1 pt-0.5">
-								<div class="h-4 w-16 rounded bg-gray-200"></div>
-								<div class="h-4 w-12 rounded bg-gray-200"></div>
+		{:else}
+			<div class="plist">
+				<div class="lrow hd" aria-hidden="true"><span></span><span>Equipment</span><span>Free to borrow</span><span></span></div>
+				{#each pageGroups as g (g.key)}
+					{#if g.placeholder}
+						<div class="lrow"><span class="skline"></span></div>
+					{:else}
+						{@const item = shownItem(g)}
+						<div class="lrow" data-tour="student-catalog-item">
+							<button type="button" class="lth" onclick={() => openGroup(g)} aria-label="See {g.name}">
+								{#if item.picture}<img src={sizedItemImage(item.picture, 72)} alt="" loading="lazy" />{:else}<ItemImagePlaceholder size="sm" />{/if}
+							</button>
+							<div class="lmain">
+								<button type="button" class="pc-name" onclick={() => openGroup(g)}>{g.name}</button>
+								<span class="lmeta">{getCategoryName(item)}{#if g.items.length > 1}{' · '}{g.items.length} sizes{/if}{#if g.items.some((i) => i.isrequired)}{' · '}<span class="badge t-violet">Required</span>{/if}</span>
+								{@render sizeRow(g, 5)}
 							</div>
-							<div class="flex gap-1 pt-1">
-								<div class="h-7 flex-1 rounded-md bg-gray-200"></div>
-								<div class="h-7 w-14 rounded-md bg-gray-200"></div>
-							</div>
+							<div class="lfree">{@render dayChips(item)}</div>
+							<div class="lact">{@render cartFoot(item)}</div>
 						</div>
-					</div>
-				{:else}
-					<!-- svelte-ignore a11y_click_events_have_key_events -->
-					<!-- svelte-ignore a11y_no_static_element_interactions -->
-					<div
-						data-tour="student-catalog-item"
-						class="group flex cursor-pointer flex-col overflow-hidden rounded-lg bg-white shadow-sm transition-all hover:shadow-md"
-						onclick={() => openDetailsModal(item)}
-						role="button"
-						tabindex="0"
-						onkeydown={(e) => e.key === 'Enter' && openDetailsModal(item)}
-						aria-label="View details for {item.name}"
-					>
-						<!-- Image — 4:3 ratio like Shopee product cards -->
-						<div class="relative aspect-4/3 overflow-hidden bg-gray-100">
-							{#if item.picture}
-								<img
-									src={sizedItemImage(item.picture, 220)}
-									alt={item.name}
-									width="220"
-									height="165"
-									class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-									loading={i < EAGER_IMAGE_COUNT ? 'eager' : 'lazy'}
-									fetchpriority={i < EAGER_IMAGE_COUNT ? 'high' : 'auto'}
-								/>
-							{:else}
-								<ItemImagePlaceholder size="lg" />
-							{/if}
-							<!-- required badge — top left -->
-							{#if item.isrequired}
-								<span
-									class="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 rounded-full bg-purple-600 px-1.5 py-0.5 text-[10px] leading-tight font-bold text-white shadow-sm"
-								>
-									<svg class="h-2 w-2 shrink-0" fill="currentColor" viewBox="0 0 20 20"
-										><path
-											d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"
-										/></svg
-									>
-									REQUIRED
-								</span>
-							{/if}
-
-						</div>
-
-						<!-- Content -->
-						<div class="flex flex-1 flex-col p-2">
-							<!-- Name — 2 lines max, never truncates mid-word -->
-							<h3 class="line-clamp-2 text-xs leading-snug font-semibold text-gray-900 sm:text-sm">
-								{item.name}
-							</h3>
-
-							<!-- Category row -->
-							<div class="mt-1.5 flex flex-wrap items-center gap-1">
-								<span
-									class="inline-flex items-center gap-1 rounded bg-pink-100 px-2 py-0.5 text-xs font-semibold text-pink-800 dark:bg-pink-600 dark:text-white"
-								>
-									{getCategoryName(item.categoryId)}
-								</span>
-							</div>
-
-							{#if item.specification}
-								<p
-									class="mt-1 line-clamp-2 text-sm leading-tight wrap-break-word text-gray-800"
-									title={item.specification}
-									aria-label="Specification"
-								>
-									<span class="font-semibold text-gray-500">Specification:</span> {formatSpecification(item.specification)}
-								</p>
-							{/if}
-
-							<!-- Qty -->
-							<p class="mt-1 text-[10px] text-gray-600">
-								Total: {availableQuantityForItem(item)} | Available: {Math.max(0, availableQuantityForItem(item) - (cartEntryFor(item.id)?.quantity ?? 0))}
-							</p>
-
-							<!-- Actions — stop propagation so they don't open the modal -->
-							<div class="mt-auto flex items-center justify-center gap-1 pt-2">
-								{#if cartEntryFor(item.id)}
-									{@const entryQuantity = cartEntryFor(item.id)?.quantity ?? 0}
-									{#if !item.isrequired}
-										<button
-											disabled={hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-											onclick={(e) => {
-												e.stopPropagation();
-												removeItemFromRequest(item);
-											}}
-											title="Remove from request list"
-											class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-600 transition-all hover:border-red-300 hover:bg-red-100 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-40"
-											aria-label="Remove from request list"
-										>
-											<svg
-												class="h-3.5 w-3.5"
-												fill="none"
-												stroke="currentColor"
-												viewBox="0 0 24 24"
-											>
-												<path
-													stroke-linecap="round"
-													stroke-linejoin="round"
-													stroke-width="2.2"
-													d="M6 18L18 6M6 6l12 12"
-												/>
-											</svg>
-										</button>
-									{/if}
-
-									<button
-										disabled={hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-										onclick={(e) => {
-											e.stopPropagation();
-											decrementItem(item);
-										}}
-										title="Decrease quantity"
-										class="rounded-md bg-gray-100 px-3 py-1.5 text-[13px] font-semibold text-gray-800 hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-40"
-									>
-										−
-									</button>
-
-									<div class="relative" onclick={(e) => e.stopPropagation()} role="none">
-										<input
-											type="number"
-											min="1"
-											max={maxQuantityForItem(item)}
-											value={cartEntryFor(item.id)?.quantity ?? 1}
-											disabled={hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-											onchange={(e) =>
-												handleQuantityInput(
-													item,
-													(e.target as HTMLInputElement).value,
-													e.target as HTMLInputElement
-												)}
-											class="w-12 rounded-md border {item.isrequired
-												? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-												: 'border-gray-300 bg-white text-gray-900'} px-1 py-1 text-center text-xs font-bold focus:border-pink-500 focus:ring-1 focus:ring-pink-500/20 disabled:cursor-not-allowed disabled:opacity-60"
-											title="Enter desired quantity"
-										/>
-									</div>
-
-									<button
-										onclick={(e) => {
-											e.stopPropagation();
-											incrementItem(item);
-										}}
-										disabled={entryQuantity >= maxQuantityForItem(item) || hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-										title="Increase quantity"
-										class="rounded-md bg-pink-600 px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-40"
-									>
-										+
-									</button>
-								{:else}
-									<button
-										onclick={(e) => {
-											e.stopPropagation();
-											requestItem(item);
-										}}
-										disabled={item.status === 'Out of Stock' || hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-										title={hasUnresolvedObligations ? 'You have unresolved replacement obligations for missing or damaged items' : hasPendingRequest ? 'You already have a pending borrow request' : hasNoEnrollment ? 'You must be enrolled in at least one class to request equipment' : ''}
-										class="flex-1 rounded-md bg-pink-600 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-45 sm:text-xs disabled:hover:bg-pink-600"
-									>
-										{hasUnresolvedObligations ? 'Obligations Pending' : hasPendingRequest || hasNoEnrollment ? 'Restricted' : 'Request'}
-									</button>
-								{/if}
-							</div>
-						</div>
-					</div>
-				{/if}
-			{/each}
-		</div>
-	{/if}
-
-	<!-- Equipment List View -->
-	{#if !showSkeleton && viewMode === 'list' && filteredItems.length > 0}
-		<div class="divide-y divide-gray-100 overflow-hidden rounded-lg bg-white shadow">
-			{#each filteredItems as item, i (item.id)}
-				{#if item.isPlaceholder}
-					<div class="flex animate-pulse items-center gap-3 px-3 py-3 sm:px-4 sm:py-3.5">
-						<span class="hidden h-5 w-5 shrink-0 rounded-full bg-gray-200 sm:inline-flex"></span>
-						<div class="h-12 w-12 shrink-0 rounded-md bg-gray-200 sm:h-14 sm:w-14"></div>
-						<div class="min-w-0 flex-1 space-y-2">
-							<div class="h-4 w-1/3 rounded bg-gray-200"></div>
-							<div class="h-3 w-1/2 rounded bg-gray-200"></div>
-							<div class="flex gap-2">
-								<div class="h-4 w-14 rounded bg-gray-200"></div>
-								<div class="h-4 w-10 rounded bg-gray-200"></div>
-							</div>
-						</div>
-						<div class="h-8 w-20 rounded bg-gray-200"></div>
-					</div>
-				{:else}
-					<!-- svelte-ignore a11y_click_events_have_key_events -->
-					<!-- svelte-ignore a11y_no_static_element_interactions -->
-					<div
-						class="flex cursor-pointer items-center gap-3 px-3 py-3 transition-colors hover:bg-gray-50 sm:px-4 sm:py-3.5"
-						onclick={() => openDetailsModal(item)}
-						role="button"
-						tabindex="0"
-						onkeydown={(e) => e.key === 'Enter' && openDetailsModal(item)}
-						aria-label="View details for {item.name}"
-					>
-						<!-- Row number -->
-						<span
-							class="hidden h-5 w-5 shrink-0 items-center justify-center rounded-full bg-gray-100 text-[10px] font-semibold text-gray-500 sm:inline-flex"
-							>{(currentPage - 1) * itemsPerPage + i + 1}</span
-						>
-
-						<!-- Thumbnail -->
-						<div class="h-12 w-12 shrink-0 overflow-hidden rounded-md bg-gray-100 sm:h-14 sm:w-14">
-							{#if item.picture}
-								<img
-									src={sizedItemImage(item.picture, 56)}
-									alt={item.name}
-									width="56"
-									height="56"
-									class="h-full w-full object-cover"
-									loading={i < EAGER_IMAGE_COUNT ? 'eager' : 'lazy'}
-								/>
-							{:else}
-								<ItemImagePlaceholder size="md" />
-							{/if}
-						</div>
-
-						<!-- Info -->
-						<div class="min-w-0 flex-1">
-							<p class="truncate text-sm font-semibold text-gray-900">{item.name}</p>
-							<p
-								class="truncate text-sm text-gray-800"
-								title={item.specification || getCategoryName(item.categoryId)}
-							>
-								{#if item.specification}
-									<span class="font-semibold text-gray-500">Specification:</span> {formatSpecification(item.specification)}
-								{:else}
-									{getCategoryName(item.categoryId)}
-								{/if}
-							</p>
-							<div class="mt-1 flex flex-wrap items-center gap-1">
-								{#if item.isrequired}
-									<span
-										class="inline-flex items-center gap-0.5 rounded-full bg-purple-100 px-1.5 py-0.5 text-[10px] font-semibold text-purple-800 ring-1 ring-purple-200"
-									>
-										<svg class="h-2 w-2 shrink-0" fill="currentColor" viewBox="0 0 20 20"
-											><path
-												d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"
-											/></svg
-										>
-										REQUIRED
-									</span>
-								{/if}
-
-								<span class="text-[10px] text-gray-600">
-									Total: {availableQuantityForItem(item)} | Available: {Math.max(0, availableQuantityForItem(item) - (cartEntryFor(item.id)?.quantity ?? 0))}
-								</span>
-							</div>
-						</div>
-
-						<!-- Actions — stop propagation so they don't open the modal -->
-						<div
-							class="flex shrink-0 flex-col justify-center gap-1.5 sm:flex-row sm:items-center sm:gap-2"
-						>
-							{#if cartEntryFor(item.id)}
-								{@const entryQuantity = cartEntryFor(item.id)?.quantity ?? 0}
-								<div class="inline-flex items-center gap-2">
-									{#if !item.isrequired}
-										<button
-											disabled={hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-											onclick={(e) => {
-												e.stopPropagation();
-												removeItemFromRequest(item);
-											}}
-											class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-600 transition-all hover:border-red-300 hover:bg-red-100 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-40"
-											aria-label="Remove from request list"
-											title="Remove from request list"
-										>
-											<svg
-												class="h-3.5 w-3.5"
-												fill="none"
-												stroke="currentColor"
-												viewBox="0 0 24 24"
-											>
-												<path
-													stroke-linecap="round"
-													stroke-linejoin="round"
-													stroke-width="2.2"
-													d="M6 18L18 6M6 6l12 12"
-												/>
-											</svg>
-										</button>
-									{/if}
-
-									<button
-										disabled={hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-										onclick={(e) => {
-											e.stopPropagation();
-											decrementItem(item);
-										}}
-										class="rounded-md bg-gray-100 px-2 py-1 text-sm font-semibold text-gray-800 hover:bg-gray-200 disabled:cursor-not-allowed disabled:opacity-40"
-									>
-										−
-									</button>
-									<div class="relative" onclick={(e) => e.stopPropagation()} role="none">
-										<input
-											type="number"
-											min="1"
-											max={maxQuantityForItem(item)}
-											value={cartEntryFor(item.id)?.quantity ?? 1}
-											disabled={hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-											onchange={(e) =>
-												handleQuantityInput(
-													item,
-													(e.target as HTMLInputElement).value,
-													e.target as HTMLInputElement
-												)}
-											class="w-12 rounded-md border {item.isrequired
-												? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-												: 'border-gray-300 bg-white text-gray-900'} px-1 py-1 text-center text-xs font-bold focus:border-pink-500 focus:ring-1 focus:ring-pink-500/20 disabled:cursor-not-allowed disabled:opacity-60"
-											title="Enter desired quantity"
-										/>
-									</div>
-									<button
-										onclick={(e) => {
-											e.stopPropagation();
-											incrementItem(item);
-										}}
-										disabled={entryQuantity >= maxQuantityForItem(item) || hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-										class="rounded-md bg-pink-600 px-2 py-1 text-sm font-semibold text-white hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-40"
-									>
-										+
-									</button>
-								</div>
-							{:else}
-								<button
-									onclick={(e) => {
-										e.stopPropagation();
-										requestItem(item);
-									}}
-									disabled={availableQuantityForItem(item) === 0 || hasNoEnrollment || hasPendingRequest || hasUnresolvedObligations}
-									title={hasUnresolvedObligations ? 'You have unresolved replacement obligations for missing or damaged items' : hasPendingRequest ? 'You already have a pending borrow request' : hasNoEnrollment ? 'You must be enrolled in at least one class to request equipment' : ''}
-									class="rounded-md bg-pink-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-pink-700 disabled:cursor-not-allowed disabled:opacity-45 sm:text-xs disabled:hover:bg-pink-600"
-								>
-									{hasUnresolvedObligations ? 'Obligations Pending' : hasPendingRequest || hasNoEnrollment ? 'Restricted' : 'Request'}
-								</button>
-							{/if}
-						</div>
-					</div>
-				{/if}
-			{/each}
-		</div>
-	{/if}
-
-	<!-- Empty State -->
-	{#if !showSkeleton && allItems.length === 0}
-		<div class="rounded-lg border border-gray-200 bg-gray-50 p-8 text-center sm:p-12">
-			<svg
-				class="mx-auto h-10 w-10 text-pink-600"
-				fill="none"
-				stroke="currentColor"
-				viewBox="0 0 24 24"
-			>
-				<path
-					stroke-linecap="round"
-					stroke-linejoin="round"
-					stroke-width="2"
-					d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"
-				/>
-			</svg>
-			<h3 class="mt-3 text-sm font-medium text-gray-900">No items found</h3>
-			<p class="mt-1 text-xs text-gray-500">Try adjusting your filters or search terms.</p>
-			<div class="mt-4">
-				<button
-					onclick={clearFilters}
-					class="inline-flex items-center rounded-lg bg-pink-600 px-4 py-2 text-sm font-medium text-white hover:bg-pink-700"
-				>
-					Clear filters
-				</button>
+					{/if}
+				{/each}
+				<div class="foot">
+					<span>Showing {(currentPage - 1) * itemsPerPage + 1}–{(currentPage - 1) * itemsPerPage + pageGroups.length} of {groups.length} · open a row for every size and day</span>
+					{#if totalPages > 1}{@render pager()}{/if}
+				</div>
 			</div>
-		</div>
+		{/if}
 	{/if}
 
-	<!-- Pagination -->
-	{#if !showSkeleton && allItems.length > itemsPerPage}
-		<Pagination
-			{currentPage}
-			{totalPages}
-			totalItems={allItems.length}
-			{itemsPerPage}
-			onPageChange={goToPage}
-		/>
+	{#if cartKinds && !lock}
+		<div class="cartbar">
+			<span class="thumbs">
+				{#each $requestCartItems.slice(0, 4) as c (c.itemId)}
+					<span class="eph" style="--s:30px">
+						{#if c.picture}<img src={sizedItemImage(c.picture, 60)} alt="" />{:else}<ItemImagePlaceholder size="xs" />{/if}
+					</span>
+				{/each}
+			</span>
+			<span><b>{cartPieces} {cartPieces === 1 ? 'piece' : 'pieces'}</b><span class="cbmore"> of {cartKinds} equipment in your request</span></span>
+			<a class="btn primary" href="/student/request">Continue<ChevronRight size={15} /></a>
+		</div>
 	{/if}
 </div>
+
+<StudentEquipmentPanel
+	item={selectedItem}
+	sizes={selectedGroup?.items ?? []}
+	sizeIndex={selectedGroup ? sizeIndexOf(selectedGroup) : 0}
+	onsize={(i) => selectedGroup && pickSize(selectedGroup, i)}
+	sizeFree={selectedGroup ? selectedGroup.items.map((i) => freeOn(i)[0] ?? 0) : []}
+	displayName={selectedGroup?.name ?? ''}
+	categoryName={selectedItem ? getCategoryName(selectedItem) : ''}
+	{days}
+	free={selectedItem ? freeOn(selectedItem) : []}
+	requests={myRequests}
+	inCart={selectedEntry?.quantity ?? 0}
+	maxPieces={selectedItem ? Math.max(1, maxQuantityForItem(selectedItem)) : 1}
+	{lockNote}
+	onclose={closeDetails}
+>
+	{#snippet footer()}
+		{#if selectedItem}
+			<div class="pfrow" data-tour="student-catalog-actions">
+				{#if lockLabel}
+					<button type="button" class="btn" disabled>{lockLabel}</button>
+				{:else if selectedEntry}
+					{@render qtyCtl(selectedItem, selectedEntry.quantity)}
+					<a class="btn primary" href="/student/request">Go to my request</a>
+				{:else if !canBorrow(selectedItem) && !selectedItem.isrequired}
+					<button type="button" class="btn" disabled>None free on the days you can book</button>
+				{:else}
+					<button type="button" class="btn primary" onclick={() => selectedItem && requestItem(selectedItem)}><Plus size={15} />Add to my request</button>
+				{/if}
+			</div>
+		{/if}
+	{/snippet}
+</StudentEquipmentPanel>
+
+<PhotoViewer
+	open={!!viewerGroup && viewerPhotos.length > 0}
+	title={viewerGroup?.name ?? ''}
+	photos={viewerPhotos}
+	index={viewerIndex}
+	onindex={(i) => viewerGroup && viewerSizes[i] && pickSize(viewerGroup, viewerSizes[i].i)}
+	onclose={() => (viewerKey = null)}
+/>
+
+<style>
+	/* the segmented switches (preview .seg / .seg.tight) */
+	.seg {
+		display: inline-flex;
+		flex-wrap: wrap;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		overflow: hidden;
+		background: var(--card);
+	}
+	.seg button {
+		border: 0;
+		background: none;
+		font-size: 13px;
+		padding: 8px 14px;
+		cursor: pointer;
+		color: var(--text2);
+		border-left: 1px solid var(--line);
+		display: flex;
+		gap: 7px;
+		align-items: center;
+		justify-content: center;
+	}
+	.seg button:first-child {
+		border-left: 0;
+	}
+	.seg button:hover {
+		background: var(--soft);
+	}
+	.seg button.on {
+		background: var(--sel);
+		color: var(--pink);
+		font-weight: 600;
+	}
+	.tools .clear {
+		align-self: center;
+	}
+	.callout.danger {
+		border-color: #fecaca;
+		background: #fef2f2;
+		color: #991b1b;
+	}
+	.callout.danger > :global(svg) {
+		color: #dc2626;
+	}
+	:global(html.dark) .callout.danger {
+		background: #2a1215;
+		border-color: #7f1d1d;
+		color: #fecaca;
+	}
+	.callout .btn {
+		margin-left: auto;
+	}
+
+	/* equipment cards (preview .eqgrid / .eqcard) */
+
+	.skel i {
+		display: block;
+		height: 11px;
+		border-radius: 6px;
+		background: var(--soft);
+		margin: 4px 0;
+	}
+	.skel i.w60 {
+		width: 60%;
+	}
+	.skel i.w80 {
+		width: 80%;
+		height: 22px;
+	}
+	.skel,
+	.skline {
+		animation: rdpulse 1.4s ease-in-out infinite;
+	}
+	.skline {
+		display: block;
+		height: 40px;
+		border-radius: 8px;
+		background: var(--soft);
+	}
+	@keyframes rdpulse {
+		50% {
+			opacity: 0.55;
+		}
+	}
+	.gridfoot {
+		border-top: 0;
+		padding: 14px 2px 0;
+	}
+
+	/* one compact quantity control: [− 1 +] and a remove or lock button */
+	.qline {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		flex-shrink: 0;
+	}
+	.qtyc {
+		display: inline-flex;
+		align-items: stretch;
+		height: 32px;
+		border: 1px solid var(--line2);
+		border-radius: 9px;
+		overflow: hidden;
+		background: var(--card);
+	}
+	.qtyc button {
+		width: 30px;
+		border: 0;
+		background: var(--soft);
+		color: var(--text);
+		cursor: pointer;
+		display: grid;
+		place-items: center;
+		padding: 0;
+	}
+	.qtyc button:hover:not(:disabled) {
+		background: var(--sel);
+		color: var(--pink);
+	}
+	.qtyc button:disabled {
+		color: var(--muted);
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+	.qtyc input {
+		width: 38px;
+		height: 100%;
+		border: 0;
+		border-left: 1px solid var(--line);
+		border-right: 1px solid var(--line);
+		border-radius: 0;
+		padding: 0;
+		margin: 0;
+		text-align: center;
+		font: inherit;
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+		background: var(--card);
+		color: var(--text);
+		box-shadow: none;
+		min-height: 0;
+	}
+	.qtyc input:focus {
+		outline: 2px solid var(--pink);
+		outline-offset: -2px;
+	}
+	.qrm,
+	.qreq {
+		width: 32px;
+		height: 32px;
+		border-radius: 9px;
+		display: grid;
+		place-items: center;
+		flex-shrink: 0;
+	}
+	.qrm {
+		border: 1px solid var(--line2);
+		background: var(--card);
+		color: var(--muted);
+		cursor: pointer;
+		padding: 0;
+	}
+	.qrm:hover {
+		color: #dc2626;
+		border-color: #fecaca;
+		background: #fef2f2;
+	}
+	:global(html.dark) .qrm:hover {
+		background: #2a1215;
+		border-color: #7f1d1d;
+	}
+	.qreq {
+		color: #7c3aed;
+		background: color-mix(in srgb, #7c3aed 10%, transparent);
+	}
+	:global(html.dark) .qreq {
+		color: #c4b5fd;
+	}
+	
+	.pfrow {
+		display: flex;
+		gap: 8px;
+		width: 100%;
+		align-items: center;
+	}
+	.pfrow > .btn {
+		flex: 1;
+	}
+
+	/* the request bar at the bottom (preview .cartbar) */
+	.cartbar {
+		position: sticky;
+		bottom: 14px;
+		margin-top: 18px;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		background: var(--card);
+		border: 1px solid color-mix(in srgb, var(--pink) 35%, var(--line));
+		border-radius: 14px;
+		padding: 10px 14px;
+		box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+		font-size: 13.5px;
+		z-index: 5;
+	}
+	.cartbar .btn {
+		margin-left: auto;
+	}
+	.thumbs {
+		display: inline-flex;
+		flex-shrink: 0;
+	}
+	.thumbs > :global(*) {
+		margin-left: -8px;
+		border: 2px solid var(--card) !important;
+		border-radius: 8px !important;
+		cursor: default !important;
+	}
+	.thumbs > :global(*:first-child) {
+		margin-left: 0;
+	}
+
+	@media (max-width: 599px) {
+		.tools :global(.search) {
+			flex: 1 1 100%;
+		}
+		.tools select {
+			flex: 1 1 calc(50% - 5px);
+			min-width: 0;
+		}
+		.tools .seg.tight {
+			flex: 1 1 calc(50% - 5px);
+			display: flex;
+		}
+		.tools .seg.tight button {
+			flex: 1;
+			min-height: 36px;
+		}
+
+		.qtyc {
+			height: 36px;
+		}
+		.qtyc button {
+			width: 28px;
+		}
+		.qtyc input {
+			width: 30px;
+		}
+		.qrm,
+	.qreq {
+			width: 36px;
+			height: 36px;
+		}
+		.cbmore {
+			display: none;
+		}
+		.cartbar {
+			bottom: calc(72px + env(safe-area-inset-bottom));
+		}
+	}
+	@media (max-width: 380px) {
+		
+		.qtyc button {
+			width: 26px;
+		}
+		.qtyc input {
+			width: 26px;
+		}
+		.qrm,
+	.qreq {
+			width: 32px;
+		}
+	}
+
+	/* ── cards: one per kind of equipment (catalog-settings-preview.html) ── */
+	.pcount { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin: 2px 0 14px; }
+	.pcount b { color: var(--text); }
+	.legend { margin-left: auto; display: inline-flex; gap: 12px; }
+	.legend span { display: inline-flex; align-items: center; gap: 5px; }
+	.legend i, .frc i { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+	i.ok { background: #10b981; }
+	i.lo { background: #f59e0b; }
+	i.no { background: #9ca3af; }
+	.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); gap: 18px; }
+	.pc { position: relative; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; transition: box-shadow 0.15s, border-color 0.15s, transform 0.15s; min-width: 0; }
+	.pc:not(.skel):hover { border-color: var(--line2); box-shadow: 0 10px 28px rgba(16, 24, 40, 0.09); transform: translateY(-2px); }
+	.pc-media { position: relative; display: block; width: 100%; aspect-ratio: 4 / 5; border: 0; padding: 0; background: #f3efe8; cursor: pointer; overflow: hidden; }
+	:global(html.dark) .pc-media { background: #241f1a; }
+	.pc-media img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.35s; }
+	.pc:hover .pc-media img { transform: scale(1.035); }
+	.pc-media:focus-visible, .pc-name:focus-visible, .lth:focus-visible { outline: 2px solid #f472b6; outline-offset: 2px; }
+	.noimg { position: absolute; inset: 0; display: grid; place-items: center; }
+	.pcb { position: absolute; font-size: 11px; font-weight: 700; padding: 4px 9px; border-radius: 999px; }
+	.pcb.req { top: 10px; left: 10px; background: rgba(255, 255, 255, 0.94); color: #6d28d9; border: 1px solid #ddd6fe; }
+	.pcb.nsz { bottom: 10px; left: 10px; background: rgba(17, 24, 39, 0.8); color: #fff; }
+	.pc-zoom { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; border-radius: 10px; border: 0; background: rgba(255, 255, 255, 0.94); color: #111827; display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity 0.15s; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); }
+	.pc:hover .pc-zoom, .pc-zoom:focus-visible { opacity: 1; }
+	@media (hover: none) { .pc-zoom { opacity: 1; } }
+	.pc-body { padding: 13px 14px 4px; display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+	.pc-type { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+	.pc-name { margin-top: -4px; padding: 0; border: 0; background: none; text-align: left; font-size: 15.5px; line-height: 1.3; font-weight: 700; color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+	.pc-name:hover { color: var(--pink); }
+	.szs { display: flex; gap: 6px; flex-wrap: wrap; }
+	.sz { border: 1px solid var(--line2); background: var(--card); color: var(--text2); border-radius: 8px; padding: 5px 9px; font-size: 12.5px; font-weight: 600; cursor: pointer; line-height: 1.2; white-space: nowrap; }
+	.sz:hover { border-color: var(--text2); }
+	.sz.on { border-color: var(--pink); background: var(--sel); color: var(--pink); box-shadow: 0 0 0 1px var(--pink) inset; }
+	.sz.more { color: var(--muted); border-style: dashed; }
+	.sz1 { font-size: 13px; color: var(--muted); }
+	.sz1 b { color: var(--text); font-weight: 700; }
+	.frees { display: flex; flex-direction: column; gap: 5px; }
+	.frc { display: flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 9px; font-size: 12px; color: var(--text2); background: var(--soft); white-space: nowrap; }
+	.frc b { margin-left: auto; font-size: 13px; }
+	.frc.ok i { background: #10b981; }
+	.frc.ok b { color: #047857; }
+	.frc.lo i { background: #f59e0b; }
+	.frc.lo b { color: #b45309; }
+	.frc.no i { background: #9ca3af; }
+	.frc.no b { color: #6b7280; }
+	:global(html.dark) .frc.ok b { color: #34d399; }
+	:global(html.dark) .frc.lo b { color: #fbbf24; }
+	:global(html.dark) .frc.no b { color: #9ca3af; }
+	.pc-foot { padding: 10px 14px 14px; }
+	.pc-foot :global(.btn) { width: 100%; }
+	.pc-foot :global(.qline) { width: 100%; }
+	.skel .pc-media { background: var(--soft); }
+
+	/* ── list ── */
+	.plist { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+	.lrow { display: grid; grid-template-columns: 72px minmax(0, 1.6fr) 200px 170px; align-items: center; gap: 16px; padding: 12px 16px; border-top: 1px solid var(--line); }
+	.lrow:first-child { border-top: 0; }
+	.lrow.hd { background: var(--soft); font-size: 12px; font-weight: 600; color: var(--muted); padding: 10px 16px; }
+	.lrow > .skline { grid-column: 1 / -1; }
+	.lth { width: 72px; height: 90px; border-radius: 10px; overflow: hidden; background: #f3efe8; border: 0; padding: 0; cursor: pointer; display: grid; place-items: center; }
+	:global(html.dark) .lth { background: #241f1a; }
+	.lth img { width: 100%; height: 100%; object-fit: cover; display: block; }
+	.lmain { display: flex; flex-direction: column; gap: 6px; min-width: 0; align-items: flex-start; }
+	.lmain .pc-name { margin: 0; font-size: 14.5px; }
+	.lmeta { font-size: 12.5px; color: var(--muted); }
+	.lact :global(.btn) { width: 100%; }
+	.plist .foot { border-top: 1px solid var(--line); }
+	@media (max-width: 899px) {
+		.lrow { grid-template-columns: 64px minmax(0, 1fr); }
+		.lrow.hd { display: none; }
+		.lth { width: 64px; height: 80px; grid-row: span 3; align-self: start; }
+	}
+	@media (max-width: 599px) {
+		.pgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+		.pc-body { padding: 10px 10px 2px; gap: 7px; }
+		.pc-name { font-size: 14px; }
+		.pc-foot { padding: 8px 10px 10px; }
+		.frees { gap: 4px; }
+		.frc { padding: 5px 7px; font-size: 11.5px; }
+		.sz { padding: 4px 7px; font-size: 12px; }
+		.legend { display: none; }
+		.pc-foot :global(.btn.full), .pc-foot :global(.btn) { font-size: 12.5px; padding: 7px 6px; min-height: 36px; }
+	}
+</style>
