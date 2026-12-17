@@ -4,6 +4,17 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-17
+
+### Fixed
+- A failed class check no longer tells a student they are not enrolled: the
+  catalog and Request equipment show a "We couldn't check your classes"
+  notice with a Retry button, and adding equipment or sending the request
+  waits until the check succeeds.
+- Brought in the 1.x fixes from main (request cart filling itself, and the
+  Enrollment Required banner showing while loading); 2.0 already covered
+  most of them.
+
 ## [2.0.0] - 2026-12-17
 
 A full redesign of every page for every role.
@@ -36,5 +47,6 @@ A full redesign of every page for every role.
 
 The first production release.
 
-[2.0.0]: https://github.com/lizy3yo/CHTM_Cooks-frontend/compare/v1.0.0...release/2.0.0
+[2.0.1]: https://github.com/lizy3yo/CHTM_Cooks-frontend/compare/v2.0.0...v2.0.1
+[2.0.0]: https://github.com/lizy3yo/CHTM_Cooks-frontend/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/lizy3yo/CHTM_Cooks-frontend/releases/tag/v1.0.0
