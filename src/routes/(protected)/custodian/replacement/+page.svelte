@@ -172,9 +172,14 @@
 
 	const selectedSummaryItems = $derived(
 		selectedSummary
-			? obligations.filter((o) => o.borrowRequestId === selectedSummary!.borrowRequestId)
+			? obligations.filter((o) => groupKeyOf(o) === selectedSummary!.borrowRequestId)
 			: []
 	);
+	// A walk-in case has no request; it groups under its walk-in.
+	function groupKeyOf(o: ReplacementObligation): string {
+		return o.borrowRequestId ?? `walk-${o.walkInId ?? o.id}`;
+	}
+
 	const selectedSummaryItem = $derived(selectedSummaryItems[selectedSummaryItemIndex] ?? null);
 
 	// Initialize quantityReplacedByRequest when selectedSummaryItem changes
@@ -320,7 +325,8 @@
 		>();
 
 		for (const obligation of filteredObligations) {
-			const existing = grouped.get(obligation.borrowRequestId);
+			const groupKey = groupKeyOf(obligation);
+			const existing = grouped.get(groupKey);
 			const dueDate = obligation.dueDate;
 
 			if (existing) {
@@ -337,9 +343,9 @@
 				continue;
 			}
 
-			grouped.set(obligation.borrowRequestId, {
-				borrowRequestId: obligation.borrowRequestId,
-				requestCode: `REQ-${obligation.borrowRequestId.slice(-6).toUpperCase()}`,
+			grouped.set(groupKey, {
+				borrowRequestId: groupKey,
+				requestCode: obligation.requestCode || `REQ-${groupKey.slice(-6).toUpperCase()}`,
 				studentName: obligation.studentName || 'Unknown Student',
 				studentEmail: obligation.studentEmail || 'N/A',
 				studentProfilePhotoUrl: obligation.studentProfilePhotoUrl || null,
@@ -366,7 +372,7 @@
 
 	const totalRequestPages = $derived(
 		Math.ceil(
-			new Set(filteredObligations.map((o) => o.borrowRequestId)).size / itemsPerPageByRequest
+			new Set(filteredObligations.map(groupKeyOf)).size / itemsPerPageByRequest
 		)
 	);
 	const resolvedCount = $derived(obligations.filter((o) => o.status !== 'pending').length);
@@ -2493,7 +2499,7 @@
 									<Pagination
 										{currentPage}
 										totalPages={totalRequestPages}
-										totalItems={new Set(filteredObligations.map((o) => o.borrowRequestId)).size}
+										totalItems={new Set(filteredObligations.map(groupKeyOf)).size}
 										itemsPerPage={itemsPerPageByRequest}
 										onPageChange={goToPage}
 									/>
@@ -2553,7 +2559,7 @@
 															{obligation.studentName || 'Unknown Student'}
 														</p>
 														<p class="mt-1 truncate font-mono text-xs text-gray-500">
-															REQ-{obligation.borrowRequestId.slice(-6).toUpperCase()}
+															{obligation.requestCode || `REQ-${(obligation.borrowRequestId ?? '').slice(-6).toUpperCase()}`}
 														</p>
 													</div>
 												</div>
@@ -2887,7 +2893,7 @@
 											</p>
 										</div>
 										<p class="font-mono text-sm font-semibold text-gray-900">
-											REQ-{selectedSummaryItem.borrowRequestId.slice(-6).toUpperCase()}
+											{selectedSummaryItem.requestCode || `REQ-${(selectedSummaryItem.borrowRequestId ?? '').slice(-6).toUpperCase()}`}
 										</p>
 									</div>
 								</div>

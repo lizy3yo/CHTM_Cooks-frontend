@@ -103,7 +103,7 @@
 	const saved = recallView<{
 		activeTab: 'walk-in' | 'confidential' | 'donations';
 		walkInSearchQuery: string;
-		walkInStatusFilter: 'all' | 'borrowed' | 'returned' | 'missing';
+		walkInStatusFilter: 'all' | 'borrowed' | 'returned' | 'missing' | 'resolved';
 		walkInPersonFilter: string;
 		confidentialSearchQuery: string;
 		confidentialStatusFilter: 'all' | 'preparing' | 'dispatched' | 'resolved';
@@ -147,7 +147,7 @@
 
 	// Filters
 	let walkInSearchQuery = $state(saved.walkInSearchQuery ?? '');
-	let walkInStatusFilter = $state<'all' | 'borrowed' | 'returned' | 'missing'>(saved.walkInStatusFilter ?? 'all');
+	let walkInStatusFilter = $state<'all' | 'borrowed' | 'returned' | 'missing' | 'resolved'>(saved.walkInStatusFilter ?? 'all');
 	let walkInPersonFilter = $state<string>(saved.walkInPersonFilter ?? ''); // '' = all people, otherwise a studentId
 	let confidentialSearchQuery = $state(saved.confidentialSearchQuery ?? '');
 	let confidentialStatusFilter = $state<'all' | 'preparing' | 'dispatched' | 'resolved'>(
@@ -1432,10 +1432,11 @@
 
 	// ─── REDESIGN SCREEN HELPERS ─────────────────────────────────────────────
 	const donationCategoryNames = $derived([...new Set([...categoriesList.map((c) => c.name), 'Kitchen Equipment', 'Kitchen Appliances', 'Utensils', 'Bakeware', 'Cookware', 'Glassware', 'Tableware', 'General'])]);
-	type WalkState = 'overdue' | 'borrowed' | 'returned' | 'issues';
+	type WalkState = 'overdue' | 'borrowed' | 'returned' | 'issues' | 'resolved';
 	const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 	function walkInState(tx: WalkInTransaction): WalkState {
 		if (tx.status === 'borrowed') return new Date(tx.returnDate) < new Date() ? 'overdue' : 'borrowed';
+		if (tx.status === 'resolved') return 'resolved';
 		return tx.status === 'returned' ? 'returned' : 'issues';
 	}
 	function walkInLate(tx: WalkInTransaction): number {
@@ -1444,9 +1445,9 @@
 		return Math.max(1, Math.round((startOfToday().getTime() - due.getTime()) / 86_400_000));
 	}
 	const walkInOverdue = $derived(walkIns.filter((w) => walkInState(w) === 'overdue').length);
-	const WALK_TEXT: Record<WalkState, string> = { overdue: 'Overdue', borrowed: 'Borrowed', returned: 'Returned', issues: 'Missing or damaged' };
-	const WALK_TONE: Record<WalkState, string> = { overdue: 't-red', borrowed: 't-violet', returned: 't-green', issues: 't-rose' };
-	const WALK_PANEL: Record<WalkState, 'red' | 'violet' | 'green' | 'amber'> = { overdue: 'red', borrowed: 'violet', returned: 'green', issues: 'amber' };
+	const WALK_TEXT: Record<WalkState, string> = { overdue: 'Overdue', borrowed: 'Borrowed', returned: 'Returned', issues: 'Missing or damaged', resolved: 'Resolved' };
+	const WALK_TONE: Record<WalkState, string> = { overdue: 't-red', borrowed: 't-violet', returned: 't-green', issues: 't-rose', resolved: 't-green' };
+	const WALK_PANEL: Record<WalkState, 'red' | 'violet' | 'green' | 'amber'> = { overdue: 'red', borrowed: 'violet', returned: 'green', issues: 'amber', resolved: 'green' };
 	const INSP_TEXT = { good: 'Good', damaged: 'Damaged', missing: 'Missing' } as const;
 	const INSP_TONE = { good: 't-green', damaged: 't-amber', missing: 't-red' } as const;
 	const CONF_TEXT: Record<ConfidentialRequest['status'], string> = { preparing: 'Preparing', prepared: 'Ready', dispatched: 'Dispatched', resolved: 'Resolved' };
@@ -1551,6 +1552,7 @@
 				<option value="borrowed">Borrowed (out)</option>
 				<option value="returned">Returned (cleared)</option>
 				<option value="missing">Issues (missing or damaged)</option>
+				<option value="resolved">Resolved (all replaced)</option>
 			</select>
 		</div>
 		{#if showWalkInSkeleton}
@@ -1966,7 +1968,7 @@
 			<h4>Steps</h4>
 			<ol class="steps">
 				<li class="done"><span class="sd"></span><div><b>Lent at the desk</b><span>{tx.recordedBy || ''}</span><small>{fmtDateTime(tx.borrowDate)}</small></div></li>
-				<li class={st === 'returned' || st === 'issues' ? (st === 'issues' ? 'bad' : 'done') : st === 'overdue' ? 'bad' : 'todo'}><span class="sd"></span><div><b>Returned and checked</b><span class={st === 'overdue' ? 'c-red' : ''}>{st === 'overdue' ? `Not returned · ${late} ${late === 1 ? 'day' : 'days'} overdue` : st === 'borrowed' ? 'Not yet' : st === 'issues' ? 'Some equipment missing or damaged' : 'Everything back'}</span>{#if tx.returnedAt}<small>{fmtDateTime(tx.returnedAt)}</small>{/if}</div></li>
+				<li class={st === 'returned' || st === 'resolved' || st === 'issues' ? (st === 'issues' ? 'bad' : 'done') : st === 'overdue' ? 'bad' : 'todo'}><span class="sd"></span><div><b>Returned and checked</b><span class={st === 'overdue' ? 'c-red' : ''}>{st === 'overdue' ? `Not returned · ${late} ${late === 1 ? 'day' : 'days'} overdue` : st === 'borrowed' ? 'Not yet' : st === 'issues' ? 'Some equipment missing or damaged' : st === 'resolved' ? 'Missing or damaged equipment all replaced' : 'Everything back'}</span>{#if tx.returnedAt}<small>{fmtDateTime(tx.returnedAt)}</small>{/if}</div></li>
 			</ol>
 		</section>
 		{#if tx.purpose}<section><h4>Purpose</h4><p class="pnote">{tx.purpose}</p></section>{/if}
