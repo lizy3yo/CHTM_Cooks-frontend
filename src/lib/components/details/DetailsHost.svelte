@@ -5,6 +5,8 @@
   panel or dialog already open. Panels stack: Back returns to the one before.
   Students see only their own things: the catalog panel for equipment, their
   request (on its own page), and never other people.
+  It also shows any small equipment photo full size when the photo itself is
+  clicked; the rest of its row still opens the details.
 -->
 <script lang="ts">
 	import { goto, afterNavigate } from '$app/navigation';
@@ -18,6 +20,7 @@
 	import StaffRequestDetails from './StaffRequestDetails.svelte';
 	import StaffCaseDetails from './StaffCaseDetails.svelte';
 	import PersonDetails from './PersonDetails.svelte';
+	import PhotoViewer from '$lib/components/ui/PhotoViewer.svelte';
 
 	const top = $derived(details.top);
 	const role = $derived($user?.role ?? '');
@@ -48,6 +51,27 @@
 		}
 	});
 
+	// Small equipment photos (in rows, lists and panels) open full size.
+	const THUMBS = '.eph, .rc-th, .lth';
+	let photo = $state<{ src: string; title: string } | null>(null);
+
+	/** The original photo: drop the Cloudinary resize a thumbnail asked for. */
+	function fullSize(src: string): string {
+		return src.replace(/(\/upload\/)[a-z]{1,3}_[^/]*\//, '$1');
+	}
+
+	function onPhotoClick(e: MouseEvent) {
+		const img = e.target instanceof HTMLImageElement ? e.target : null;
+		const thumb = img?.closest<HTMLElement>(THUMBS);
+		if (!img || !thumb || img.closest('.pv')) return;
+		e.preventDefault();
+		e.stopPropagation();
+		const row = thumb.closest('li, tr, .lrow, .rqitem, button, .drow, .rc-row');
+		const label = thumb.getAttribute('aria-label')?.replace(/^See (the (equipment )?details of|the full photo of)\s*/i, '');
+		const title = img.alt || label || row?.querySelector('.eqn, .pt b, b, strong, .font-semibold')?.textContent?.trim() || 'Equipment photo';
+		photo = { src: fullSize(img.currentSrc || img.src), title };
+	}
+
 	// Escape closes the panel on top only, not the one underneath.
 	function onKey(e: KeyboardEvent) {
 		if (!top || e.key !== 'Escape') return;
@@ -58,7 +82,7 @@
 	}
 </script>
 
-<svelte:window onkeydowncapture={onKey} />
+<svelte:window onkeydowncapture={onKey} onclickcapture={onPhotoClick} />
 
 {#if top && role}
 	{#key `${top.kind}:${top.id}`}
@@ -96,3 +120,7 @@
 		z-index: 88;
 	}
 </style>
+
+{#if photo}
+	<PhotoViewer open title={photo.title} photos={[{ src: photo.src, alt: photo.title }]} index={0} onindex={() => {}} onclose={() => (photo = null)} />
+{/if}
