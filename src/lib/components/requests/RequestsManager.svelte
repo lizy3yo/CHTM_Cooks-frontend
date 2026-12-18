@@ -50,6 +50,7 @@
 		DECLINE_REASONS
 	} from './requestModel';
 	import { Search, ScanLine, ChevronLeft, ChevronRight, Info, Check, X, Bell, Ban, Package, Hand, ThumbsUp, TriangleAlert, User, Clock, Download, CheckCircle2 } from 'lucide-svelte';
+	import { neutralizeFormula } from '$lib/utils/csv';
 
 	interface Props {
 		role: StaffRole;
@@ -505,7 +506,7 @@
 
 	// ── Export (superadmin and admin keep the old download) ───────────────────
 	function exportCsv() {
-		const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+		const esc = (v: unknown) => `"${neutralizeFormula(String(v ?? '')).replace(/"/g, '""')}"`;
 		const head = ['Request', 'Student', 'Student number', 'Class', 'Status', 'Requested', 'Pickup', 'Due back', 'Purpose', 'Equipment'];
 		const lines = rows.map((r) => [reqCode(r.id), studentName(r), studentNo(r.student?.email), classOf(r), statusText(shownStatus(r)), formatDate(r.createdAt), formatDate(r.borrowDate), formatDate(r.returnDate), r.purpose, r.items.map((i) => `${i.quantity}× ${i.name}`).join('; ')].map(esc).join(','));
 		const blob = new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' });

@@ -14,10 +14,12 @@
 	import { validateEmail, validateRequired } from '$lib/utils/validation';
 
 	// ── Storage keys ──────────────────────────────────────────────────────────
+	// "Remember me" keeps only the email: never the password. The server's
+	// remember-me cookie is what keeps the person signed in.
 	const KEY_EMAIL  = 'chtm_rm_email';
-	const KEY_CRED   = 'chtm_rm_cred';  // { iv, data } base64 JSON
-	const KEY_DEVICE = 'chtm_rm_dk';    // base64 exported AES-GCM key
 	const KEY_NAME   = 'chtm_rm_name';  // first name of the last signed-in user
+	/** Older versions saved an encrypted password and its key here: removed on sight. */
+	const LEGACY_KEYS = ['chtm_rm_cred', 'chtm_rm_dk'];
 
 	// ── State ─────────────────────────────────────────────────────────────────
 	let email = $state('');
@@ -168,51 +170,6 @@
 		return Object.keys(nextErrors).length === 0;
 	}
 
-	// ── Crypto helpers ────────────────────────────────────────────────────────
-
-	/** Get or create a device-bound AES-GCM key stored in localStorage. */
-	async function getDeviceKey(): Promise<CryptoKey> {
-		const stored = localStorage.getItem(KEY_DEVICE);
-		if (stored) {
-			const raw = Uint8Array.from(atob(stored), (c) => c.charCodeAt(0));
-			return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
-		}
-		const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
-			'encrypt',
-			'decrypt'
-		]);
-		const exported = await crypto.subtle.exportKey('raw', key);
-		localStorage.setItem(KEY_DEVICE, btoa(String.fromCharCode(...new Uint8Array(exported))));
-		return key;
-	}
-
-	async function encryptPassword(plain: string): Promise<string> {
-		const key = await getDeviceKey();
-		const iv = crypto.getRandomValues(new Uint8Array(12));
-		const enc = await crypto.subtle.encrypt(
-			{ name: 'AES-GCM', iv },
-			key,
-			new TextEncoder().encode(plain)
-		);
-		return JSON.stringify({
-			iv: btoa(String.fromCharCode(...iv)),
-			data: btoa(String.fromCharCode(...new Uint8Array(enc)))
-		});
-	}
-
-	async function decryptPassword(stored: string): Promise<string | null> {
-		try {
-			const { iv, data } = JSON.parse(stored) as { iv: string; data: string };
-			const key = await getDeviceKey();
-			const ivBytes = Uint8Array.from(atob(iv), (c) => c.charCodeAt(0));
-			const cipher = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-			const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivBytes }, key, cipher);
-			return new TextDecoder().decode(plain);
-		} catch {
-			return null;
-		}
-	}
-
 	// ── Lifecycle ─────────────────────────────────────────────────────────────
 
 	onMount(async () => {
@@ -227,13 +184,11 @@
 			startCodeResendTimer(handedOff.resendInSeconds);
 		}
 
+		for (const key of LEGACY_KEYS) localStorage.removeItem(key);
 		const savedEmail = localStorage.getItem(KEY_EMAIL);
-		const savedCred = localStorage.getItem(KEY_CRED);
-		if (savedEmail && savedCred) {
+		if (savedEmail) {
 			email = savedEmail;
 			rememberMe = true;
-			const plain = await decryptPassword(savedCred);
-			if (plain) password = plain;
 		}
 		// Restore the last authenticated user's first name for the personalised greeting.
 		const storedName = localStorage.getItem(KEY_NAME);
@@ -323,14 +278,11 @@
 		isSubmitting = true;
 		email = normalizedEmail;
 
-		if (rememberMe && normalizedEmail && password) {
+		if (rememberMe && normalizedEmail) {
 			localStorage.setItem(KEY_EMAIL, normalizedEmail);
-			localStorage.setItem(KEY_CRED, await encryptPassword(password));
 		} else {
 			localStorage.removeItem(KEY_EMAIL);
-			localStorage.removeItem(KEY_CRED);
 			localStorage.removeItem(KEY_NAME);
-			// Keep the device key so it can be reused if they re-enable remember me
 		}
 
 		try {

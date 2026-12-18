@@ -13,6 +13,8 @@
 	import { formatDateTime, formatDate } from '$lib/utils/dates';
 	import { downloadCsv } from '$lib/utils/csv';
 	import { titleCase } from './reportTable.svelte';
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
+	import RecordLink from '$lib/components/details/RecordLink.svelte';
 	import ReportPanel, { type PanelDetail } from './ReportPanel.svelte';
 	import { Search, Download, ChevronRight } from 'lucide-svelte';
 
@@ -241,7 +243,7 @@
 					{#each shown as m (m.id)}
 						{@const c = changeText(m)}
 						<tr class="rrow" class:ropen={openId === 'm' + m.id} tabindex="0" onclick={() => showMove(m)} onkeydown={(e) => onKey(e, () => showMove(m))}>
-							<td data-label="Equipment"><span class="font-semibold">{titleCase(m.itemName)}</span><span class="rsub">{m.typeLabel}</span></td>
+							<td data-label="Equipment"><span class="flex min-w-0 items-center gap-3"><EquipmentPhoto name={titleCase(m.itemName)} picture={m.picture ?? null} size={34} itemId={m.itemId} /><span class="min-w-0"><span class="block font-semibold">{#if m.itemId}<RecordLink kind="equipment" id={m.itemId} label="See the details of {titleCase(m.itemName)}">{titleCase(m.itemName)}</RecordLink>{:else}{titleCase(m.itemName)}{/if}</span><span class="rsub">{m.typeLabel}</span></span></span></td>
 							<td data-label="Change" class="font-semibold tabular-nums {c.cls}">{c.text}</td>
 							<td data-label="When">{formatDateTime(m.createdAt)}</td>
 							<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
@@ -274,7 +276,7 @@
 					<tbody>
 						{#each countShown as v (v._id)}
 							<tr class="rrow" class:ropen={openId === 'c' + v._id} tabindex="0" onclick={() => showCount(v)} onkeydown={(e) => onKey(e, () => showCount(v))}>
-								<td data-label="Equipment"><span class="font-semibold">{titleCase(v.name)}</span><span class="rsub">{v.category}</span></td>
+								<td data-label="Equipment"><span class="flex min-w-0 items-center gap-3"><EquipmentPhoto name={titleCase(v.name)} picture={v.picture ?? null} size={34} itemId={v._id} /><span class="min-w-0"><span class="block font-semibold">{#if v._id}<RecordLink kind="equipment" id={v._id} label="See the details of {titleCase(v.name)}">{titleCase(v.name)}</RecordLink>{:else}{titleCase(v.name)}{/if}</span><span class="rsub">{v.category}</span></span></span></td>
 								<td data-label="Difference" class="font-semibold tabular-nums {v.variance < 0 ? 'text-red-700' : 'text-emerald-700'}">{v.variance > 0 ? `+${v.variance}` : `−${Math.abs(v.variance)}`}<span class="rsub font-normal">expected {v.eomCount}, counted {v.quantity}</span></td>
 								<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
 							</tr>

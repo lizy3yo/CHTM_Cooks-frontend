@@ -138,6 +138,12 @@
 
 		// Initialize auth
 		authStore.init();
+
+		// Rendered without a session (signed out, or the session lapsed while
+		// the browser was closed): no saved signed-in page may outlive it.
+		if (!untrack(() => data.sessionUser) && navigator.onLine && 'caches' in window) {
+			void caches.delete('pages').catch(() => {});
+		}
 		
 		// Initialize offline-first infrastructure (async, non-blocking)
 		void (async () => {

@@ -13,7 +13,6 @@ import type {
 	RegisterRequest, 
 	UserResponse, 
 	ApiError,
-	ShortcutKeyLoginRequest,
 	ActiveSession
 } from '$lib/types/auth';
 import { authStore } from '$lib/stores/auth';
@@ -184,17 +183,6 @@ export const authApi = {
 		return apiRequest<{ success: boolean; message: string; requiresEmailVerification: boolean; user: UserResponse }>('/register', {
 			method: 'POST',
 			body: JSON.stringify(userData)
-		});
-	},
-
-	/**
-	 * Login with shortcut key (for staff and admins)
-	 * Tokens automatically set in httpOnly cookies
-	 */
-	shortcutKeyLogin: async (data: ShortcutKeyLoginRequest): Promise<{ user: UserResponse }> => {
-		return apiRequest<{ user: UserResponse }>('/shortcut-login', {
-			method: 'POST',
-			body: JSON.stringify(data)
 		});
 	},
 

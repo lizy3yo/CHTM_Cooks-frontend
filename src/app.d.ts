@@ -1,6 +1,5 @@
 // See https://svelte.dev/docs/kit/types#app.d.ts
 // for information about these interfaces
-import type { JWTPayload } from '$lib/server/utils/jwt';
 import type { UserResponse } from '$lib/types/auth';
 
 declare global {
@@ -15,7 +14,8 @@ declare global {
 			startTime: number;
 			userId?: string;
 			userRole?: string;
-			user?: JWTPayload; // Cookie-based authenticated user
+			/** Who the access token belongs to, as Laravel reported it. */
+			user?: { userId: string; email: string; role: string };
 			/** Full profile from Laravel's /api/auth/me, used to server-render signed-in pages. */
 			sessionUser?: UserResponse;
 		}

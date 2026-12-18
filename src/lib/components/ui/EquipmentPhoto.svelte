@@ -1,14 +1,15 @@
 <!--
   EquipmentPhoto
   A small photo shown beside every equipment name, so people can see what the
-  equipment looks like (Sortly, Shopify). With `itemId`, clicking it opens the
-  equipment's details panel (the same one everywhere); without, a larger view
-  of the photo. Equipment without a photo shows a neutral placeholder.
+  equipment looks like (Sortly, Shopify). Clicking the photo shows it full size
+  (PhotoViewer); the equipment's name next to it opens its details. Equipment
+  without a photo shows a placeholder, which opens the details when `itemId`
+  is given.
 -->
 <script lang="ts">
-	import { X, ArrowRight } from 'lucide-svelte';
 	import { sizedItemImage } from '$lib/utils/itemImage';
 	import ItemImagePlaceholder from './ItemImagePlaceholder.svelte';
+	import PhotoViewer from './PhotoViewer.svelte';
 	import { openEquipment } from '$lib/stores/details.svelte';
 
 	interface Props {
@@ -16,38 +17,39 @@
 		picture?: string | null;
 		/** Shown size in pixels. */
 		size?: number;
-		/** Where "Open equipment details" in the larger view leads. */
+		/** Kept for older callers; the full-size view has no link. */
 		href?: string | null;
-		/** Opens this equipment's details panel on click. */
+		/** Opens this equipment's details panel when there is no photo to show. */
 		itemId?: string | number | null;
 		class?: string;
 	}
 
-	let { name, picture = null, size = 40, href = null, itemId = null, class: extra = '' }: Props = $props();
+	let { name, picture = null, size = 40, itemId = null, class: extra = '' }: Props = $props();
 
 	let open = $state(false);
 	let failed = $state(false);
 	const hasPhoto = $derived(!!picture && !failed);
 
-	function close() {
-		open = false;
+	/** Show the viewer at the end of the page: inside a table row a click would
+	 *  also open the row, and inside a side panel it would be cut to the panel. */
+	function toBody(node: HTMLElement) {
+		document.body.appendChild(node);
+		return { destroy: () => node.remove() };
 	}
 </script>
 
-<svelte:window onkeydown={(e) => open && e.key === 'Escape' && close()} />
 
 {#if hasPhoto}
 	<button
 		type="button"
 		class="eq-photo group relative shrink-0 overflow-hidden rounded-lg border border-gray-200 bg-white {extra}"
 		style="width:{size}px;height:{size}px"
-		title={itemId != null ? `See the details of ${name}` : `See a larger photo of ${name}`}
-		aria-label={itemId != null ? `See the details of ${name}` : `See a larger photo of ${name}`}
+		title="See the full photo of {name}"
+		aria-label="See the full photo of {name}"
 		onclick={(e) => {
 			e.preventDefault();
 			e.stopPropagation();
-			if (itemId != null) openEquipment(itemId);
-			else open = true;
+			open = true;
 		}}
 	>
 		<img
@@ -84,27 +86,6 @@
 	</span>
 {/if}
 
-{#if open}
-	<div class="fixed inset-0 z-[80] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Photo of {name}">
-		<button type="button" class="absolute inset-0 bg-black/70 backdrop-blur-sm" aria-label="Close photo" onclick={close}></button>
-		<figure class="relative w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl">
-			<button
-				type="button"
-				class="absolute top-3 right-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-gray-700 shadow hover:bg-white"
-				aria-label="Close photo"
-				onclick={close}
-			>
-				<X size={18} />
-			</button>
-			<img src={sizedItemImage(picture, 520)} alt={name} class="aspect-square w-full bg-gray-50 object-contain" />
-			<figcaption class="flex items-center justify-between gap-3 border-t border-gray-100 px-5 py-3.5">
-				<span class="truncate text-base font-semibold text-gray-900">{name}</span>
-				{#if href}
-					<a {href} onclick={close} class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-pink-600 px-3 py-2 text-sm font-semibold text-white hover:bg-pink-700">
-						Open equipment details <ArrowRight size={15} />
-					</a>
-				{/if}
-			</figcaption>
-		</figure>
-	</div>
+{#if hasPhoto && open}
+	<div use:toBody><PhotoViewer {open} title={name} photos={[{ src: picture ?? '', alt: name }]} index={0} onindex={() => {}} onclose={() => (open = false)} /></div>
 {/if}

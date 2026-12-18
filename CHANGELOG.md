@@ -4,6 +4,27 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - 2026-12-18
+
+### Added
+- Clicking a small equipment photo anywhere opens it full size; the name or
+  row still opens the equipment's details.
+- Request equipment shows long equipment lists 10 per page: Your equipment,
+  the review list, the Add equipment list and a sent request.
+
+### Fixed
+- Reports > Equipment tables (Equipment running out, Changes and monthly
+  count, Donations) show each equipment's photo, and the name opens its
+  details.
+
+### Security
+- Uploads check the session and the file's real bytes; strict nonce-based
+  CSP; every call to the API sends the shared BFF secret and client IP.
+- Remember me keeps only the email; offline pages are saved only for
+  keep-me-signed-in sessions and never for pages listing other people.
+- CSV exports neutralize formula cells; old Mongo/JWT code and unused
+  packages removed. Needs `BFF_SHARED_SECRET` and the `CLOUDINARY_*` vars.
+
 ## [2.0.1] - 2026-12-17
 
 ### Fixed

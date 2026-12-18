@@ -5,6 +5,7 @@
   every account action: edit, password reset, deactivate or reactivate, remove.
 -->
 <script lang="ts">
+	import { neutralizeFormula } from '$lib/utils/csv';
 	import '$lib/styles/redesign.css';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
@@ -241,7 +242,7 @@
 	}
 
 	function downloadList(): void {
-		const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+		const esc = (v: unknown) => `"${neutralizeFormula(String(v ?? '')).replace(/"/g, '""')}"`;
 		const head = ['Name', 'Email', 'Role', 'Year level', 'Block', 'Course', 'Enrollment', 'Status', 'Last signed in', 'Joined'];
 		const lines = rows.map((u) =>
 			[fullName(u), u.email, ROLE_LABEL[u.role], u.yearLevel, u.block, u.program, u.role === 'student' ? enrollText(u) : '', u.isActive ? 'Active' : 'Inactive', u.lastLogin ? formatDateTime(u.lastLogin) : 'Never', formatDate(u.createdAt)]

@@ -48,8 +48,15 @@
 		
 		if (!formData.password) {
 			newErrors.password = 'Password is required';
-		} else if (formData.password.length < 8) {
-			newErrors.password = 'Password must be at least 8 characters';
+		} else if (
+			formData.password.length < 8 ||
+			!/[a-z]/.test(formData.password) ||
+			!/[A-Z]/.test(formData.password) ||
+			!/\d/.test(formData.password) ||
+			!/[^A-Za-z0-9]/.test(formData.password)
+		) {
+			// Same rule the server applies (App\Rules\StrongPassword).
+			newErrors.password = 'Use at least 8 characters with upper and lower case letters, a number and a symbol';
 		}
 		
 		if (formData.password !== formData.confirmPassword) {

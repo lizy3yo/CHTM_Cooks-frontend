@@ -37,6 +37,7 @@
 	import '$lib/styles/redesign.css';
 	import '$lib/components/student/request/request.css';
 	import Dialog from '$lib/components/ui/Dialog.svelte';
+	import ListFoot from '$lib/components/superadmin/ListFoot.svelte';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 	import RequestTracker from '$lib/components/student/request/RequestTracker.svelte';
 	import {
@@ -159,6 +160,25 @@
 	let searchQuery = $state('');
 	let selectedCategoryFilter = $state<string>('all');
 	let sortBy = $state<'name' | 'category' | 'availability'>('name');
+
+	// Long equipment lists show 10 at a time, like every other list.
+	const PER_PAGE = 10;
+	let itemsPage = $state(1);
+	let reviewPage = $state(1);
+	let pickPage = $state(1);
+	/** The rows of `list` on `page` (kept in range when the list shrinks). */
+	function pageOf<T>(list: T[], page: number): T[] {
+		const last = Math.max(1, Math.ceil(list.length / PER_PAGE));
+		const cur = Math.min(Math.max(1, page), last);
+		return list.slice((cur - 1) * PER_PAGE, cur * PER_PAGE);
+	}
+	// A new search, category or sort starts the picker on its first page.
+	$effect(() => {
+		void searchQuery;
+		void selectedCategoryFilter;
+		void sortBy;
+		pickPage = 1;
+	});
 
 	let purpose = $state('lab-exercise');
 	let purposeDetails = $state('');
@@ -1400,7 +1420,7 @@
 				{#if isLoading && selectedItems.length === 0}
 					{#each [1, 2, 3] as n (n)}<div class="skel" style="height:62px;margin-bottom:8px"></div>{/each}
 				{:else if selectedItems.length > 0}
-					{#each selectedItems as item (item.id)}
+					{#each pageOf(selectedItems, itemsPage) as item (item.id)}
 						<div class="pickrow {item.available === 0 && !item.isrequired ? 'out' : ''}">
 							{@render photo(item.id, item.name, item.picture, 44)}
 							<div class="pt">
@@ -1416,6 +1436,9 @@
 							{@render qtyCtl(item)}
 						</div>
 					{/each}
+					{#if selectedItems.length > PER_PAGE}
+						<div class="eqfoot"><ListFoot page={itemsPage} total={selectedItems.length} per={PER_PAGE} note="" onpage={(n) => (itemsPage = n)} /></div>
+					{/if}
 				{:else}
 					<p class="empty">No equipment yet. Press Add equipment, or pick from the <a class="link" href="/student/catalog">catalog</a>.</p>
 				{/if}
@@ -1607,7 +1630,7 @@
 						<h3 data-tour="student-request-items">Equipment</h3>
 						<button type="button" class="link" onclick={() => goToStep(1)}>Change</button>
 					</div>
-					{#each selectedItems as item (item.id)}
+					{#each pageOf(selectedItems, reviewPage) as item (item.id)}
 						<div class="srow">
 							<span class="eqi">{@render photo(item.id, item.name, item.picture, 32)}<span class="eqt"><span class="eqn">{item.name}</span></span></span>
 							<b>× {item.requestedQuantity}</b>
@@ -1615,6 +1638,9 @@
 					{:else}
 						<p class="empty">No equipment yet.</p>
 					{/each}
+					{#if selectedItems.length > PER_PAGE}
+						<div class="eqfoot"><ListFoot page={reviewPage} total={selectedItems.length} per={PER_PAGE} note="" onpage={(n) => (reviewPage = n)} /></div>
+					{/if}
 				</div>
 				<div class="card" data-tour="review-summary">
 					<div class="ch">
@@ -1711,7 +1737,7 @@
 			{#if isLoading && availableEquipment.length === 0}
 				{#each [1, 2, 3, 4] as n (n)}<div class="skel" style="height:58px;margin-bottom:6px"></div>{/each}
 			{:else}
-				{#each filteredEquipment as item (item.id)}
+				{#each pageOf(filteredEquipment, pickPage) as item (item.id)}
 					{@const added = selectedItems.some((s) => s.id === item.id)}
 					<div
 						class="pickrow {added ? 'added' : ''}"
@@ -1738,6 +1764,9 @@
 				{:else}
 					<p class="empty">{searchQuery || selectedCategoryFilter !== 'all' ? 'No equipment matches. Try another search or category.' : 'No equipment is free on the days you can book.'}</p>
 				{/each}
+				{#if filteredEquipment.length > PER_PAGE}
+					<div class="eqfoot"><ListFoot page={pickPage} total={filteredEquipment.length} per={PER_PAGE} note="" onpage={(n) => (pickPage = n)} /></div>
+				{/if}
 			{/if}
 		</div>
 		{#snippet footer()}<button type="button" class="btn primary" onclick={() => (showItemSelector = false)}>Done</button>{/snippet}

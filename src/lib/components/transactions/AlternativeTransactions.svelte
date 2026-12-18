@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { neutralizeFormula } from '$lib/utils/csv';
 	import { openEquipment } from '$lib/stores/details.svelte';
 	import RecordLink from '$lib/components/details/RecordLink.svelte';
 	import PersonAvatar from '$lib/components/ui/PersonAvatar.svelte';
@@ -11,6 +12,8 @@
 	import { classCodesAPI, type ClassCodeResponse } from '$lib/api/classCodes';
 	import { getBorrowSettings } from '$lib/api/borrowSettings';
 	import { toastStore } from '$lib/stores/toast';
+	import { authStore } from '$lib/stores/auth';
+	import { get } from 'svelte/store';
 	import { confirmStore } from '$lib/stores/confirm';
 	import { donationsAPI, type DonationResponse, type CreateDonationRequest } from '$lib/api/donations';
 	import { importsAPI, type DonationImportRow } from '$lib/api/imports';
@@ -677,7 +680,7 @@
 			'Transaction ID', 'Student Name', 'Student ID', 'Email', 'Class Code',
 			'Purpose', 'Usage Location', 'Borrow Date', 'Return Date', 'Status', 'Items', 'Notes'
 		];
-		const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+		const esc = (v: unknown) => `"${neutralizeFormula(String(v ?? '')).replace(/"/g, '""')}"`;
 		const lines = [headers.map(esc).join(',')];
 		for (const w of rows) {
 			const items = w.items.map((i) => `${i.name} x${i.quantity}`).join('; ');
@@ -910,6 +913,12 @@
 			studentsList = studentsRes.users || [];
 			// Combine Superadmins and Instructors as administrators
 			adminList = [...(adminsRes.users || []), ...(instructorsRes.users || [])];
+			// Instructors see only their own students, not other staff: the
+			// requester they can pick is themselves (or "Other staff" by name).
+			const me = get(authStore).user;
+			if (role === 'instructor' && me && !adminList.some((a) => a.id === me.id)) {
+				adminList = [...adminList, { emailVerified: true, ...me } as unknown as UserResponse];
+			}
 			inventoryItems = inventoryRes.items || [];
 			classCodesList = classesRes.classCodes || [];
 			categoriesList = categoriesRes.categories || [];

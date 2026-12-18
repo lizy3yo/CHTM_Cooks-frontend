@@ -13,6 +13,8 @@
 	import { downloadCsv } from '$lib/utils/csv';
 	import { reportTableUrl, type DeedRow, type DonationRow, type DonationsReport, type ReportScope } from '$lib/api/reportTables';
 	import { reportTable, titleCase, plural } from './reportTable.svelte';
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
+	import RecordLink from '$lib/components/details/RecordLink.svelte';
 	import { Download, ChevronRight } from 'lucide-svelte';
 
 	interface Props {
@@ -59,7 +61,7 @@
 		detail = {
 			title: titleCase(d.itemName),
 			subtitle: [d.donor, formatDate(d.date)].filter(Boolean).join(' · '),
-			media: { kind: 'equipment', id: d.itemId, name: titleCase(d.itemName) },
+			media: { kind: 'equipment', id: d.itemId, name: titleCase(d.itemName), picture: d.picture ?? null },
 			badge: signedBadge(d.deedStatus === 'signed', 'Deed signed', 'Deed waiting for signature'),
 			sections: [
 				{
@@ -150,11 +152,11 @@
 		{:else if list === 'items'}
 			<table class="rtable">
 				<colgroup><col style="width:40%" /><col style="width:36%" /><col style="width:24%" /><col style="width:2.25rem" /></colgroup>
-				<thead><tr><th>Item</th><th>Donor</th><th>Total</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
+				<thead><tr><th>Equipment</th><th>Donor</th><th>Total</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
 				<tbody>
 					{#each items as d (d.id)}
 						<tr class="rrow" class:ropen={openId === d.id} tabindex="0" onclick={() => showItem(d)} onkeydown={(e) => onKey(e, () => showItem(d))}>
-							<td data-label="Item"><span class="font-semibold">{titleCase(d.itemName)}</span><span class="rsub">{d.quantity} {d.unit ?? 'pcs'} · {formatDate(d.date)}</span></td>
+							<td data-label="Equipment"><span class="flex min-w-0 items-center gap-3"><EquipmentPhoto name={titleCase(d.itemName)} picture={d.picture ?? null} size={34} itemId={d.itemId} /><span class="min-w-0"><span class="block font-semibold">{#if d.itemId}<RecordLink kind="equipment" id={d.itemId} label="See the details of {titleCase(d.itemName)}">{titleCase(d.itemName)}</RecordLink>{:else}{titleCase(d.itemName)}{/if}</span><span class="rsub">{d.quantity} {d.unit ?? 'pcs'} · {formatDate(d.date)}</span></span></span></td>
 							<td data-label="Donor">{d.donor ?? '—'}</td>
 							<td data-label="Total" class="font-semibold tabular-nums">{money(d.total)}</td>
 							<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>

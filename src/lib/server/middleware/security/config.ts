@@ -208,8 +208,9 @@ const developmentConfig: Partial<SecurityHeadersConfig> = {
  * Strict security settings for production
  */
 const productionConfig: Partial<SecurityHeadersConfig> = {
-	// CSP: Strict policy (consider using nonce/hash for inline scripts)
-	contentSecurityPolicy: cspDirectives,
+	// CSP: set by SvelteKit itself (kit.csp in svelte.config.js), which puts a
+	// nonce on every script it renders. Setting one here would replace it.
+	contentSecurityPolicy: false,
 
 	// HSTS: Enforce HTTPS
 	strictTransportSecurity: hstsConfig,

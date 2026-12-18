@@ -59,6 +59,17 @@ export function clearAllApplicationCaches(): void {
 		});
 	}
 
+	// 3b. Personal data kept in localStorage: the Aria chat history (it quotes
+	// the person's own requests) and a token key older versions wrote.
+	try {
+		for (let i = localStorage.length - 1; i >= 0; i--) {
+			const key = localStorage.key(i);
+			if (key && (key.startsWith('chtm:aria:chat-history') || key === 'auth_token')) {
+				localStorage.removeItem(key);
+			}
+		}
+	} catch (e) { console.error('[CacheManager] local storage clear error', e); }
+
 	// 4. Offline IndexedDB Cache
 	try {
 		clearOfflineDBCaches().catch((err) => {

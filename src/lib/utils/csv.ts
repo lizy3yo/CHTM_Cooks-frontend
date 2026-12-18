@@ -4,9 +4,24 @@
  */
 export type CsvCell = string | number | boolean | null | undefined | Date;
 
+/**
+ * Text that starts with = + - @ (or a tab / carriage return) is read by Excel
+ * as a formula, so a name like =HYPERLINK(...) typed into the app could run
+ * when staff open the export. Such text gets a leading apostrophe, which
+ * Excel shows as plain text. Real numbers are left alone.
+ */
+export function neutralizeFormula(text: string): string {
+	return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+}
+
 function cell(value: CsvCell): string {
 	if (value === null || value === undefined) return '';
-	const text = value instanceof Date ? value.toISOString() : String(value);
+	const text =
+		value instanceof Date
+			? value.toISOString()
+			: typeof value === 'string'
+				? neutralizeFormula(value)
+				: String(value);
 	return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 

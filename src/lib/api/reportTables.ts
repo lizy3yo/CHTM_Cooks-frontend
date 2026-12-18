@@ -254,6 +254,7 @@ export interface DonationRow {
 	donor: string | null;
 	itemName: string;
 	itemId: string | null;
+	picture?: string | null;
 	quantity: number;
 	unit: string | null;
 	unitValue: number | null;

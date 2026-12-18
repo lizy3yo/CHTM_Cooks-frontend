@@ -6,6 +6,7 @@
   each open a dialog.
 -->
 <script lang="ts">
+	import { neutralizeFormula } from '$lib/utils/csv';
 	import '$lib/styles/redesign.css';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -242,7 +243,7 @@
 	const teachersOf = (c: ClassCodeResponse) => (c.instructorIds ?? []).map((id) => instructorById.get(String(id))).filter((u): u is UserResponse => !!u);
 
 	function downloadList(): void {
-		const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+		const esc = (v: unknown) => `"${neutralizeFormula(String(v ?? '')).replace(/"/g, '""')}"`;
 		const head = ['Class', 'Course name', 'Join code', 'Semester', 'Academic year', 'Students', 'Most students allowed', 'Instructors'];
 		const lines = rows.map((c) =>
 			[label(c), c.courseName, c.code, c.semester, c.academicYear, c.studentCount, c.maxEnrollment, teachersOf(c).map(fullName).join('; ') || c.instructorCount].map(esc).join(',')
