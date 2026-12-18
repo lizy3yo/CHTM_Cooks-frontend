@@ -1804,7 +1804,7 @@
 
 	async function deleteItem(item: InventoryItem) {
 		const confirmed = await confirmStore.danger(
-			`Are you sure you want to remove "${item.name}"? This action cannot be undone.`,
+			`Remove "${item.name}"? It moves to the recycle bin, where it can be restored for 30 days. Equipment out on loan or on an open request can't be removed.`,
 			'Remove Item',
 			'Remove',
 			'Cancel'
@@ -1880,7 +1880,7 @@
 		if (selectedIds.length === 0) return;
 
 		const confirmed = await confirmStore.danger(
-			`Are you sure you want to remove the ${selectedIds.length} selected items? This action cannot be undone.`,
+			`Remove the ${selectedIds.length} selected items? They move to the recycle bin, where they can be restored for 30 days. Any that are out on loan or on an open request are kept.`,
 			'Remove Selected Items',
 			'Remove All',
 			'Cancel'
@@ -1891,11 +1891,14 @@
 		try {
 			loading = true;
 
-			// Delete from API
-			await inventoryItemsAPI.bulkDelete(selectedIds);
+			// Delete from API. Equipment out on loan, booked or still owed is
+			// kept by the server and listed by name in `skipped`.
+			const result = await inventoryItemsAPI.bulkDelete(selectedIds);
+			const skippedNames = new Set(result.skipped ?? []);
+			const removedIds = selectedIds.filter((id) => !skippedNames.has(items.find((i) => i.id === id)?.name ?? ''));
 
 			// Recalculate category counts before filtering
-			const deletedItems = items.filter((item) => selectedIds.includes(item.id));
+			const deletedItems = items.filter((item) => removedIds.includes(item.id));
 			deletedItems.forEach((item) => {
 				if (item.categoryId) {
 					const categoryIndex = categories.findIndex((c) => c.id === item.categoryId);
@@ -1909,10 +1912,14 @@
 			});
 
 			// Filter out deleted items from local state
-			items = items.filter((item) => !selectedIds.includes(item.id));
+			items = items.filter((item) => !removedIds.includes(item.id));
 
 			selectedIds = [];
-			toastStore.success('Selected items deleted successfully');
+			if (skippedNames.size) {
+				toastStore.warning(`${removedIds.length} removed. Kept ${skippedNames.size} that ${skippedNames.size === 1 ? 'is' : 'are'} out on loan, booked or still owed: ${[...skippedNames].slice(0, 3).join(', ')}${skippedNames.size > 3 ? '…' : ''}.`);
+			} else {
+				toastStore.success('Selected items deleted successfully');
+			}
 
 			inventoryStore.setItems(items);
 			inventoryStore.setCategories(categories);

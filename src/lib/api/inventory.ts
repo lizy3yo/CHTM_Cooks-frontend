@@ -530,7 +530,7 @@ export const inventoryItemsAPI = {
 	/**
 	 * Delete multiple inventory items (bulk soft delete)
 	 */
-	async bulkDelete(ids: string[]): Promise<{ success: boolean; message: string }> {
+	async bulkDelete(ids: string[]): Promise<{ success: boolean; message: string; deleted?: number; skipped?: string[] }> {
 		const response = await fetchWithAuthRetry(
 			'/api/inventory/items/bulk-delete',
 			getFetchOptions('DELETE', { ids: ids.map((id) => parseInt(id)) })

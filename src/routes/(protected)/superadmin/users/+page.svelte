@@ -356,7 +356,7 @@
 		reactivate: (u: UserResponse) => ({ title: 'Reactivate this account?', text: `${fullName(u)} can sign in again.`, ok: 'Reactivate' }),
 		remove: (u: UserResponse) => ({
 			title: `Remove ${fullName(u)} for good?`,
-			text: 'The account, its sign-in and its borrow requests are deleted. This cannot be undone. Deactivate the account instead to keep the history.',
+			text: 'The account and its sign-in are deleted. This cannot be undone. An account with requests, equipment or history cannot be removed; deactivate it instead.',
 			ok: 'Remove permanently'
 		})
 	};
