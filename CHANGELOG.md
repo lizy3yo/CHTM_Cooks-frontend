@@ -4,6 +4,19 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2026-12-19
+
+### Added
+- Walk-in replacement cases: cases opened by a damaged or missing walk-in
+  show the walk-in reference and borrower and link to Walk-ins; Ping shows
+  only when the borrower has an account. Walk-ins whose equipment is all
+  replaced show as Resolved, with a Resolved filter.
+
+### Changed
+- Remove warnings say what really happens: equipment goes to the recycle
+  bin, and equipment out on loan, booked or owed is kept (bulk remove names
+  what was kept). User and class remove warnings say records block removal.
+
 ## [2.0.2] - 2026-12-18
 
 ### Added
