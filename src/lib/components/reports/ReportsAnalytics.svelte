@@ -1,4 +1,6 @@
 <script lang="ts">
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
+	import RecordLink from '$lib/components/details/RecordLink.svelte';
 	/**
 	 * Reports & Analytics, shared by every role that has it (admin, custodian,
 	 * superadmin, instructor). The route pages only pass their wording and the
@@ -1039,7 +1041,7 @@
 								<tbody>
 									{#each reorderRows.slice((reorderPage - 1) * 10, reorderPage * 10) as a (a._id)}
 										<tr class="rrow" class:ropen={reorderOpen === String(a._id)} tabindex="0" onclick={() => showReorder(a)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showReorder(a); } }}>
-											<td data-label="Equipment"><span class="font-semibold">{titleCase(a.itemName ?? a.name)}</span><span class="rsub">{[a.specification, a.category].filter(Boolean).join(' · ')}</span></td>
+											<td data-label="Equipment"><span class="flex min-w-0 items-center gap-3"><EquipmentPhoto name={titleCase(a.itemName ?? a.name)} picture={a.picture ?? null} size={34} itemId={a.itemId ?? a._id} /><span class="min-w-0"><span class="block font-semibold">{#if a.itemId ?? a._id}<RecordLink kind="equipment" id={a.itemId ?? a._id} label="See the details of {titleCase(a.itemName ?? a.name)}">{titleCase(a.itemName ?? a.name)}</RecordLink>{:else}{titleCase(a.itemName ?? a.name)}{/if}</span><span class="rsub">{[a.specification, a.category].filter(Boolean).join(' · ')}</span></span></span></td>
 											<td data-label="On the shelf" class="tabular-nums">{a.onShelf ?? a.quantity}</td>
 											<td data-label="Status" class="font-semibold {a.status === 'out' ? 'text-red-700' : 'text-amber-700'}">{a.status === 'out' ? 'None available' : 'Running low'}</td>
 											<td class="rchev" aria-hidden="true"><ChevronRight size={16} class="inline" /></td>
