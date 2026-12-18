@@ -11,6 +11,7 @@
 	import { sizedItemImage } from '$lib/utils/itemImage';
 	import { statusLabel, statusTone, type TrackerView, type TrackerIcon } from './requestTracker';
 	import { openEquipment } from '$lib/stores/details.svelte';
+	import ListFoot from '$lib/components/superadmin/ListFoot.svelte';
 
 	interface Props {
 		view: TrackerView;
@@ -34,6 +35,12 @@
 	};
 	const HeroIcon = $derived(ICONS[view.icon]);
 	const pieces = $derived(view.items.reduce((a, i) => a + i.quantity, 0));
+
+	// A long request shows its equipment 10 at a time.
+	const PER_PAGE = 10;
+	let itemsPage = $state(1);
+	const lastPage = $derived(Math.max(1, Math.ceil(view.items.length / PER_PAGE)));
+	const shownItems = $derived(view.items.slice((Math.min(itemsPage, lastPage) - 1) * PER_PAGE, Math.min(itemsPage, lastPage) * PER_PAGE));
 </script>
 
 <div class="top rqtop">
@@ -101,7 +108,7 @@
 					<p class="csub">{pieces} {pieces === 1 ? 'piece' : 'pieces'} of {view.items.length} equipment</p>
 				</div>
 			</div>
-			{#each view.items as item (item.itemId)}
+			{#each shownItems as item (item.itemId)}
 				<button type="button" class="rqitem" aria-label="See the details of {item.name}" onclick={() => openEquipment(item.itemId)}>
 					<span class="eph" style="--s:48px">{#if item.picture}<img src={sizedItemImage(item.picture, 48)} alt="" loading="lazy" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span>
 					<div>
@@ -112,6 +119,9 @@
 					<ChevronRight size={16} class="rqgo" />
 				</button>
 			{/each}
+			{#if view.items.length > PER_PAGE}
+				<div class="eqfoot"><ListFoot page={itemsPage} total={view.items.length} per={PER_PAGE} note="" onpage={(n) => (itemsPage = n)} /></div>
+			{/if}
 		</div>
 		<div class="card">
 			<h3>{view.factsTitle}</h3>

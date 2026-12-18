@@ -576,3 +576,7 @@ html.dark .rd .nextstep { border-color: rgba(236, 72, 153, 0.3); }
 
 /* Small equipment photos open full size (DetailsHost). */
 .rd .rc-th img, .rd .lth img { cursor: zoom-in; }
+
+/* Pages under an equipment list inside a card (student request). */
+.rd .eqfoot { margin: 10px -4px -6px; }
+.rd .eqfoot .foot { padding: 10px 4px 0; }
