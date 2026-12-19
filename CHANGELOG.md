@@ -4,6 +4,17 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.6] - 2026-12-19
+
+### Added
+- Admins get the Support inbox (System menu), the same page as the
+  superadmin's, now one shared component.
+- Admins do the custodian's request steps (ready for pickup, hand over,
+  check returns, mark missing, record replacements, reminders), cancel
+  requests and scan request slips.
+- Admins log one donation, log a deed of donation, import donations and
+  upload signed deeds. The Confidential tab stays view-only for them.
+
 ## [2.0.5] - 2026-12-19
 
 ### Added
