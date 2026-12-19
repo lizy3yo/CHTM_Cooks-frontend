@@ -59,13 +59,17 @@
 
 	// ─── PROPS ───────────────────────────────────────────────────────────────
 	// Shared by instructor, custodian, admin and superadmin.
-	// readOnly hides every create/process action (admin is view-only).
+	// readOnly hides every create/process action. manageWalkIns turns the
+	// walk-in ones (record and return) back on for a read-only role: admins
+	// record and return walk-ins but only view the other tabs.
 	interface Props {
 		role: 'instructor' | 'custodian' | 'admin' | 'superadmin';
 		readOnly?: boolean;
+		manageWalkIns?: boolean;
 	}
 
-	let { role, readOnly = false }: Props = $props();
+	let { role, readOnly = false, manageWalkIns = false }: Props = $props();
+	const canWalkIn = $derived(!readOnly || manageWalkIns);
 
 	const roleLabel = $derived(
 		{ instructor: 'Instructor', custodian: 'Custodian', admin: 'Admin', superadmin: 'Superadmin' }[role]
@@ -773,7 +777,7 @@
 	const CONF_COLS_READONLY = ['w-[5%]', 'w-[23%]', 'w-[24%]', 'w-[20%]', 'w-[14%]', 'w-[14%]'];
 	const DONATION_COLS = ['w-[5%]', 'w-[16%]', 'w-[19%]', 'w-[19%]', 'w-[9%]', 'w-[13%]', 'w-[19%]'];
 
-	const walkInCols = $derived(readOnly ? WALKIN_COLS_READONLY : WALKIN_COLS);
+	const walkInCols = $derived(canWalkIn ? WALKIN_COLS : WALKIN_COLS_READONLY);
 	const confCols = $derived(readOnly ? CONF_COLS_READONLY : CONF_COLS);
 
 	// Row numbers keep counting across pages (page 2 starts at 11).
@@ -849,7 +853,7 @@
 	// ─── INITIALIZATION ──────────────────────────────────────────────────────
 	onMount(async () => {
 		// The dashboard's "Process walk-in" button links here with ?new=walkin.
-		if (!readOnly && new URLSearchParams(window.location.search).get('new') === 'walkin') {
+		if (canWalkIn && new URLSearchParams(window.location.search).get('new') === 'walkin') {
 			showWalkInModal = true;
 			history.replaceState(history.state, '', window.location.pathname);
 		}
@@ -859,7 +863,7 @@
 
 		// 2. Lists the create/process forms need, in the background.
 		//    View-only roles never open those forms, so they skip this.
-		if (!readOnly) await loadFormReferences();
+		if (canWalkIn) await loadFormReferences();
 	});
 
 	// Live updates: a walk-in recorded or returned by someone else, or a
@@ -1184,7 +1188,7 @@
 			}
 
 			// Refresh the local inventory list used by the checkout form.
-			if (!readOnly) {
+			if (canWalkIn) {
 				inventoryItemsAPI
 					.getAll({ limit: 100 })
 					.then((res) => (inventoryItems = res.items || []))
@@ -1514,10 +1518,12 @@
 			{#if activeTab === 'walk-in'}
 				<button type="button" class="btn" title="Download the list as a spreadsheet" onclick={exportWalkIns}><Download size={16} />Export</button>
 			{/if}
-			{#if !readOnly}
-				{#if activeTab === 'walk-in'}
+			{#if activeTab === 'walk-in'}
+				{#if canWalkIn}
 					<button type="button" class="btn primary" onclick={() => (showWalkInModal = true)}><Plus size={16} />Process walk-in</button>
-				{:else if activeTab === 'confidential'}
+				{/if}
+			{:else if !readOnly}
+				{#if activeTab === 'confidential'}
 					<button type="button" class="btn primary" onclick={() => (showConfidentialModal = true)}><Plus size={16} />Log confidential request</button>
 				{:else}
 					<button type="button" class="btn" onclick={() => (showDonationImport = true)}><Upload size={16} />Import donations</button>
@@ -1562,8 +1568,8 @@
 		{:else}
 			<div class="tw">
 				<table>
-					<colgroup><col style="width:18%" /><col style="width:36%" /><col style="width:20%" /><col style="width:14%" />{#if !readOnly}<col style="width:130px" />{/if}<col style="width:36px" /></colgroup>
-					<thead><tr><th>Walk-in</th><th>Borrower</th><th>Due back</th><th>Status</th>{#if !readOnly}<th></th>{/if}<th></th></tr></thead>
+					<colgroup><col style="width:18%" /><col style="width:36%" /><col style="width:20%" /><col style="width:14%" />{#if canWalkIn}<col style="width:130px" />{/if}<col style="width:36px" /></colgroup>
+					<thead><tr><th>Walk-in</th><th>Borrower</th><th>Due back</th><th>Status</th>{#if canWalkIn}<th></th>{/if}<th></th></tr></thead>
 					<tbody>
 						{#each pagedWalkIns as tx (tx.id)}
 							{@const st = walkInState(tx)}
@@ -1573,7 +1579,7 @@
 								<td data-l="Borrower"><div class="who"><PersonAvatar name={tx.studentName} photoUrl={tx.studentPhotoUrl} size={32} personId={tx.studentUserId} /><div><span class="b">{#if tx.studentUserId}<RecordLink kind="person" id={tx.studentUserId} label="See {tx.studentName}'s details">{tx.studentName}</RecordLink>{:else}{tx.studentName}{/if}</span><span class="s">{whoLine(tx)}</span></div></div></td>
 								<td data-l="Due back">{fmtDate(tx.returnDate)}{#if late}<span class="s c-red b">{late} {late === 1 ? 'day' : 'days'} overdue</span>{:else}<span class="s">{tx.items.length} equipment · {tx.items.reduce((a, i) => a + i.quantity, 0)} pieces</span>{/if}</td>
 								<td data-l="Status"><span class="badge {WALK_TONE[st]}">{WALK_TEXT[st]}</span></td>
-								{#if !readOnly}<td class="rowact">{#if tx.status === 'borrowed'}<button type="button" class="btn sm {st === 'overdue' ? 'primary' : ''}" onclick={(e) => { e.stopPropagation(); openReturnModal(tx); }}>Return</button>{/if}</td>{/if}
+								{#if canWalkIn}<td class="rowact">{#if tx.status === 'borrowed'}<button type="button" class="btn sm {st === 'overdue' ? 'primary' : ''}" onclick={(e) => { e.stopPropagation(); openReturnModal(tx); }}>Return</button>{/if}</td>{/if}
 								<td class="chev"><ChevronRight size={16} /></td>
 							</tr>
 						{/each}
@@ -1975,7 +1981,7 @@
 		{#if tx.notes}<section><h4>Notes</h4><p class="pnote" style="white-space:pre-line">{tx.notes}</p></section>{/if}
 	{/if}
 	{#snippet footer()}
-		{#if detailWalkIn && !readOnly && detailWalkIn.status === 'borrowed'}
+		{#if detailWalkIn && canWalkIn && detailWalkIn.status === 'borrowed'}
 			{@const tx = detailWalkIn}
 			<button type="button" class="btn primary" onclick={() => openReturnModal(tx)}><RotateCcw size={15} />Process return</button>
 		{/if}

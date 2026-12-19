@@ -10,5 +10,6 @@
 	analyticsHref="/admin/analytics"
 	tourPrefix="admin"
 	reviewHref="/admin/requests?tab=review"
+	walkInHref="/admin/transactions?new=walkin"
 	replacementHref="/admin/requests?tab=unresolved"
 />
