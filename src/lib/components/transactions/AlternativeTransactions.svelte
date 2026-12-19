@@ -71,6 +71,13 @@
 	let { role, readOnly = false, manageWalkIns = false }: Props = $props();
 	const canWalkIn = $derived(!readOnly || manageWalkIns);
 
+	/** A staff name with their role, e.g. "Ana Reyes (Admin)". */
+	const STAFF_ROLE: Record<string, string> = { custodian: 'Custodian', instructor: 'Instructor', admin: 'Admin', superadmin: 'Superadmin' };
+	function staffLabel(name?: string | null, role?: string | null): string {
+		if (!name) return '';
+		return role && STAFF_ROLE[role] ? `${name} (${STAFF_ROLE[role]})` : name;
+	}
+
 	const roleLabel = $derived(
 		{ instructor: 'Instructor', custodian: 'Custodian', admin: 'Admin', superadmin: 'Superadmin' }[role]
 	);
@@ -1963,7 +1970,8 @@
 			<h4>Checkout</h4>
 			<dl class="pfacts">
 				<div><dt>Borrower</dt><dd><span class="pchip"><PersonAvatar name={tx.studentName} photoUrl={tx.studentPhotoUrl} size={22} personId={tx.studentUserId} /><span class="pct"><b>{#if tx.studentUserId}<RecordLink kind="person" id={tx.studentUserId} label="See {tx.studentName}'s details">{tx.studentName}</RecordLink>{:else}{tx.studentName}{/if}</b><small>{isRegisteredBorrower(tx) ? 'Student' : 'Guest'}</small></span></span></dd></div>
-				<div><dt>Lent by</dt><dd>{tx.recordedBy || '—'}</dd></div>
+				<div><dt>Lent by</dt><dd>{staffLabel(tx.recordedBy, tx.recordedByRole) || '—'}</dd></div>
+				{#if tx.returnedBy}<div><dt>Return checked by</dt><dd>{staffLabel(tx.returnedBy, tx.returnedByRole)}</dd></div>{/if}
 				<div><dt>Lent on</dt><dd>{fmtDateTime(tx.borrowDate)}</dd></div>
 				<div><dt>Return by</dt><dd class={late ? 'c-red' : ''}>{fmtDate(tx.returnDate)}</dd></div>
 				<div><dt>Where it is used</dt><dd>{tx.usageLocation === 'outdoor' ? 'Outside the school' : 'Inside the school or lab'}</dd></div>
@@ -1973,8 +1981,8 @@
 		<section>
 			<h4>Steps</h4>
 			<ol class="steps">
-				<li class="done"><span class="sd"></span><div><b>Lent at the desk</b><span>{tx.recordedBy || ''}</span><small>{fmtDateTime(tx.borrowDate)}</small></div></li>
-				<li class={st === 'returned' || st === 'resolved' || st === 'issues' ? (st === 'issues' ? 'bad' : 'done') : st === 'overdue' ? 'bad' : 'todo'}><span class="sd"></span><div><b>Returned and checked</b><span class={st === 'overdue' ? 'c-red' : ''}>{st === 'overdue' ? `Not returned · ${late} ${late === 1 ? 'day' : 'days'} overdue` : st === 'borrowed' ? 'Not yet' : st === 'issues' ? 'Some equipment missing or damaged' : st === 'resolved' ? 'Missing or damaged equipment all replaced' : 'Everything back'}</span>{#if tx.returnedAt}<small>{fmtDateTime(tx.returnedAt)}</small>{/if}</div></li>
+				<li class="done"><span class="sd"></span><div><b>Lent at the desk</b><span>{staffLabel(tx.recordedBy, tx.recordedByRole)}</span><small>{fmtDateTime(tx.borrowDate)}</small></div></li>
+				<li class={st === 'returned' || st === 'resolved' || st === 'issues' ? (st === 'issues' ? 'bad' : 'done') : st === 'overdue' ? 'bad' : 'todo'}><span class="sd"></span><div><b>Returned and checked</b><span class={st === 'overdue' ? 'c-red' : ''}>{st === 'overdue' ? `Not returned · ${late} ${late === 1 ? 'day' : 'days'} overdue` : st === 'borrowed' ? 'Not yet' : st === 'issues' ? 'Some equipment missing or damaged' : st === 'resolved' ? 'Missing or damaged equipment all replaced' : 'Everything back'}{tx.returnedBy ? ` · ${staffLabel(tx.returnedBy, tx.returnedByRole)}` : ''}</span>{#if tx.returnedAt}<small>{fmtDateTime(tx.returnedAt)}</small>{/if}</div></li>
 			</ol>
 		</section>
 		{#if tx.purpose}<section><h4>Purpose</h4><p class="pnote">{tx.purpose}</p></section>{/if}

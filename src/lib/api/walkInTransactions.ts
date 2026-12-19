@@ -50,6 +50,10 @@ export interface WalkInTransactionRecord {
 	notes?: string | null;
 	/** Name of the staff member who recorded the walk-in. */
 	recordedBy?: string | null;
+	recordedByRole?: string | null;
+	/** Name of the staff member who processed the return (null before it, or for older returns). */
+	returnedBy?: string | null;
+	returnedByRole?: string | null;
 	createdAt: string;
 }
 

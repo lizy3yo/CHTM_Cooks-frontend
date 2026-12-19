@@ -107,11 +107,17 @@ export function buildRequestTimeline(r: BorrowRequestRecord, options: TimelineOp
 	const events = new Map<BorrowRequestEventName, BorrowRequestEvent>();
 	for (const e of r.events ?? []) events.set(e.event, e);
 
-	/** The person recorded for an event, or `fallback` when none was. */
+	/** The person recorded for an event, or `fallback` when none was. An
+	 *  admin or superadmin acting in the instructor's or custodian's place is
+	 *  named with their role, so the timeline shows who really did it. */
+	const ROLE_TAG: Record<string, string> = { admin: 'Admin', superadmin: 'Superadmin' };
 	const actorOf = (event: BorrowRequestEvent | undefined, fallback: string | null): string | null => {
 		if (!event?.actorId) return fallback;
 		if (event.actorId === r.studentId) return student;
-		return event.actorName?.trim() || fallback;
+		const who = event.actorName?.trim();
+		if (!who) return fallback;
+		const tag = event.actorRole ? ROLE_TAG[event.actorRole] : undefined;
+		return tag ? `${who} (${tag})` : who;
 	};
 
 	const steps: TimelineStep[] = [];
