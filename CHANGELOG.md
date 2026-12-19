@@ -4,6 +4,12 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] - 2026-12-19
+
+### Changed
+- Admins approve and decline requests from every class on Requests (one
+  at a time or several at once); the header, tip and tour say so.
+
 ## [2.0.3] - 2026-12-19
 
 ### Added
