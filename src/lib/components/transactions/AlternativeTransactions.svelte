@@ -59,19 +59,21 @@
 
 	// ─── PROPS ───────────────────────────────────────────────────────────────
 	// Shared by instructor, custodian, admin and superadmin.
-	// readOnly hides every create/process action. manageWalkIns and
-	// manageDonations turn those tabs' actions back on for a read-only role:
-	// admins record and return walk-ins and log donations, but only view
-	// confidential requests.
+	// readOnly hides every create/process action. manageWalkIns,
+	// manageConfidential and manageDonations turn those tabs' actions back on
+	// for a read-only role: admins record and return walk-ins, log and move
+	// confidential requests along, and log donations.
 	interface Props {
 		role: 'instructor' | 'custodian' | 'admin' | 'superadmin';
 		readOnly?: boolean;
 		manageWalkIns?: boolean;
+		manageConfidential?: boolean;
 		manageDonations?: boolean;
 	}
 
-	let { role, readOnly = false, manageWalkIns = false, manageDonations = false }: Props = $props();
+	let { role, readOnly = false, manageWalkIns = false, manageConfidential = false, manageDonations = false }: Props = $props();
 	const canWalkIn = $derived(!readOnly || manageWalkIns);
+	const canConfidential = $derived(!readOnly || manageConfidential);
 	const canDonate = $derived(!readOnly || manageDonations);
 
 	/** A staff name with their role, e.g. "Ana Reyes (Admin)". */
@@ -788,7 +790,7 @@
 	const DONATION_COLS = ['w-[5%]', 'w-[16%]', 'w-[19%]', 'w-[19%]', 'w-[9%]', 'w-[13%]', 'w-[19%]'];
 
 	const walkInCols = $derived(canWalkIn ? WALKIN_COLS : WALKIN_COLS_READONLY);
-	const confCols = $derived(readOnly ? CONF_COLS_READONLY : CONF_COLS);
+	const confCols = $derived(canConfidential ? CONF_COLS : CONF_COLS_READONLY);
 
 	// Row numbers keep counting across pages (page 2 starts at 11).
 	const rowNumber = (page: number, index: number) => (page - 1) * PAGE_SIZE + index + 1;
@@ -873,7 +875,7 @@
 
 		// 2. Lists the create/process forms need, in the background.
 		//    View-only roles never open those forms, so they skip this.
-		if (canWalkIn || canDonate) await loadFormReferences();
+		if (canWalkIn || canConfidential || canDonate) await loadFormReferences();
 	});
 
 	// Live updates: a walk-in recorded or returned by someone else, or a
@@ -930,7 +932,8 @@
 			// Instructors see only their own students, not other staff: the
 			// requester they can pick is themselves (or "Other staff" by name).
 			const me = get(authStore).user;
-			if (role === 'instructor' && me && !adminList.some((a) => a.id === me.id)) {
+			// Admins aren't in that list either, so they can pick themselves too.
+			if ((role === 'instructor' || role === 'admin') && me && !adminList.some((a) => a.id === me.id)) {
 				adminList = [...adminList, { emailVerified: true, ...me } as unknown as UserResponse];
 			}
 			inventoryItems = inventoryRes.items || [];
@@ -1533,7 +1536,7 @@
 					<button type="button" class="btn primary" onclick={() => (showWalkInModal = true)}><Plus size={16} />Process walk-in</button>
 				{/if}
 			{:else if activeTab === 'confidential'}
-				{#if !readOnly}
+				{#if canConfidential}
 					<button type="button" class="btn primary" onclick={() => (showConfidentialModal = true)}><Plus size={16} />Log confidential request</button>
 				{/if}
 			{:else if canDonate}
@@ -1613,8 +1616,8 @@
 		{:else}
 			<div class="tw">
 				<table>
-					<colgroup><col style="width:32%" /><col style="width:30%" /><col style="width:14%" /><col style="width:14%" />{#if !readOnly}<col style="width:150px" />{/if}<col style="width:36px" /></colgroup>
-					<thead><tr><th>Requester</th><th>Purpose</th><th>Priority</th><th>Status</th>{#if !readOnly}<th></th>{/if}<th></th></tr></thead>
+					<colgroup><col style="width:32%" /><col style="width:30%" /><col style="width:14%" /><col style="width:14%" />{#if canConfidential}<col style="width:150px" />{/if}<col style="width:36px" /></colgroup>
+					<thead><tr><th>Requester</th><th>Purpose</th><th>Priority</th><th>Status</th>{#if canConfidential}<th></th>{/if}<th></th></tr></thead>
 					<tbody>
 						{#each pagedConfidential as req (req.id)}
 							<tr class="r" tabindex="0" onclick={() => (detailConfidentialId = req.id)} onkeydown={(e) => rowKeydown(e, () => (detailConfidentialId = req.id))}>
@@ -1622,7 +1625,7 @@
 								<td data-l="Purpose"><span class="b">{req.purpose}</span><span class="s">Due {fmtDate(req.returnDate)}</span></td>
 								<td data-l="Priority"><span class="badge {PRIORITY_TONE[req.priority]}">{req.priority}</span></td>
 								<td data-l="Status"><span class="badge {CONF_TONE[req.status]}">{CONF_TEXT[req.status]}</span></td>
-								{#if !readOnly}<td class="rowact">{#if CONF_NEXT[req.status]}<button type="button" class="btn sm" onclick={(e) => { e.stopPropagation(); void transitionConfidential(req, CONF_NEXT[req.status]!.to); }}>{CONF_NEXT[req.status]!.label}</button>{/if}</td>{/if}
+								{#if canConfidential}<td class="rowact">{#if CONF_NEXT[req.status]}<button type="button" class="btn sm" onclick={(e) => { e.stopPropagation(); void transitionConfidential(req, CONF_NEXT[req.status]!.to); }}>{CONF_NEXT[req.status]!.label}</button>{/if}</td>{/if}
 								<td class="chev"><ChevronRight size={16} /></td>
 							</tr>
 						{/each}
@@ -2036,7 +2039,7 @@
 		{#if req.notes}<section><h4>Notes</h4><p class="pnote" style="white-space:pre-line">{req.notes}</p></section>{/if}
 	{/if}
 	{#snippet footer()}
-		{#if detailConfidential && !readOnly && CONF_NEXT[detailConfidential.status]}
+		{#if detailConfidential && canConfidential && CONF_NEXT[detailConfidential.status]}
 			{@const req = detailConfidential}
 			<button type="button" class="btn primary" onclick={() => transitionConfidential(req, CONF_NEXT[req.status]!.to)}>{CONF_NEXT[req.status]!.label}</button>
 		{/if}
