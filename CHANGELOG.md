@@ -4,6 +4,19 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.5] - 2026-12-19
+
+### Added
+- Admins record and return walk-ins from Walk-ins (Process walk-in,
+  Return, Process return) and from the dashboard's Process walk-in
+  shortcut. The confidential and donation tabs stay view-only for them.
+- Walk-in details show who lent the equipment and who checked the
+  return, each with their role.
+
+### Changed
+- Request timelines name an admin or superadmin who did a step with
+  their role, e.g. "Ana Reyes (Admin)".
+
 ## [2.0.4] - 2026-12-19
 
 ### Changed
