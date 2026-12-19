@@ -53,7 +53,7 @@ export function canDo(role: StaffRole, action: ActionKey): boolean {
 	switch (action) {
 		case 'approve':
 		case 'decline':
-			return role === 'instructor' || role === 'superadmin';
+			return role === 'instructor' || role === 'admin' || role === 'superadmin';
 		case 'cancel':
 		case 'missing':
 			return role === 'superadmin';
