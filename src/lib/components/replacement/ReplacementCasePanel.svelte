@@ -105,7 +105,7 @@
 				<span class="rc-hb"><span class="badge {c.type === 'missing' ? 't-red' : 't-amber'}">{typeWord(c)}</span><span class="badge {s.badge}">{s.text}</span></span>
 			</div>
 			<div class="rc-ph">
-				<div class="rc-type">Replacement case · <RecordLink kind="request" id={c.borrowRequestId} label="Open {reqCode(c)}">{reqCode(c)}</RecordLink></div>
+				<div class="rc-type">Replacement case{c.source === 'walk_in' ? ' · walk-in' : ''} · <RecordLink kind="request" id={c.borrowRequestId} label="Open {reqCode(c)}">{reqCode(c)}</RecordLink></div>
 				<h2><RecordLink kind="equipment" id={c.itemId} label="See the details of {eqName(c)}">{eqName(c)}</RecordLink>{#if eqSize(c)}{' '}<span class="rc-sz">{eqSize(c)}</span>{/if}</h2>
 				<p class="rc-what">{plural(lost(c), 'piece')} {c.type}.{#if c.incidentNotes}{' '}{c.incidentNotes}{/if}</p>
 			</div>
@@ -141,7 +141,7 @@
 				<div class="rc-ppl">
 					<div>
 						<PersonAvatar name={c.studentName} photoUrl={c.studentProfilePhotoUrl} size={40} personId={c.studentId} />
-						<span><small>Student</small><b><RecordLink kind="person" id={c.studentId} label="Open {c.studentName}">{c.studentName}</RecordLink></b><em>{c.studentNumber || c.studentEmail || ''}</em></span>
+						<span><small>{c.studentId ? 'Student' : 'Walk-in borrower'}</small><b><RecordLink kind="person" id={c.studentId} label="Open {c.studentName}">{c.studentName}</RecordLink></b><em>{c.studentNumber || c.studentEmail || ''}</em></span>
 					</div>
 					<div>
 						<span class="av rc-avi">{initials(c.instructorName || c.className)}</span>
@@ -178,13 +178,13 @@
 		{#if readOnly}
 			<div class="rc-pf">
 				<button type="button" class="btn" onclick={onclose}>Close</button>
-				{#if requestsHref}<a class="btn" href={requestsHref}>Open in Requests<ChevronRight size={15} /></a>{/if}
+				{#if requestsHref && c.borrowRequestId}<a class="btn" href={requestsHref}>Open in Requests<ChevronRight size={15} /></a>{/if}
 			</div>
 		{:else if settled(c)}
 			<div class="rc-pf"><button type="button" class="btn" onclick={onclose}>Close</button></div>
 		{:else}
 			<div class="rc-pf">
-				<button type="button" class="btn" onclick={() => (dialog = 'ping')}><Send size={15} />Ping {firstName(c)}</button>
+				{#if c.studentId}<button type="button" class="btn" onclick={() => (dialog = 'ping')}><Send size={15} />Ping {firstName(c)}</button>{/if}
 				{#if canReceive}<button type="button" class="btn primary" onclick={() => (dialog = 'got')}><Check size={15} />Record pieces received</button>{/if}
 			</div>
 			{#if !canReceive}<p class="rc-fnote">The custodian records the pieces when they reach the lab desk.</p>{/if}

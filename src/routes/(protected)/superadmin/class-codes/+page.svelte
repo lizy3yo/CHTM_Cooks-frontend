@@ -452,7 +452,7 @@
 		restore: () => ({ title: 'Restore this class?', text: 'It comes back to the active list with its students and instructors.', ok: 'Restore' }),
 		remove: (c: ClassCodeResponse) => ({
 			title: `Remove ${label(c)} for good?`,
-			text: 'The class, its enrollments and its borrow requests are deleted. This cannot be undone. Archive it instead to keep the history.',
+			text: 'The class and its enrollments are deleted. This cannot be undone. A class with borrow requests cannot be removed; archive it instead.',
 			ok: 'Remove permanently'
 		})
 	};

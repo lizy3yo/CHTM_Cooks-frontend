@@ -538,7 +538,7 @@ export function buildHoldView(
 ): TrackerView {
 	const mine = record ? owed.filter((o) => o.borrowRequestId === record.id) : owed;
 	const list = mine.length ? mine : owed;
-	const code = record ? requestCode(record.id) : list[0] ? requestCode(list[0].borrowRequestId) : 'Your request';
+	const code = record ? requestCode(record.id) : list[0] ? list[0].requestCode || requestCode(list[0].borrowRequestId ?? '') : 'Your request';
 	const dues = list.map((o) => o.dueDate).filter(Boolean).sort();
 	const due = dues[0] ?? null;
 	const dueDay = due ? dayLabel(due, false) : '';

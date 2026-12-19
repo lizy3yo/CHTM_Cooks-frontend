@@ -59,13 +59,24 @@
 
 	// ─── PROPS ───────────────────────────────────────────────────────────────
 	// Shared by instructor, custodian, admin and superadmin.
-	// readOnly hides every create/process action (admin is view-only).
+	// readOnly hides every create/process action. manageWalkIns turns the
+	// walk-in ones (record and return) back on for a read-only role: admins
+	// record and return walk-ins but only view the other tabs.
 	interface Props {
 		role: 'instructor' | 'custodian' | 'admin' | 'superadmin';
 		readOnly?: boolean;
+		manageWalkIns?: boolean;
 	}
 
-	let { role, readOnly = false }: Props = $props();
+	let { role, readOnly = false, manageWalkIns = false }: Props = $props();
+	const canWalkIn = $derived(!readOnly || manageWalkIns);
+
+	/** A staff name with their role, e.g. "Ana Reyes (Admin)". */
+	const STAFF_ROLE: Record<string, string> = { custodian: 'Custodian', instructor: 'Instructor', admin: 'Admin', superadmin: 'Superadmin' };
+	function staffLabel(name?: string | null, role?: string | null): string {
+		if (!name) return '';
+		return role && STAFF_ROLE[role] ? `${name} (${STAFF_ROLE[role]})` : name;
+	}
 
 	const roleLabel = $derived(
 		{ instructor: 'Instructor', custodian: 'Custodian', admin: 'Admin', superadmin: 'Superadmin' }[role]
@@ -103,7 +114,7 @@
 	const saved = recallView<{
 		activeTab: 'walk-in' | 'confidential' | 'donations';
 		walkInSearchQuery: string;
-		walkInStatusFilter: 'all' | 'borrowed' | 'returned' | 'missing';
+		walkInStatusFilter: 'all' | 'borrowed' | 'returned' | 'missing' | 'resolved';
 		walkInPersonFilter: string;
 		confidentialSearchQuery: string;
 		confidentialStatusFilter: 'all' | 'preparing' | 'dispatched' | 'resolved';
@@ -147,7 +158,7 @@
 
 	// Filters
 	let walkInSearchQuery = $state(saved.walkInSearchQuery ?? '');
-	let walkInStatusFilter = $state<'all' | 'borrowed' | 'returned' | 'missing'>(saved.walkInStatusFilter ?? 'all');
+	let walkInStatusFilter = $state<'all' | 'borrowed' | 'returned' | 'missing' | 'resolved'>(saved.walkInStatusFilter ?? 'all');
 	let walkInPersonFilter = $state<string>(saved.walkInPersonFilter ?? ''); // '' = all people, otherwise a studentId
 	let confidentialSearchQuery = $state(saved.confidentialSearchQuery ?? '');
 	let confidentialStatusFilter = $state<'all' | 'preparing' | 'dispatched' | 'resolved'>(
@@ -773,7 +784,7 @@
 	const CONF_COLS_READONLY = ['w-[5%]', 'w-[23%]', 'w-[24%]', 'w-[20%]', 'w-[14%]', 'w-[14%]'];
 	const DONATION_COLS = ['w-[5%]', 'w-[16%]', 'w-[19%]', 'w-[19%]', 'w-[9%]', 'w-[13%]', 'w-[19%]'];
 
-	const walkInCols = $derived(readOnly ? WALKIN_COLS_READONLY : WALKIN_COLS);
+	const walkInCols = $derived(canWalkIn ? WALKIN_COLS : WALKIN_COLS_READONLY);
 	const confCols = $derived(readOnly ? CONF_COLS_READONLY : CONF_COLS);
 
 	// Row numbers keep counting across pages (page 2 starts at 11).
@@ -849,7 +860,7 @@
 	// ─── INITIALIZATION ──────────────────────────────────────────────────────
 	onMount(async () => {
 		// The dashboard's "Process walk-in" button links here with ?new=walkin.
-		if (!readOnly && new URLSearchParams(window.location.search).get('new') === 'walkin') {
+		if (canWalkIn && new URLSearchParams(window.location.search).get('new') === 'walkin') {
 			showWalkInModal = true;
 			history.replaceState(history.state, '', window.location.pathname);
 		}
@@ -859,7 +870,7 @@
 
 		// 2. Lists the create/process forms need, in the background.
 		//    View-only roles never open those forms, so they skip this.
-		if (!readOnly) await loadFormReferences();
+		if (canWalkIn) await loadFormReferences();
 	});
 
 	// Live updates: a walk-in recorded or returned by someone else, or a
@@ -1184,7 +1195,7 @@
 			}
 
 			// Refresh the local inventory list used by the checkout form.
-			if (!readOnly) {
+			if (canWalkIn) {
 				inventoryItemsAPI
 					.getAll({ limit: 100 })
 					.then((res) => (inventoryItems = res.items || []))
@@ -1432,10 +1443,11 @@
 
 	// ─── REDESIGN SCREEN HELPERS ─────────────────────────────────────────────
 	const donationCategoryNames = $derived([...new Set([...categoriesList.map((c) => c.name), 'Kitchen Equipment', 'Kitchen Appliances', 'Utensils', 'Bakeware', 'Cookware', 'Glassware', 'Tableware', 'General'])]);
-	type WalkState = 'overdue' | 'borrowed' | 'returned' | 'issues';
+	type WalkState = 'overdue' | 'borrowed' | 'returned' | 'issues' | 'resolved';
 	const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 	function walkInState(tx: WalkInTransaction): WalkState {
 		if (tx.status === 'borrowed') return new Date(tx.returnDate) < new Date() ? 'overdue' : 'borrowed';
+		if (tx.status === 'resolved') return 'resolved';
 		return tx.status === 'returned' ? 'returned' : 'issues';
 	}
 	function walkInLate(tx: WalkInTransaction): number {
@@ -1444,9 +1456,9 @@
 		return Math.max(1, Math.round((startOfToday().getTime() - due.getTime()) / 86_400_000));
 	}
 	const walkInOverdue = $derived(walkIns.filter((w) => walkInState(w) === 'overdue').length);
-	const WALK_TEXT: Record<WalkState, string> = { overdue: 'Overdue', borrowed: 'Borrowed', returned: 'Returned', issues: 'Missing or damaged' };
-	const WALK_TONE: Record<WalkState, string> = { overdue: 't-red', borrowed: 't-violet', returned: 't-green', issues: 't-rose' };
-	const WALK_PANEL: Record<WalkState, 'red' | 'violet' | 'green' | 'amber'> = { overdue: 'red', borrowed: 'violet', returned: 'green', issues: 'amber' };
+	const WALK_TEXT: Record<WalkState, string> = { overdue: 'Overdue', borrowed: 'Borrowed', returned: 'Returned', issues: 'Missing or damaged', resolved: 'Resolved' };
+	const WALK_TONE: Record<WalkState, string> = { overdue: 't-red', borrowed: 't-violet', returned: 't-green', issues: 't-rose', resolved: 't-green' };
+	const WALK_PANEL: Record<WalkState, 'red' | 'violet' | 'green' | 'amber'> = { overdue: 'red', borrowed: 'violet', returned: 'green', issues: 'amber', resolved: 'green' };
 	const INSP_TEXT = { good: 'Good', damaged: 'Damaged', missing: 'Missing' } as const;
 	const INSP_TONE = { good: 't-green', damaged: 't-amber', missing: 't-red' } as const;
 	const CONF_TEXT: Record<ConfidentialRequest['status'], string> = { preparing: 'Preparing', prepared: 'Ready', dispatched: 'Dispatched', resolved: 'Resolved' };
@@ -1513,10 +1525,12 @@
 			{#if activeTab === 'walk-in'}
 				<button type="button" class="btn" title="Download the list as a spreadsheet" onclick={exportWalkIns}><Download size={16} />Export</button>
 			{/if}
-			{#if !readOnly}
-				{#if activeTab === 'walk-in'}
+			{#if activeTab === 'walk-in'}
+				{#if canWalkIn}
 					<button type="button" class="btn primary" onclick={() => (showWalkInModal = true)}><Plus size={16} />Process walk-in</button>
-				{:else if activeTab === 'confidential'}
+				{/if}
+			{:else if !readOnly}
+				{#if activeTab === 'confidential'}
 					<button type="button" class="btn primary" onclick={() => (showConfidentialModal = true)}><Plus size={16} />Log confidential request</button>
 				{:else}
 					<button type="button" class="btn" onclick={() => (showDonationImport = true)}><Upload size={16} />Import donations</button>
@@ -1551,6 +1565,7 @@
 				<option value="borrowed">Borrowed (out)</option>
 				<option value="returned">Returned (cleared)</option>
 				<option value="missing">Issues (missing or damaged)</option>
+				<option value="resolved">Resolved (all replaced)</option>
 			</select>
 		</div>
 		{#if showWalkInSkeleton}
@@ -1560,8 +1575,8 @@
 		{:else}
 			<div class="tw">
 				<table>
-					<colgroup><col style="width:18%" /><col style="width:36%" /><col style="width:20%" /><col style="width:14%" />{#if !readOnly}<col style="width:130px" />{/if}<col style="width:36px" /></colgroup>
-					<thead><tr><th>Walk-in</th><th>Borrower</th><th>Due back</th><th>Status</th>{#if !readOnly}<th></th>{/if}<th></th></tr></thead>
+					<colgroup><col style="width:18%" /><col style="width:36%" /><col style="width:20%" /><col style="width:14%" />{#if canWalkIn}<col style="width:130px" />{/if}<col style="width:36px" /></colgroup>
+					<thead><tr><th>Walk-in</th><th>Borrower</th><th>Due back</th><th>Status</th>{#if canWalkIn}<th></th>{/if}<th></th></tr></thead>
 					<tbody>
 						{#each pagedWalkIns as tx (tx.id)}
 							{@const st = walkInState(tx)}
@@ -1571,7 +1586,7 @@
 								<td data-l="Borrower"><div class="who"><PersonAvatar name={tx.studentName} photoUrl={tx.studentPhotoUrl} size={32} personId={tx.studentUserId} /><div><span class="b">{#if tx.studentUserId}<RecordLink kind="person" id={tx.studentUserId} label="See {tx.studentName}'s details">{tx.studentName}</RecordLink>{:else}{tx.studentName}{/if}</span><span class="s">{whoLine(tx)}</span></div></div></td>
 								<td data-l="Due back">{fmtDate(tx.returnDate)}{#if late}<span class="s c-red b">{late} {late === 1 ? 'day' : 'days'} overdue</span>{:else}<span class="s">{tx.items.length} equipment · {tx.items.reduce((a, i) => a + i.quantity, 0)} pieces</span>{/if}</td>
 								<td data-l="Status"><span class="badge {WALK_TONE[st]}">{WALK_TEXT[st]}</span></td>
-								{#if !readOnly}<td class="rowact">{#if tx.status === 'borrowed'}<button type="button" class="btn sm {st === 'overdue' ? 'primary' : ''}" onclick={(e) => { e.stopPropagation(); openReturnModal(tx); }}>Return</button>{/if}</td>{/if}
+								{#if canWalkIn}<td class="rowact">{#if tx.status === 'borrowed'}<button type="button" class="btn sm {st === 'overdue' ? 'primary' : ''}" onclick={(e) => { e.stopPropagation(); openReturnModal(tx); }}>Return</button>{/if}</td>{/if}
 								<td class="chev"><ChevronRight size={16} /></td>
 							</tr>
 						{/each}
@@ -1955,7 +1970,8 @@
 			<h4>Checkout</h4>
 			<dl class="pfacts">
 				<div><dt>Borrower</dt><dd><span class="pchip"><PersonAvatar name={tx.studentName} photoUrl={tx.studentPhotoUrl} size={22} personId={tx.studentUserId} /><span class="pct"><b>{#if tx.studentUserId}<RecordLink kind="person" id={tx.studentUserId} label="See {tx.studentName}'s details">{tx.studentName}</RecordLink>{:else}{tx.studentName}{/if}</b><small>{isRegisteredBorrower(tx) ? 'Student' : 'Guest'}</small></span></span></dd></div>
-				<div><dt>Lent by</dt><dd>{tx.recordedBy || '—'}</dd></div>
+				<div><dt>Lent by</dt><dd>{staffLabel(tx.recordedBy, tx.recordedByRole) || '—'}</dd></div>
+				{#if tx.returnedBy}<div><dt>Return checked by</dt><dd>{staffLabel(tx.returnedBy, tx.returnedByRole)}</dd></div>{/if}
 				<div><dt>Lent on</dt><dd>{fmtDateTime(tx.borrowDate)}</dd></div>
 				<div><dt>Return by</dt><dd class={late ? 'c-red' : ''}>{fmtDate(tx.returnDate)}</dd></div>
 				<div><dt>Where it is used</dt><dd>{tx.usageLocation === 'outdoor' ? 'Outside the school' : 'Inside the school or lab'}</dd></div>
@@ -1965,15 +1981,15 @@
 		<section>
 			<h4>Steps</h4>
 			<ol class="steps">
-				<li class="done"><span class="sd"></span><div><b>Lent at the desk</b><span>{tx.recordedBy || ''}</span><small>{fmtDateTime(tx.borrowDate)}</small></div></li>
-				<li class={st === 'returned' || st === 'issues' ? (st === 'issues' ? 'bad' : 'done') : st === 'overdue' ? 'bad' : 'todo'}><span class="sd"></span><div><b>Returned and checked</b><span class={st === 'overdue' ? 'c-red' : ''}>{st === 'overdue' ? `Not returned · ${late} ${late === 1 ? 'day' : 'days'} overdue` : st === 'borrowed' ? 'Not yet' : st === 'issues' ? 'Some equipment missing or damaged' : 'Everything back'}</span>{#if tx.returnedAt}<small>{fmtDateTime(tx.returnedAt)}</small>{/if}</div></li>
+				<li class="done"><span class="sd"></span><div><b>Lent at the desk</b><span>{staffLabel(tx.recordedBy, tx.recordedByRole)}</span><small>{fmtDateTime(tx.borrowDate)}</small></div></li>
+				<li class={st === 'returned' || st === 'resolved' || st === 'issues' ? (st === 'issues' ? 'bad' : 'done') : st === 'overdue' ? 'bad' : 'todo'}><span class="sd"></span><div><b>Returned and checked</b><span class={st === 'overdue' ? 'c-red' : ''}>{st === 'overdue' ? `Not returned · ${late} ${late === 1 ? 'day' : 'days'} overdue` : st === 'borrowed' ? 'Not yet' : st === 'issues' ? 'Some equipment missing or damaged' : st === 'resolved' ? 'Missing or damaged equipment all replaced' : 'Everything back'}{tx.returnedBy ? ` · ${staffLabel(tx.returnedBy, tx.returnedByRole)}` : ''}</span>{#if tx.returnedAt}<small>{fmtDateTime(tx.returnedAt)}</small>{/if}</div></li>
 			</ol>
 		</section>
 		{#if tx.purpose}<section><h4>Purpose</h4><p class="pnote">{tx.purpose}</p></section>{/if}
 		{#if tx.notes}<section><h4>Notes</h4><p class="pnote" style="white-space:pre-line">{tx.notes}</p></section>{/if}
 	{/if}
 	{#snippet footer()}
-		{#if detailWalkIn && !readOnly && detailWalkIn.status === 'borrowed'}
+		{#if detailWalkIn && canWalkIn && detailWalkIn.status === 'borrowed'}
 			{@const tx = detailWalkIn}
 			<button type="button" class="btn primary" onclick={() => openReturnModal(tx)}><RotateCcw size={15} />Process return</button>
 		{/if}

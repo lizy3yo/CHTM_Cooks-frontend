@@ -44,11 +44,16 @@ export interface WalkInTransactionRecord {
 	borrowDate: string;
 	returnDate: string;
 	items: WalkInTransactionItem[];
-	status: 'borrowed' | 'returned' | 'missing';
+	/** 'resolved': returned with losses, and every piece owed was replaced. */
+	status: 'borrowed' | 'returned' | 'missing' | 'resolved';
 	returnedAt?: string | null;
 	notes?: string | null;
 	/** Name of the staff member who recorded the walk-in. */
 	recordedBy?: string | null;
+	recordedByRole?: string | null;
+	/** Name of the staff member who processed the return (null before it, or for older returns). */
+	returnedBy?: string | null;
+	returnedByRole?: string | null;
 	createdAt: string;
 }
 

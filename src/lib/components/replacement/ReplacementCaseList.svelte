@@ -142,7 +142,7 @@
 					<span class="rc-val"><b>{price(c) !== null ? peso((price(c) as number) * owe(c)) : '—'}</b><small>{price(c) !== null ? `${peso(price(c))} a piece` : 'No price on file'}</small></span>
 					<span class="rc-due"><span class="badge {s.badge}">{s.text}</span>{#if !settled(c) && pingCount(c)}<small>Pinged {plural(pingCount(c), 'time')}</small>{/if}</span>
 					<span class="rc-go">
-						{#if !settled(c)}<button type="button" class="btn sm" onclick={(e) => (e.stopPropagation(), (pingId = c.id))}><Send size={14} />Ping</button>{/if}
+						{#if !settled(c) && c.studentId}<button type="button" class="btn sm" onclick={(e) => (e.stopPropagation(), (pingId = c.id))}><Send size={14} />Ping</button>{/if}
 						<ChevronRight size={16} />
 					</span>
 				</div>

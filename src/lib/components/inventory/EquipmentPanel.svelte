@@ -167,7 +167,7 @@
 	const caseLines = $derived.by((): CaseLine[] => {
 		const out: CaseLine[] = [];
 		for (const o of obligations) {
-			const code = o.requestCode || reqCode(o.borrowRequestId);
+			const code = o.requestCode || reqCode(o.borrowRequestId ?? '');
 			const owe = o.amount ?? o.quantity;
 			for (const e of o.events ?? []) {
 				const who = e.actorName ? `${e.actorName}${e.actorRole ? ` · ${roleWord(e.actorRole)}` : ''}` : 'System';
@@ -426,9 +426,10 @@
 			return owedOpen.map((o) => ({
 				key: 'o' + o.id,
 				name: o.studentName || 'Student',
-				small: `${reqCode(o.borrowRequestId)} · reported ${short(o.incidentDate || o.createdAt)} · ${plural(stillOwed(o), 'piece')} to replace${o.amountPaid ? ` (${o.amountPaid} replaced)` : ''}`,
+				small: `${o.requestCode || reqCode(o.borrowRequestId ?? '')} · reported ${short(o.incidentDate || o.createdAt)} · ${plural(stillOwed(o), 'piece')} to replace${o.amountPaid ? ` (${o.amountPaid} replaced)` : ''}`,
 				status: o.type,
-				href: `${basePath}/requests?requestId=${o.borrowRequestId}`,
+				// A walk-in case has no request: it links to the walk-ins.
+				href: o.borrowRequestId ? `${basePath}/requests?requestId=${o.borrowRequestId}` : `${basePath}/transactions`,
 				open: { kind: 'case' as const, id: String(o.id) },
 				personId: o.studentId ? String(o.studentId) : null,
 				face: o.studentProfilePhotoUrl ?? null

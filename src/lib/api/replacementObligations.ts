@@ -33,7 +33,11 @@ export interface ReplacementCaseEvent {
 
 export interface ReplacementObligation {
 	id: string;
-	borrowRequestId: string;
+	/** 'walk_in' when the case came from a walk-in (no request behind it). */
+	source?: 'request' | 'walk_in';
+	borrowRequestId: string | null;
+	walkInId?: string | null;
+	/** The request number, or the walk-in reference for a walk-in case. */
 	requestCode?: string;
 	studentNumber?: string | null;
 	className?: string | null;
@@ -49,7 +53,8 @@ export interface ReplacementObligation {
 	pingCount?: number;
 	lastPingAt?: string | null;
 	events?: ReplacementCaseEvent[];
-	studentId: string;
+	/** Null for a walk-in guest with no account. */
+	studentId: string | null;
 	studentName?: string;
 	studentEmail?: string;
 	studentProfilePhotoUrl?: string;
