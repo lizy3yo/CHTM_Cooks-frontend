@@ -22,6 +22,8 @@ export const adminSeeds: RoleSeeds = {
 		},
 		'/(protected)/admin/notifications': () => [notificationsListUrl(200, 0)],
 		'/(protected)/admin/activity-logs': ACTIVITY_LOG,
+		// Support inbox: the desk's ticket list (raw fetch in SupportInbox).
+		'/(protected)/admin/support': () => ['/api/support'],
 		'/(protected)/admin/account/profile': () => [profileUrl()]
 	}
 };

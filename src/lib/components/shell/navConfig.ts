@@ -115,6 +115,10 @@ export const NAV: Record<ShellRole, RoleNav> = {
 					{ name: 'Walk-ins', href: '/admin/transactions', icon: I.ArrowLeftRight },
 					{ name: 'Reports', href: '/admin/analytics', icon: I.ChartColumn }
 				]
+			},
+			{
+				title: 'System',
+				items: [{ name: 'Support inbox', href: '/admin/support', icon: I.LifeBuoy }]
 			}
 		],
 		bar: [
