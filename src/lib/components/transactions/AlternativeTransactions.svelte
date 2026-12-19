@@ -59,17 +59,20 @@
 
 	// ─── PROPS ───────────────────────────────────────────────────────────────
 	// Shared by instructor, custodian, admin and superadmin.
-	// readOnly hides every create/process action. manageWalkIns turns the
-	// walk-in ones (record and return) back on for a read-only role: admins
-	// record and return walk-ins but only view the other tabs.
+	// readOnly hides every create/process action. manageWalkIns and
+	// manageDonations turn those tabs' actions back on for a read-only role:
+	// admins record and return walk-ins and log donations, but only view
+	// confidential requests.
 	interface Props {
 		role: 'instructor' | 'custodian' | 'admin' | 'superadmin';
 		readOnly?: boolean;
 		manageWalkIns?: boolean;
+		manageDonations?: boolean;
 	}
 
-	let { role, readOnly = false, manageWalkIns = false }: Props = $props();
+	let { role, readOnly = false, manageWalkIns = false, manageDonations = false }: Props = $props();
 	const canWalkIn = $derived(!readOnly || manageWalkIns);
+	const canDonate = $derived(!readOnly || manageDonations);
 
 	/** A staff name with their role, e.g. "Ana Reyes (Admin)". */
 	const STAFF_ROLE: Record<string, string> = { custodian: 'Custodian', instructor: 'Instructor', admin: 'Admin', superadmin: 'Superadmin' };
@@ -870,7 +873,7 @@
 
 		// 2. Lists the create/process forms need, in the background.
 		//    View-only roles never open those forms, so they skip this.
-		if (canWalkIn) await loadFormReferences();
+		if (canWalkIn || canDonate) await loadFormReferences();
 	});
 
 	// Live updates: a walk-in recorded or returned by someone else, or a
@@ -1529,14 +1532,14 @@
 				{#if canWalkIn}
 					<button type="button" class="btn primary" onclick={() => (showWalkInModal = true)}><Plus size={16} />Process walk-in</button>
 				{/if}
-			{:else if !readOnly}
-				{#if activeTab === 'confidential'}
+			{:else if activeTab === 'confidential'}
+				{#if !readOnly}
 					<button type="button" class="btn primary" onclick={() => (showConfidentialModal = true)}><Plus size={16} />Log confidential request</button>
-				{:else}
-					<button type="button" class="btn" onclick={() => (showDonationImport = true)}><Upload size={16} />Import donations</button>
-					<button type="button" class="btn" onclick={() => (showDonationModal = true)}><Plus size={16} />Log one donation</button>
-					<button type="button" class="btn primary" onclick={() => (showDeedModal = true)}><FileText size={16} />Log deed of donation</button>
 				{/if}
+			{:else if canDonate}
+				<button type="button" class="btn" onclick={() => (showDonationImport = true)}><Upload size={16} />Import donations</button>
+				<button type="button" class="btn" onclick={() => (showDonationModal = true)}><Plus size={16} />Log one donation</button>
+				<button type="button" class="btn primary" onclick={() => (showDeedModal = true)}><FileText size={16} />Log deed of donation</button>
 			{/if}
 		</div>
 	</div>
@@ -2065,7 +2068,7 @@
 				{/if}
 			</dl>
 		</section>
-		<DonationDeedPanel donation={d} {readOnly} onUpdated={replaceDonation} />
+		<DonationDeedPanel donation={d} readOnly={!canDonate} onUpdated={replaceDonation} />
 		<section><h4>Purpose</h4><p class="pnote">{d.purpose || 'Equipment donation'}</p></section>
 		{#if d.notes}<section><h4>Notes</h4><p class="pnote" style="white-space:pre-line">{d.notes}</p></section>{/if}
 	{/if}
