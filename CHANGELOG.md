@@ -4,6 +4,13 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.7] - 2026-12-19
+
+### Added
+- Admins log confidential requests from Walk-ins and move them along
+  (mark prepared, release, mark returned). They can pick themselves as
+  the requester.
+
 ## [2.0.6] - 2026-12-19
 
 ### Added
