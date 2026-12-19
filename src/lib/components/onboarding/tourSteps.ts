@@ -986,7 +986,7 @@ const admin: TourStep[] = [
 		target: '[data-tour="admin-requests-header"]',
 		placement: 'bottom',
 		title: 'Requests',
-		body: 'Every borrow request from every class, from submitted to returned. Approve or decline the ones under review, and follow where each request is.'
+		body: 'Every borrow request from every class, from submitted to returned. Approve or decline, prepare and hand over the equipment, and check it when it comes back.'
 	},
 	{
 		route: '/admin/requests',

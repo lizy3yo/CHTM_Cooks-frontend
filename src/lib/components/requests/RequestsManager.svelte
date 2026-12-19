@@ -8,7 +8,8 @@
     custodian   prepares, hands over, checks returns, records replacements
     superadmin  everything, including approve, decline and cancel
     instructor  approves and declines (one at a time or several at once)
-    admin       approves and declines any class's requests; sees everything
+    admin       everything the superadmin does here: approve, decline,
+                prepare, hand over, check returns and cancel
 -->
 <script lang="ts">
 	import PersonAvatar from '$lib/components/ui/PersonAvatar.svelte';
@@ -337,7 +338,7 @@
 
 	const EMPTY: Record<Tab, string> = {
 		review: 'No requests waiting for a decision.',
-		todo: role === 'custodian' || role === 'superadmin' ? 'No requests to prepare. Requests approved by instructors appear here.' : 'No requests being prepared.',
+		todo: canDo(role, 'prepare') ? 'No requests to prepare. Requests approved by instructors appear here.' : 'No requests being prepared.',
 		ready: 'No equipment ready for pickup.',
 		out: 'No equipment currently borrowed.',
 		issues: 'No unresolved equipment.',
@@ -347,7 +348,7 @@
 		custodian: 'Start with <b>Being prepared</b>: pack the equipment, then press <b>Ready for pickup</b>. Click any row to see its equipment and every step.',
 		superadmin: 'Each row with a button needs someone: approve, prepare, hand over or check the return. Click any row to see its equipment and every step.',
 		instructor: 'Start with <b>Under review</b>: approve or decline each request. Click any row to see its equipment, purpose and every step.',
-		admin: 'Start with <b>Under review</b>: approve or decline requests from any class. Click any row to see its equipment, purpose and every step.'
+		admin: 'Each row with a button needs someone: approve, prepare, hand over or check the return. Click any row to see its equipment, purpose and every step.'
 	};
 
 	// ── Details panel ────────────────────────────────────────────────────────
@@ -573,7 +574,7 @@
 	<div class="top">
 		<div>
 			<h1 data-tour="{role}-requests-header">Requests</h1>
-			<p class="sub">{role === 'instructor' ? 'Approve or decline requests, and follow the equipment until it is back.' : role === 'admin' ? 'Approve or decline requests from any class, and see where every request is.' : 'Prepare, hand over and receive borrowed equipment.'}</p>
+			<p class="sub">{role === 'instructor' ? 'Approve or decline requests, and follow the equipment until it is back.' : role === 'admin' ? 'Approve or decline requests from any class, prepare and hand over the equipment, and check it when it comes back.' : 'Prepare, hand over and receive borrowed equipment.'}</p>
 		</div>
 		<div class="acts">
 			{#if role === 'admin' || role === 'superadmin'}

@@ -133,7 +133,7 @@ export const NAV: Record<ShellRole, RoleNav> = {
 			{ name: 'Settings', href: '/admin/account/settings' },
 			{ name: 'Activity log', href: '/admin/activity-logs' }
 		],
-		canScan: false
+		canScan: true
 	},
 	superadmin: {
 		title: 'Superadmin',

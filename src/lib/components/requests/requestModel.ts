@@ -55,10 +55,11 @@ export function canDo(role: StaffRole, action: ActionKey): boolean {
 		case 'decline':
 			return role === 'instructor' || role === 'admin' || role === 'superadmin';
 		case 'cancel':
-		case 'missing':
-			return role === 'superadmin';
+			return role === 'admin' || role === 'superadmin';
 		default:
-			return role === 'custodian' || role === 'superadmin';
+			// Storeroom work: prepare, hand over, check returns, mark missing,
+			// record replacements, remind.
+			return role === 'custodian' || role === 'admin' || role === 'superadmin';
 	}
 }
 
