@@ -10,6 +10,8 @@ export type DetailKind = 'equipment' | 'request' | 'case' | 'person';
 export interface DetailEntry {
 	kind: DetailKind;
 	id: string;
+	/** The list open inside the panel, so Back from a record returns to it. */
+	view?: string | null;
 }
 
 let stack = $state<DetailEntry[]>([]);
@@ -25,9 +27,10 @@ export const details = {
 	}
 };
 
-export function openDetails(kind: DetailKind, id: string | number | null | undefined): void {
+/** `view` opens the panel straight on one of its lists. */
+export function openDetails(kind: DetailKind, id: string | number | null | undefined, view: string | null = null): void {
 	if (id === null || id === undefined || id === '') return;
-	const entry = { kind, id: String(id) };
+	const entry: DetailEntry = { kind, id: String(id), view };
 	const top = details.top;
 	if (top && top.kind === entry.kind && top.id === entry.id) return;
 	// Already further down: go back to it instead of stacking a copy.
@@ -39,6 +42,12 @@ export const openEquipment = (id: string | number | null | undefined) => openDet
 export const openRequest = (id: string | number | null | undefined) => openDetails('request', id);
 export const openCase = (id: string | number | null | undefined) => openDetails('case', id);
 export const openPerson = (id: string | number | null | undefined) => openDetails('person', id);
+
+/** Remembers which list is open inside the panel on top. */
+export function rememberView(kind: DetailKind, id: string, view: string | null): void {
+	const top = stack[stack.length - 1];
+	if (top?.kind === kind && top.id === id) top.view = view;
+}
 
 /** Closes the panel on top (back to the one under it). */
 export function closeDetails(): void {

@@ -34,6 +34,7 @@
 	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
 	import PersonAvatar from '$lib/components/ui/PersonAvatar.svelte';
 	import Skeleton from '$lib/components/ui/Skeleton.svelte';
+	import UnderReviewPanel from './parts/UnderReviewPanel.svelte';
 	import { AlertCircle, RefreshCw, Plus, ChevronRight, TriangleAlert, CheckCircle2 } from 'lucide-svelte';
 
 	interface Props {
@@ -47,7 +48,8 @@
 		replacementHref: string;
 		/**
 		 * Where Under Review requests can be viewed. Omit when the role's
-		 * requests page has no Under Review tab; the card is then display-only.
+		 * requests page has no Under Review tab; the card then opens a
+		 * view-only list here.
 		 */
 		reviewHref?: string | null;
 		/** The "Process walk-in" button. Omit for roles that cannot lend at the desk. */
@@ -91,6 +93,7 @@
 	let outFilter = $state<'all' | 'overdue'>('all');
 	let chartAsTable = $state(false);
 	let hoverDay = $state<number | null>(null);
+	let reviewOpen = $state(false);
 
 	const ROWS = 6;
 	const SIDE_ROWS = 5;
@@ -422,7 +425,7 @@
 		<StatBar class="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5" data-tour="{tourPrefix}-dash-kpis">
 			{#each kpis as k, i (k.key)}
 				{@const ch = change(k)}
-				<StatCard label={k.label} value={k.value} tone={k.tone} {loading} href={k.href} class={i === 4 ? 'col-span-2 sm:col-span-1' : ''}>
+				<StatCard label={k.label} value={k.value} tone={k.tone} {loading} href={k.href} onclick={k.key === 'underReview' && !k.href ? () => (reviewOpen = true) : undefined} class={i === 4 ? 'col-span-2 sm:col-span-1' : ''}>
 					{#if loading}
 						<span class="mt-3 block h-7 w-14 animate-pulse rounded-md bg-gray-200 sm:h-8" aria-hidden="true"></span>
 					{:else}
@@ -538,12 +541,17 @@
 					{#each stages as s (s.key)}
 						{@const href = stageHref(s.key)}
 						<li>
-							<svelte:element this={href ? 'a' : 'div'} href={href ?? undefined} class="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm {href ? 'hover:bg-gray-50' : ''}">
+							{#snippet stage()}
 								<i class="h-2.5 w-2.5 shrink-0 rounded-sm" style="background:{s.color}"></i>
 								<span class="flex-1 truncate text-gray-700">{s.label}</span>
 								<b class="text-gray-900 tabular-nums">{s.count}</b>
 								<small class="w-9 text-right text-xs text-gray-400 tabular-nums">{stageTotal ? Math.round((s.count / stageTotal) * 100) : 0}%</small>
-							</svelte:element>
+							{/snippet}
+							{#if href}
+								<a {href} class="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-gray-50">{@render stage()}</a>
+							{:else}
+								<button type="button" class="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-gray-50" onclick={() => (reviewOpen = true)}>{@render stage()}</button>
+							{/if}
 						</li>
 					{/each}
 				</ul>
@@ -760,6 +768,10 @@
 		</section>
 	</div>
 </div>
+
+{#if !reviewHref}
+	<UnderReviewPanel open={reviewOpen} version={overview?.generatedAt} onclose={() => (reviewOpen = false)} />
+{/if}
 
 <style>
 	/* One row height everywhere, so cards side by side line up row for row. */

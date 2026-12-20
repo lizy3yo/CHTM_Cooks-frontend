@@ -399,7 +399,7 @@
 		basePath="/superadmin"
 		tourPrefix="superadmin"
 		analyticsHref="/superadmin/analytics"
-		reviewHref="/superadmin/requests?tab=pending"
+		reviewHref="/superadmin/requests?tab=review"
 		replacementHref="/superadmin/requests?tab=obligations"
 	/>
 </div>
