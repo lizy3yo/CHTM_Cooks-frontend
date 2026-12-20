@@ -139,7 +139,7 @@ html.dark .rd .callout { background: rgba(251, 191, 36, 0.08); border-color: rgb
 .rd .who input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--pink); flex-shrink: 0; cursor: pointer; }
 .rd .empty { padding: 36px 16px; margin: 0; text-align: center; color: var(--muted); }
 .rd .foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 16px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
-.rd .pages { display: flex; align-items: center; gap: 4px; }
+.rd .pages { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .rd .pages button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; min-width: 32px; height: 32px; cursor: pointer; font-size: 12px; display: grid; place-items: center; color: var(--text2); }
 .rd .pages button:hover:not(:disabled) { border-color: var(--line2); background: var(--hover); }
 .rd .pages button:disabled { opacity: 0.4; cursor: default; }
@@ -293,13 +293,20 @@ html.dark .rd .act2.danger:hover:not(:disabled) { border-color: rgba(248, 113, 1
 @media (max-width: 900px) {
 	.rd .tw thead { display: none; }
 	.rd .tw table, .rd .tw tbody, .rd .tw tr, .rd .tw td { display: block; width: 100%; }
-	.rd tr.r { display: grid; grid-template-columns: 1fr 1fr; padding: 8px 36px 8px 0; position: relative; border-bottom: 1px solid var(--line); }
+	.rd tr.r { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 8px 36px 8px 0; position: relative; border-bottom: 1px solid var(--line); }
 	.rd tr.r:last-child { border-bottom: 0; }
 	.rd .tw td { border: 0; padding: 4px 14px; }
 	.rd .tw td:first-child { grid-column: 1 / -1; }
 	.rd .tw td[data-l]:not(:first-child)::before { content: attr(data-l); display: block; font-size: 11px; font-weight: 600; color: var(--muted); }
 	.rd .tw td.chev { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: auto; }
 	.rd .acts { width: 100%; }
+}
+/* small phones: a person's name and details get the whole card width */
+@media (max-width: 479px) {
+	.rd .tw td:has(> .who) { grid-column: 1 / -1; }
+	/* a long email ends in "…" instead of breaking one letter onto a new line */
+	.rd .tw .who > div, .rd .tw .who > span:last-child { min-width: 0; flex: 1; }
+	.rd .tw .who .s { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 
 /* ── dialogs (preview .modal) ── */
@@ -567,6 +574,11 @@ html.dark .rd .nextstep { border-color: rgba(236, 72, 153, 0.3); }
 .rd .faq .fa ul { margin: 6px 0 0; padding-left: 18px; list-style: disc; display: grid; gap: 4px; }
 .rd .faq .fa a { color: var(--pink); }
 .rd .nline .s.nw { display: flex; }
+/* phones: the time moves under the message so the message gets the width */
+@media (max-width: 520px) {
+	.rd .nline { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; row-gap: 4px; align-items: start; padding: 12px 14px; }
+	.rd .nline .s.nw { grid-column: 2; }
+}
 
 /* A row that names a piece of equipment: clicking it opens the equipment details panel. */
 .eqlink { width: 100%; font: inherit; color: inherit; text-align: left; cursor: pointer; transition: background 0.12s, border-color 0.12s; }

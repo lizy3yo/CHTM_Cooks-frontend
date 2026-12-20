@@ -248,6 +248,12 @@
 			font-size: 18px;
 		}
 	}
+	/* Small phones: the score sits above the text so the text gets the full width. */
+	@media (max-width: 379px) {
+		.hero {
+			flex-direction: column;
+		}
+	}
 	@media print {
 		.tabs {
 			display: none;

@@ -2074,6 +2074,10 @@ html.dark .rtable .rsub { color: #9ca3af; }
 	html.dark .rtable tbody tr { border-color: rgba(255,255,255,0.08); }
 	html.dark .rtable td[data-label]::before { color: #9ca3af; }
 }
+/* Small phones: a person's name, number and equipment get the whole card width. */
+@media (max-width: 479px) {
+	.rtable tbody td:has(.rwho) { grid-column: 1 / -1; }
+}
 
 /* Report table footer: a note on the left, pages on the right (as in the preview). */
 .rfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.75rem 1rem; font-size: 0.75rem; color: #4b5563; }

@@ -1326,7 +1326,7 @@
 
 	<!-- Tabs Navigation -->
 	<div class="border-b border-gray-200">
-		<nav class="-mb-px flex" aria-label="Tabs">
+		<nav class="-mb-px flex overflow-x-auto [scrollbar-width:none]" aria-label="Tabs">
 			<button
 				onclick={() => (activeTab = 'donations')}
 				class="flex flex-1 items-center justify-center gap-1.5 border-b-2 px-1 py-3 text-[11px] font-medium whitespace-nowrap transition-colors sm:flex-none sm:px-6 sm:text-sm {activeTab ===
