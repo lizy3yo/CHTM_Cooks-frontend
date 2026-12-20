@@ -4,6 +4,22 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.9] - 2026-12-21
+
+### Added
+- Custodian dashboard: Under review opens a list of the requests waiting
+  for an instructor; a row opens the request. View only.
+- Person panel: every number (approved, handed over, all requests, a
+  student's requests, pieces, returned, missing, not picked up, year and
+  block) opens its list, with status filters.
+- Equipment panel: Category, Type, Size or specification, Last month's
+  count and Donated pieces open the equipment, count changes or donors
+  behind them. Instructors' Inventory boxes do the same.
+- Back from a record returns to the list it was opened from.
+
+### Fixed
+- Superadmin dashboard: Under Review opened the Being prepared tab.
+
 ## [2.0.8] - 2026-12-20
 
 ### Added
