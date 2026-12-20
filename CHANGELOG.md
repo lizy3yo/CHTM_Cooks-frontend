@@ -4,6 +4,28 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.8] - 2026-12-20
+
+### Added
+- Every summary card in Reports is clickable and shows the records behind
+  its number, with a note saying what is shown and a Show all button.
+- On the Reports overview, clicking a status, a day (or week) or a
+  busiest-hours cell opens the requests behind it.
+- All borrowing can be filtered by the Resolved status.
+
+### Changed
+- Lists on phones give a person's name and details the full card width;
+  long emails end in "…". Notification times sit under the message.
+- Report chart bars, the activity log and the rules page's trust score
+  get more room on phones.
+
+### Fixed
+- Settings > Text size: the size buttons and the sample no longer run off
+  the screen on phones.
+- Page-number buttons wrap on small phones instead of being cut off.
+- Requests per day and Busiest days and hours show Philippine time (needs
+  backend 2.0.8). Weeks start on Monday.
+
 ## [2.0.7] - 2026-12-19
 
 ### Added
