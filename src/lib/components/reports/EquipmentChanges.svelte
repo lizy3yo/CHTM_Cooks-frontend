@@ -6,6 +6,7 @@
 	 */
 	import StatBar from '$lib/components/ui/StatBar.svelte';
 	import StatCard from '$lib/components/ui/StatCard.svelte';
+	import FocusNote from './FocusNote.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import { inventoryItemsAPI, type StockMovement } from '$lib/api/inventory';
 	import { inventoryReportsAPI, type InventoryVarianceReport } from '$lib/api/inventoryReports';
@@ -88,6 +89,24 @@
 
 	let query = $state('');
 	let group = $state('all');
+	/** Set by a clicked summary card: only the changes behind its number. */
+	let focus = $state<'' | 'added' | 'removed' | 'disposal'>('');
+	const FOCUS_LABEL = { added: 'changes that added pieces', removed: 'changes that removed pieces', disposal: 'pieces written off' } as const;
+	/** Same rules as the card numbers below. */
+	const inFocus = (m: StockMovement) =>
+		!focus ||
+		(!BORROW_TYPES.includes(m.type) &&
+			(focus === 'added'
+				? m.change > 0 && m.type !== 'repair_return'
+				: focus === 'removed'
+					? m.change < 0 && m.type !== 'repair_out' && m.type !== 'disposal'
+					: m.type === 'disposal'));
+	function pick(f: typeof focus) {
+		focus = focus === f ? '' : f;
+		if (focus) group = 'all';
+		page = 1;
+	}
+	let countSection = $state<HTMLElement | null>(null);
 	let page = $state(1);
 	const PER_PAGE = 10;
 
@@ -96,6 +115,7 @@
 		const g = GROUPS.find((x) => x.id === group)!;
 		const q = query.trim().toLowerCase();
 		return list.filter((m) => {
+			if (!inFocus(m)) return false;
 			if (g.types.length ? !g.types.includes(m.type) : false) return false;
 			if (!q) return true;
 			return `${m.itemName} ${m.userName ?? ''} ${m.reason ?? ''} ${m.sourceLabel ?? ''} ${m.typeLabel}`.toLowerCase().includes(q);
@@ -205,10 +225,12 @@
 
 <div class="space-y-4">
 	<StatBar class="grid-cols-2 lg:grid-cols-4">
-		<StatCard label="Pieces added" value={added} hint="pieces" loading={!moves} />
-		<StatCard label="Pieces removed" value={removed} loading={!moves} />
-		<StatCard label="Written off" value={writtenOff} tone="critical" hint="pieces" loading={!moves} />
+		<StatCard label="Pieces added" value={added} hint="pieces" loading={!moves} active={focus === 'added'} onclick={() => pick('added')} title="Show the changes that added pieces" />
+		<StatCard label="Pieces removed" value={removed} loading={!moves} active={focus === 'removed'} onclick={() => pick('removed')} title="Show the changes that removed pieces" />
+		<StatCard label="Written off" value={writtenOff} tone="critical" hint="pieces" loading={!moves} active={focus === 'disposal'} onclick={() => pick('disposal')} title="Show what was written off" />
 		<StatCard
+			onclick={() => countSection?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+			title="Go to the monthly count"
 			label="Monthly count difference"
 			value={countDiff > 0 ? `+${countDiff}` : countDiff < 0 ? `−${Math.abs(countDiff)}` : '0'}
 			tone={countDiff ? 'attention' : 'neutral'}
@@ -216,13 +238,15 @@
 		/>
 	</StatBar>
 
+	{#if focus}<FocusNote label={FOCUS_LABEL[focus]} onclear={() => pick('')} />{/if}
+
 	<div class="flex flex-col gap-2 sm:flex-row">
 		<label class="relative flex-1">
 			<span class="sr-only">Search equipment changes</span>
 			<Search size={16} class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-gray-600" />
 			<input type="search" bind:value={query} placeholder="Search equipment, person or reason" class="min-h-10 w-full rounded-lg border border-gray-300 bg-white py-2 pr-3 pl-9 text-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none" />
 		</label>
-		<select bind:value={group} aria-label="Kind of change" class="min-h-10 rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-700 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none">
+		<select bind:value={group} onchange={() => { focus = ''; page = 1; }} aria-label="Kind of change" class="min-h-10 rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-700 focus:border-pink-500 focus:ring-1 focus:ring-pink-500 focus:outline-none">
 			{#each GROUPS as g (g.id)}<option value={g.id}>{g.label}</option>{/each}
 		</select>
 		<button type="button" class={dl} onclick={downloadChanges} disabled={!filtered.length}><Download size={15} />Download</button>
@@ -234,7 +258,7 @@
 		{:else if !moves}
 			<div class="space-y-3 p-5">{#each Array(5) as _}<div class="h-12 animate-pulse rounded-lg bg-gray-100"></div>{/each}</div>
 		{:else if filtered.length === 0}
-			<p class="p-8 text-center text-sm text-gray-600">{query || group !== 'all' ? 'No changes match.' : 'No equipment changes in this period.'}</p>
+			<p class="p-8 text-center text-sm text-gray-600">{focus && !query ? `No ${FOCUS_LABEL[focus]} in this period.` : query || group !== 'all' ? 'No changes match.' : 'No equipment changes in this period.'}</p>
 		{:else}
 			<table class="rtable">
 				<colgroup><col style="width:44%" /><col style="width:24%" /><col style="width:32%" /><col style="width:2.25rem" /></colgroup>
@@ -258,7 +282,7 @@
 		{/if}
 	</div>
 
-	<section class="space-y-2 pt-2">
+	<section class="space-y-2 pt-2 scroll-mt-20" bind:this={countSection}>
 		<div class="flex items-end justify-between gap-3">
 			<div>
 				<h3 class="text-base font-semibold text-gray-900">Monthly count</h3>

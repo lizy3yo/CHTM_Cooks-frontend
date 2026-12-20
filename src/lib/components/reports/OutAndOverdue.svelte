@@ -16,7 +16,8 @@
 	import { formatDate, formatDateTime } from '$lib/utils/dates';
 	import { statusLabel } from '$lib/utils/statusDisplay';
 	import { downloadCsv } from '$lib/utils/csv';
-	import { reportTableUrl, type OutstandingReport, type RegisterRow, type ReportScope } from '$lib/api/reportTables';
+	import { reportTableUrl, type OutFocus, type OutstandingReport, type RegisterRow, type ReportScope } from '$lib/api/reportTables';
+	import FocusNote from './FocusNote.svelte';
 	import { reportTable, itemLine, plural } from './reportTable.svelte';
 	import { Download, ChevronRight } from 'lucide-svelte';
 
@@ -24,15 +25,17 @@
 		scope: ReportScope;
 		refreshKey?: unknown;
 		rangeSlug: string;
+		/** Set by a clicked summary card (here or on Overview): the rows behind it. */
+		focus?: OutFocus;
 	}
-	let { scope, refreshKey = null, rangeSlug }: Props = $props();
+	let { scope, refreshKey = null, rangeSlug, focus = $bindable('') }: Props = $props();
 
 	const report = reportTable<OutstandingReport>(() => reportTableUrl('outstanding', scope), () => refreshKey);
 	const data = $derived(report.data);
 	const s = $derived(data?.summary);
 
 	const PER = 10;
-	let list = $state<'out' | 'late'>('out');
+	let list = $state<'out' | 'late'>(focus === 'overdue' || focus === '' ? 'out' : 'late');
 	let query = $state('');
 	let page = $state(1);
 	let openKey = $state<string | null>(null);
@@ -44,7 +47,27 @@
 	const match = (rows: RegisterRow[]) => (query ? rows.filter((r) => text(r).includes(query.toLowerCase())) : rows);
 	const outRows = $derived(match(data?.out ?? []));
 	const lateRows = $derived(match(data?.late ?? []));
-	const rows = $derived(list === 'out' ? outRows : lateRows);
+	const FOCUS_LABEL: Record<Exclude<OutFocus, ''>, string> = {
+		overdue: 'borrowings past the return date',
+		returned_late: 'borrowings that came back late',
+		missing: 'borrowings with missing pieces',
+		replacement: 'requests with replacement pieces still owed, any date'
+	};
+	const missingOf = (r: RegisterRow) => r.items.reduce((n, i) => n + i.missing, 0);
+	const rows = $derived.by(() => {
+		if (focus === 'replacement') return match(data?.openCases ?? []);
+		if (focus === 'overdue') return outRows.filter((r) => r.status === 'overdue');
+		if (focus === 'returned_late') return lateRows.filter((r) => r.returnedAt);
+		if (focus === 'missing') return lateRows.filter((r) => missingOf(r) > 0);
+		return list === 'out' ? outRows : lateRows;
+	});
+	/** A card click shows its rows in the right list; clicking it again shows the whole list. */
+	function pick(f: OutFocus, inList: 'out' | 'late') {
+		const again = focus === f && list === inList;
+		list = inList;
+		focus = again ? '' : f;
+		page = 1;
+	}
 	const pages = $derived(Math.max(1, Math.ceil(rows.length / PER)));
 	const shown = $derived(rows.slice((Math.min(page, pages) - 1) * PER, Math.min(page, pages) * PER));
 
@@ -94,11 +117,11 @@
 
 <div class="space-y-4">
 	<StatBar class="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
-		<StatCard label="Out right now" value={s?.out ?? 0} hint={s ? plural(s.unitsOut, 'piece') : undefined} loading={!s} />
-		<StatCard label="Overdue right now" value={s?.overdue ?? 0} tone="critical" hint="past the return date" loading={!s} />
-		<StatCard label="Returned late" value={s?.lateReturns ?? 0} tone="attention" hint="in this period" loading={!s} />
-		<StatCard label="Pieces missing" value={s?.missingUnits ?? 0} tone="critical" hint={s?.notReturned ? plural(s.notReturned, 'borrowing') + ' never returned' : 'none reported'} loading={!s} />
-		<StatCard label="Open replacement cases" value={s?.openReplacements ?? 0} tone="attention" loading={!s} />
+		<StatCard label="Out right now" value={s?.out ?? 0} hint={s ? plural(s.unitsOut, 'piece') : undefined} loading={!s} active={list === 'out' && !focus} onclick={() => pick('', 'out')} title="Show everything out right now" />
+		<StatCard label="Overdue right now" value={s?.overdue ?? 0} tone="critical" hint="past the return date" loading={!s} active={focus === 'overdue'} onclick={() => pick('overdue', 'out')} title="Show only what is overdue" />
+		<StatCard label="Returned late" value={s?.lateReturns ?? 0} tone="attention" hint="in this period" loading={!s} active={focus === 'returned_late'} onclick={() => pick('returned_late', 'late')} title="Show the late returns" />
+		<StatCard label="Pieces missing" value={s?.missingUnits ?? 0} tone="critical" hint={s?.notReturned ? plural(s.notReturned, 'borrowing') + ' never returned' : 'none reported'} loading={!s} active={focus === 'missing'} onclick={() => pick('missing', 'late')} title="Show the borrowings with missing pieces" />
+		<StatCard label="Open replacement cases" value={s?.openReplacements ?? 0} tone="attention" hint="any date" loading={!s} active={focus === 'replacement'} onclick={() => pick('replacement', 'late')} title="Show the requests with pieces still owed" />
 	</StatBar>
 
 	{#if report.error && !data}
@@ -108,12 +131,14 @@
 	<ListSwitch
 		label="Which list"
 		value={list}
-		onchange={(v) => { list = v as 'out' | 'late'; page = 1; }}
+		onchange={(v) => { list = v as 'out' | 'late'; focus = ''; page = 1; }}
 		options={[
 			{ id: 'out', label: 'Out right now', count: data ? outRows.length : null },
 			{ id: 'late', label: 'Late and not returned', count: data ? lateRows.length : null }
 		]}
 	/>
+
+	{#if focus}<FocusNote label={FOCUS_LABEL[focus]} onclear={() => pick('', list)} />{/if}
 
 	<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
 		<p class="flex-1 text-sm text-gray-600">
@@ -130,7 +155,7 @@
 			<div class="space-y-3 p-5">{#each Array(4) as _}<div class="h-12 animate-pulse rounded-lg bg-gray-100"></div>{/each}</div>
 		{:else if rows.length === 0}
 			<p class="p-8 text-center text-sm text-gray-600">
-				{query ? `Nothing matches “${query}”. Try another name, number or item.` : list === 'out' ? 'Nothing is out right now. All equipment is back.' : 'No late or unreturned borrowing in this period.'}
+				{query ? `Nothing matches “${query}”. Try another name, number or item.` : focus ? `No ${FOCUS_LABEL[focus]}.` : list === 'out' ? 'Nothing is out right now. All equipment is back.' : 'No late or unreturned borrowing in this period.'}
 			</p>
 		{:else}
 			<table class="rtable">

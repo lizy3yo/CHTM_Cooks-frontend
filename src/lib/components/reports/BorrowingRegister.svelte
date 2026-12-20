@@ -4,6 +4,7 @@
 	 * one row each, with who approved it, who handed it over, when it was due
 	 * and who checked it back in. Click a row for its full timeline.
 	 */
+	import { untrack } from 'svelte';
 	import StatBar from '$lib/components/ui/StatBar.svelte';
 	import RecordLink from '$lib/components/details/RecordLink.svelte';
 	import ReportWho from './ReportWho.svelte';
@@ -13,10 +14,11 @@
 	import { statusBadge, statusLabel } from '$lib/utils/statusDisplay';
 	import { downloadCsv } from '$lib/utils/csv';
 	import { toastStore } from '$lib/stores/toast';
-	import { fetchReportTable, reportTableUrl, type RegisterReport, type RegisterRow, type ReportScope } from '$lib/api/reportTables';
+	import { fetchReportTable, reportTableUrl, type RegisterDrill, type RegisterFocus, type RegisterReport, type RegisterRow, type ReportScope } from '$lib/api/reportTables';
 	import { reportTable, itemLine, plural } from './reportTable.svelte';
 	import ReportPanel, { type PanelDetail } from './ReportPanel.svelte';
 	import { registerDetail } from './registerDetail';
+	import FocusNote from './FocusNote.svelte';
 	import { Search, Download, ChevronRight } from 'lucide-svelte';
 
 	interface Props {
@@ -24,13 +26,22 @@
 		refreshKey?: unknown;
 		/** For download file names, e.g. "2026-10-01-to-2026-10-31". */
 		rangeSlug: string;
+		/** Set by a clicked summary card (here or on Overview): the rows behind it. */
+		focus?: RegisterFocus;
+		/** A card on this page asked for only requests (Overview's "Requests" card). */
+		requestsOnly?: boolean;
+		/** "Overdue right now" counts every borrowing, so it opens Out and overdue. */
+		onOverdue?: () => void;
+		/** A clicked Overview chart row or cell: only the requests behind it. */
+		drill?: RegisterDrill | null;
 	}
-	let { scope, refreshKey = null, rangeSlug }: Props = $props();
+	let { scope, refreshKey = null, rangeSlug, focus = $bindable(''), requestsOnly = false, onOverdue, drill = $bindable(null) }: Props = $props();
 
 	let searchInput = $state('');
 	let search = $state('');
-	let status = $state('all');
-	let kind = $state('all');
+	let status = $state(untrack(() => drill?.status) ?? 'all');
+	// Read once: a card elsewhere opened this list with only requests showing.
+	let kind = $state(untrack(() => requestsOnly || !!drill) ? 'request' : 'all');
 	let sort = $state('newest');
 	let page = $state(1);
 	let open = $state<string | null>(null);
@@ -54,7 +65,42 @@
 		}, 300);
 	}
 
-	const params = $derived({ search, status, kind, sort, page, per_page: 10 });
+	const params = $derived({
+		search, status, kind, sort, page, per_page: 10,
+		...(focus ? { focus } : {}),
+		...(drill?.dayFrom ? { day_from: drill.dayFrom, day_to: drill.dayTo ?? drill.dayFrom } : {}),
+		...(drill?.dow ? { dow: drill.dow, hour: drill.hour } : {})
+	});
+	function clearDrill() {
+		drill = null;
+		status = 'all';
+		kind = 'all';
+		page = 1;
+	}
+
+	const FOCUS_LABEL: Record<Exclude<RegisterFocus, ''>, string> = {
+		borrowed: 'borrowings that were handed over',
+		returned: 'requests that came back',
+		missing: 'borrowings with missing pieces'
+	};
+	/** A card click shows its rows; clicking the same card again shows everything. */
+	function pick(f: RegisterFocus) {
+		focus = focus === f ? '' : f;
+		// The rows must add up to the card, so other filters step aside.
+		if (focus) {
+			drill = null;
+			kind = 'all';
+			status = 'all';
+		}
+		page = 1;
+	}
+	function requestsCard() {
+		kind = kind === 'request' && !focus && !drill ? 'all' : 'request';
+		focus = '';
+		drill = null;
+		status = 'all';
+		page = 1;
+	}
 	const report = reportTable<RegisterReport>(() => reportTableUrl('register', scope, params), () => refreshKey);
 	const data = $derived(report.data);
 	const s = $derived(data?.summary);
@@ -69,6 +115,7 @@
 		['pending_return', 'Return Pending Check'],
 		['returned', 'Returned'],
 		['missing', 'Missing'],
+		['resolved', 'Resolved'],
 		['rejected', 'Declined'],
 		['cancelled', 'Cancelled'],
 		['expired', 'Expired']
@@ -121,12 +168,14 @@
 
 <div class="space-y-4">
 	<StatBar class="grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
-		<StatCard label="Requests in this period" value={s?.requests ?? 0} hint={s?.walkIns ? `+ ${plural(s.walkIns, 'desk walk-in')}` : undefined} loading={!s} />
-		<StatCard label="Items borrowed" value={s?.unitsBorrowed ?? 0} hint="units" loading={!s} />
-		<StatCard label="Returned on time" value={s?.onTimeRate == null ? '—' : `${s.onTimeRate}%`} hint={s ? `${s.returnedOnTime} of ${s.returned} returns` : undefined} loading={!s} />
-		<StatCard label="Overdue right now" value={s?.overdueNow ?? 0} tone="critical" hint="past the return date" loading={!s} />
-		<StatCard label="Missing items" value={s?.missingUnits ?? 0} tone="critical" loading={!s} />
+		<StatCard label="Requests in this period" value={s?.requests ?? 0} hint={s?.walkIns ? `+ ${plural(s.walkIns, 'desk walk-in')}` : undefined} loading={!s} active={kind === 'request' && !focus && !drill} onclick={requestsCard} title="Show only requests" />
+		<StatCard label="Items borrowed" value={s?.unitsBorrowed ?? 0} hint="units" loading={!s} active={focus === 'borrowed'} onclick={() => pick('borrowed')} title="Show the borrowings that were handed over" />
+		<StatCard label="Returned on time" value={s?.onTimeRate == null ? '—' : `${s.onTimeRate}%`} hint={s ? `${s.returnedOnTime} of ${s.returned} returns` : undefined} loading={!s} active={focus === 'returned'} onclick={() => pick('returned')} title="Show the requests that came back" />
+		<StatCard label="Overdue right now" value={s?.overdueNow ?? 0} tone="critical" hint="past the return date" loading={!s} onclick={onOverdue} title="Open Out and overdue" />
+		<StatCard label="Missing items" value={s?.missingUnits ?? 0} tone="critical" hint={s?.missingUnits ? 'not returned' : 'none reported'} loading={!s} active={focus === 'missing'} onclick={() => pick('missing')} title="Show the borrowings with missing pieces" />
 	</StatBar>
+
+	{#if focus}<FocusNote label={FOCUS_LABEL[focus]} onclear={() => pick('')} />{:else if drill}<FocusNote label={drill.label} onclear={clearDrill} />{/if}
 
 	<div class="flex flex-col gap-2 lg:flex-row">
 		<label class="relative flex-1">
@@ -170,7 +219,7 @@
 			</div>
 		{:else if data.rows.length === 0}
 			<p class="p-8 text-center text-sm text-gray-600">
-				{search || status !== 'all' || kind !== 'all' ? 'No borrowing matches. Try another name, number or status.' : 'No borrowing in this period.'}
+				{search || status !== 'all' || kind !== 'all' || focus || drill ? 'No borrowing matches. Try another name, number or status.' : 'No borrowing in this period.'}
 			</p>
 		{:else}
 			<table class="rtable" class:opacity-60={report.loading}>

@@ -19,6 +19,8 @@
 	import { type Case, peso, dTime, roleWord } from '$lib/components/replacement/caseModel';
 	import StatBar from '$lib/components/ui/StatBar.svelte';
 	import StatCard from '$lib/components/ui/StatCard.svelte';
+	import FocusNote from './FocusNote.svelte';
+	import { openReportDetail } from './reportDetail.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import ReportSearch from './ReportSearch.svelte';
 	import ReportPanel, { type PanelDetail } from './ReportPanel.svelte';
@@ -60,6 +62,54 @@
 	let cls = $state('');
 	let ins = $state('');
 	let st = $state<'' | 'open' | 'settled'>('');
+	/** "Replacements received" card: only cases where something came back. */
+	let received = $state(false);
+	function allCases() {
+		seg = 'cases';
+		received = false;
+		st = '';
+		page = 1;
+	}
+	function receivedCard() {
+		const again = seg === 'cases' && received;
+		seg = 'cases';
+		received = !again;
+		page = 1;
+	}
+	/** "Pieces lost or broken": every piece of equipment behind the number. */
+	function lostDetail() {
+		const by = new Map<string, { name: string; picture: string | null; damaged: number; missing: number }>();
+		for (const c of data?.cases ?? []) {
+			const k = String(c.itemId ?? c.itemName);
+			const e = by.get(k) ?? { name: titleCase(c.itemName), picture: c.picture ?? null, damaged: 0, missing: 0 };
+			if (c.type === 'missing') e.missing += lostOf(c);
+			else e.damaged += lostOf(c);
+			by.set(k, e);
+		}
+		const list = [...by.values()].sort((a, b) => b.damaged + b.missing - (a.damaged + a.missing));
+		const total = list.reduce((n, e) => n + e.damaged + e.missing, 0);
+		openReportDetail({
+			title: 'Pieces lost or broken',
+			subtitle: 'In this period, by equipment',
+			stat: { label: 'Pieces', value: String(total), tone: total ? 'bad' : 'good' },
+			fields: [
+				{ label: 'Damaged', value: list.reduce((n, e) => n + e.damaged, 0) },
+				{ label: 'Missing', value: list.reduce((n, e) => n + e.missing, 0) }
+			],
+			sections: [
+				{
+					title: 'Equipment',
+					empty: 'No equipment was returned damaged or missing in this period.',
+					rows: list.map((e) => ({
+						picture: e.picture,
+						title: e.name,
+						subtitle: [e.damaged ? `${e.damaged} damaged` : '', e.missing ? `${e.missing} missing` : ''].filter(Boolean).join(' · '),
+						right: plural(e.damaged + e.missing, 'piece')
+					}))
+				}
+			]
+		});
+	}
 	let page = $state(1);
 	let openId = $state<string | null>(null);
 	let detail = $state.raw<PanelDetail | null>(null);
@@ -71,7 +121,8 @@
 				(!query || [c.student.name, c.student.number, c.student.class, c.instructor, c.itemName, c.reference, c.notes].join(' ').toLowerCase().includes(query.toLowerCase())) &&
 				(!cls || c.student.class === cls) &&
 				(!ins || c.instructor === ins) &&
-				(!st || (st === 'open' ? c.status === 'pending' : c.status !== 'pending'))
+				(!st || (st === 'open' ? c.status === 'pending' : c.status !== 'pending')) &&
+				(!received || receivedOf(c) > 0)
 		)
 	);
 	const changes = $derived(data?.changes ?? []);
@@ -139,10 +190,10 @@
 
 <div class="space-y-4">
 	<StatBar class="grid-cols-2 lg:grid-cols-4">
-		<StatCard label="Cases in this period" value={(s?.damaged ?? 0) + (s?.missing ?? 0)} hint="{s?.missing ?? 0} missing · {s?.damaged ?? 0} damaged" loading={!s} />
-		<StatCard label="Pieces lost or broken" value={(s?.damagedUnits ?? 0) + (s?.missingUnits ?? 0)} tone="critical" hint="taken out of the inventory" loading={!s} />
-		<StatCard label="Replacements received" value={s?.receivedUnits ?? 0} tone="good" hint="added back · {peso(s?.receivedValue ?? 0)}" loading={!s} />
-		<StatCard label="Ratio or price changes" value={s?.changes ?? 0} hint="each one names who" loading={!s} />
+		<StatCard label="Cases in this period" value={(s?.damaged ?? 0) + (s?.missing ?? 0)} hint="{s?.missing ?? 0} missing · {s?.damaged ?? 0} damaged" loading={!s} active={seg === 'cases' && !received && !st} onclick={allCases} title="Show every case" />
+		<StatCard label="Pieces lost or broken" value={(s?.damagedUnits ?? 0) + (s?.missingUnits ?? 0)} tone="critical" hint="taken out of the inventory" loading={!s} onclick={lostDetail} title="See which equipment" />
+		<StatCard label="Replacements received" value={s?.receivedUnits ?? 0} tone="good" hint="added back · {peso(s?.receivedValue ?? 0)}" loading={!s} active={seg === 'cases' && received} onclick={receivedCard} title="Show the cases where pieces came back" />
+		<StatCard label="Ratio or price changes" value={s?.changes ?? 0} hint="each one names who" loading={!s} active={seg === 'changes'} onclick={() => (seg = 'changes')} title="Show the ratio and price changes" />
 	</StatBar>
 
 	<section class="rd space-y-3" style="background:transparent">
@@ -157,6 +208,7 @@
 			</div>
 		</div>
 		{#if seg === 'cases'}
+			{#if received}<FocusNote label="cases where replacement pieces came back" onclear={() => { received = false; page = 1; }} />{/if}
 			<div class="flex flex-col gap-2 lg:flex-row">
 				<ReportSearch class="flex-1" placeholder="Search by student, request or equipment" onsearch={(v) => { query = v; page = 1; }} />
 				<div class="grid grid-cols-2 gap-2 sm:flex">
@@ -172,7 +224,7 @@
 				{:else if !data}
 					<div class="space-y-3 p-5">{#each Array(4) as _}<div class="h-12 animate-pulse rounded-lg bg-gray-100"></div>{/each}</div>
 				{:else if rows.length === 0}
-					<p class="p-8 text-center text-sm text-gray-600">{query || cls || ins || st ? 'Nothing matches. Try another name, class or status.' : 'No damaged or lost equipment in this period.'}</p>
+					<p class="p-8 text-center text-sm text-gray-600">{received && !query && !cls && !ins && !st ? 'No replacement pieces came back in this period.' : query || cls || ins || st ? 'Nothing matches. Try another name, class or status.' : 'No damaged or lost equipment in this period.'}</p>
 				{:else}
 					<table class="rtable">
 						<colgroup><col style="width:13%" /><col style="width:20%" /><col style="width:13%" /><col style="width:22%" /><col style="width:8%" /><col style="width:11%" /><col style="width:13%" /></colgroup>
@@ -239,7 +291,7 @@
 				{:else}
 					<ul class="mt-4 space-y-3">
 						{#each data.topItems as t}
-							<li class="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-3 text-sm" title="{titleCase(t.name)}: {plural(t.units, 'piece')} in {plural(t.cases, 'case')}">
+							<li class="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-3 text-sm" title="{titleCase(t.name)}: {plural(t.units, 'piece')} in {plural(t.cases, 'case')}">
 								<span class="truncate">{titleCase(t.name)}</span>
 								<span class="h-2.5 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-pink-500" style="width:{(t.units / topMax) * 100}%"></span></span>
 								<span class="font-semibold tabular-nums">{t.units}</span>
