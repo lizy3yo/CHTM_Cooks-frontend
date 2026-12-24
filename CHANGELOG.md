@@ -4,6 +4,75 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.10] - 2026-12-24
+
+### Added
+- Pickup and return time are picked on a clock: tap a number or drag the
+  hand. The return offers only the hours after the pickup.
+
+### Changed
+- Students can book only the day after tomorrow or the day after that
+  (needs backend 2.0.10). The rules, terms, welcome tour and landing page
+  say the same.
+- Times are whole hours, from 8:00 AM to 5:00 PM.
+- The day and class cards are side by side at equal width.
+
+## [2.0.9] - 2026-12-21
+
+### Added
+- Custodian dashboard: Under review opens a list of the requests waiting
+  for an instructor; a row opens the request. View only.
+- Person panel: every number (approved, handed over, all requests, a
+  student's requests, pieces, returned, missing, not picked up, year and
+  block) opens its list, with status filters.
+- Equipment panel: Category, Type, Size or specification, Last month's
+  count and Donated pieces open the equipment, count changes or donors
+  behind them. Instructors' Inventory boxes do the same.
+- Back from a record returns to the list it was opened from.
+
+### Fixed
+- Superadmin dashboard: Under Review opened the Being prepared tab.
+
+## [2.0.8] - 2026-12-20
+
+### Added
+- Every summary card in Reports is clickable and shows the records behind
+  its number, with a note saying what is shown and a Show all button.
+- On the Reports overview, clicking a status, a day (or week) or a
+  busiest-hours cell opens the requests behind it.
+- All borrowing can be filtered by the Resolved status.
+
+### Changed
+- Lists on phones give a person's name and details the full card width;
+  long emails end in "…". Notification times sit under the message.
+- Report chart bars, the activity log and the rules page's trust score
+  get more room on phones.
+
+### Fixed
+- Settings > Text size: the size buttons and the sample no longer run off
+  the screen on phones.
+- Page-number buttons wrap on small phones instead of being cut off.
+- Requests per day and Busiest days and hours show Philippine time (needs
+  backend 2.0.8). Weeks start on Monday.
+
+## [2.0.7] - 2026-12-19
+
+### Added
+- Admins log confidential requests from Walk-ins and move them along
+  (mark prepared, release, mark returned). They can pick themselves as
+  the requester.
+
+## [2.0.6] - 2026-12-19
+
+### Added
+- Admins get the Support inbox (System menu), the same page as the
+  superadmin's, now one shared component.
+- Admins do the custodian's request steps (ready for pickup, hand over,
+  check returns, mark missing, record replacements, reminders), cancel
+  requests and scan request slips.
+- Admins log one donation, log a deed of donation, import donations and
+  upload signed deeds. The Confidential tab stays view-only for them.
+
 ## [2.0.5] - 2026-12-19
 
 ### Added

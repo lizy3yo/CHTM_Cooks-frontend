@@ -111,6 +111,8 @@ export interface OutstandingReport {
 	};
 	out: RegisterRow[];
 	late: RegisterRow[];
+	/** Any date: requests whose replacement pieces are still owed. */
+	openCases?: RegisterRow[];
 }
 
 export interface DamageCase {
@@ -297,6 +299,26 @@ const TOPICS: RealtimeTopic[] = [
 ];
 
 const cache = new QueryCache<unknown>({ topics: TOPICS, maxEntries: 80 });
+
+/** What a clicked Borrowing summary card narrows the register to ('' = everything). */
+export type RegisterFocus = '' | 'borrowed' | 'returned' | 'missing';
+/**
+ * A clicked Overview chart row or cell: the requests behind it. `label` says
+ * what the list shows ("requests on Dec 4", "Declined requests").
+ */
+export interface RegisterDrill {
+	label: string;
+	status?: string;
+	/** Days the requests were made (YYYY-MM-DD, inclusive). */
+	dayFrom?: string;
+	dayTo?: string;
+	/** Weekday (1 = Sunday … 7 = Saturday) and hour, as in the heatmap. */
+	dow?: number;
+	hour?: number;
+}
+
+/** What a clicked Out and overdue card narrows the list to ('' = the whole list). */
+export type OutFocus = '' | 'overdue' | 'returned_late' | 'missing' | 'replacement';
 
 export function reportTableUrl(
 	path: 'register' | 'outstanding' | 'damage' | 'people' | 'donations',

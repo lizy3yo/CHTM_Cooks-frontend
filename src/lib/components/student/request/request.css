@@ -16,6 +16,9 @@
 .rqp .form .seg { display: flex; width: 100%; }
 .rqp .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-top: 16px; }
 .rqp .grid2.mt0 { margin-top: 0; }
+/* day and class: two equal cards, one under the other on small screens */
+.rqp .grid2.half { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1023px) { .rqp .grid2.half { grid-template-columns: minmax(0, 1fr); } }
 .rqp .cht { min-width: 0; }
 .rqp .csub { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rqp .card { box-shadow: var(--shadow); }
@@ -123,13 +126,62 @@ html.dark .rqp .dday.bad span { color: #f87171; }
 .rqp .dlater input { font: inherit; padding: 5px 8px; font-size: 12.5px; border: 1px solid var(--line2); border-radius: 10px; background: var(--card); color: var(--text); min-height: 36px; color-scheme: light; }
 html.dark .rqp .dlater input { color-scheme: dark; }
 .rqp .dlater input:focus { outline: 2px solid #f9a8d4; border-color: var(--pink); }
-.rqp .dsel { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0 0; font-size: 13px; color: var(--text2); background: var(--soft); border-radius: 10px; padding: 8px 10px; }
+.rqp .dsel { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; font-size: 13px; color: var(--text2); background: var(--soft); border-radius: 10px; padding: 8px 10px; }
+.rqp .dsel > svg { flex: none; }
 .rqp .dsel.ok > svg { color: #059669; }
 .rqp .dsel.bad { background: #fef2f2; color: #991b1b; }
 .rqp .dsel.warn { background: #fffbeb; color: #92400e; }
 html.dark .rqp .dsel.bad { background: #2a1215; color: #fecaca; }
 html.dark .rqp .dsel.warn { background: #2a1d05; color: #fde68a; }
 .rqp .tnote { display: flex; align-items: center; gap: 5px; margin: 8px 0 0; font-size: 12.5px; color: var(--muted); }
+
+/* pickup and return time (TimeRange) */
+.rqp .dtime { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.rqp .dtime h4 { margin: 0 0 10px; font-size: 14px; font-weight: 700; color: var(--text); }
+.rqp .trfield { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; border: 1px solid var(--line2); border-radius: 14px; background: var(--card); transition: border-color 0.12s, box-shadow 0.12s; }
+.rqp .trfield:hover { border-color: color-mix(in srgb, var(--pink) 40%, var(--line2)); }
+.rqp .trfield.open { border-color: var(--pink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pink) 14%, transparent); }
+.rqp .trside { position: relative; font: inherit; color: inherit; text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 10px 38px 11px 16px; border: 0; background: none; border-radius: 13px; cursor: pointer; min-width: 0; }
+.rqp .trside small { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.rqp .trside b { font-size: 17px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rqp .trside:hover { background: var(--hover); }
+.rqp .trside.on { background: var(--sel); }
+.rqp .trside.on b, .rqp .trside.on small { color: var(--pink); }
+.rqp .trside.bad { box-shadow: inset 0 0 0 1px #dc2626; }
+.rqp .trside:focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
+.rqp .trside .trchev { position: absolute; right: 14px; top: 50%; margin-top: -8px; color: var(--muted); transition: transform 0.15s; }
+.rqp .trside.on .trchev { transform: rotate(180deg); color: var(--pink); }
+.rqp .trarrow { display: grid; place-items: center; width: 30px; color: var(--muted); }
+/* the clock opens inside the card, so it is never cut off */
+.rqp .trpanel { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 18px 26px; margin-top: 10px; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--hover); scroll-margin: 90px; animation: trin 0.14s ease-out; }
+@keyframes trin { from { opacity: 0; transform: translateY(-4px); } }
+.rqp .trface { position: relative; flex: none; width: min(230px, 100%); aspect-ratio: 1; border-radius: 50%; background: var(--card); border: 1px solid var(--line); cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.rqp .trface.dragging { cursor: grabbing; }
+.rqp .trface svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.rqp .trring { fill: none; stroke: color-mix(in srgb, var(--pink) 16%, transparent); stroke-width: 16; stroke-linecap: round; }
+.rqp .trhand { stroke: var(--pink); stroke-width: 1; stroke-linecap: round; }
+.rqp .trdot { fill: var(--pink); }
+.rqp .trnum { position: absolute; width: 16%; aspect-ratio: 1; min-height: 0; padding: 0; transform: translate(-50%, -50%); display: grid; place-items: center; border: 0; border-radius: 50%; background: none; font: inherit; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); cursor: inherit; }
+.rqp .trnum:hover:not(:disabled):not(.on) { background: var(--sel); color: var(--pink); }
+.rqp .trnum:disabled { color: var(--muted); opacity: 0.45; font-weight: 500; cursor: not-allowed; }
+.rqp .trnum.end { opacity: 1; color: var(--pink); font-weight: 700; background: var(--card); box-shadow: 0 0 0 1.5px var(--pink); }
+.rqp .trnum.on { background: var(--pink); color: #fff; }
+.rqp .trnum:focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
+.rqp .trinfo { flex: 1 1 150px; min-width: 0; max-width: 260px; }
+.rqp .trinfo h5 { margin: 0; font-size: 14px; font-weight: 700; color: var(--text); }
+.rqp .trinfo p { margin: 4px 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+@media (max-width: 599px) {
+	.rqp .trpanel { padding: 16px 12px; }
+	.rqp .trinfo { flex-basis: 100%; max-width: none; text-align: center; }
+	.rqp .trinfo .btn { width: 100%; justify-content: center; }
+	.rqp .trside { padding: 10px 26px 11px 12px; }
+	.rqp .trside b { font-size: 15.5px; }
+	.rqp .trside .trchev { right: 8px; }
+	.rqp .trarrow { width: 20px; }
+}
+@media (prefers-reduced-motion: reduce) { .rqp .trpanel { animation: none; } }
+
+.rqp .trange .tnote b { color: var(--text2); font-weight: 600; }
 
 /* QR code */
 .rqp .qrbox { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }

@@ -47,6 +47,13 @@
 		] as { id: PeopleView; label: string }[]
 	);
 
+	/** The switch and the summary cards open the same lists. */
+	function go(v: PeopleView) {
+		page = 1;
+		search = '';
+		onViewChange(v);
+	}
+
 	/** Students search on the server; the shorter lists search here. */
 	let search = $state('');
 	let page = $state(1);
@@ -187,13 +194,13 @@
 </script>
 
 <div class="space-y-4">
-	<ReportSwitch label="People" options={VIEWS} value={view} onchange={(v) => { page = 1; search = ''; onViewChange(v as PeopleView); }} />
+	<ReportSwitch label="People" options={VIEWS} value={view} onchange={(v) => go(v as PeopleView)} />
 
 	<StatBar class="grid-cols-2 {isInstructor ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}">
-		<StatCard label="Students who borrowed" value={ov?.students ?? 0} loading={!ov} />
-		<StatCard label="Classes that borrowed" value={ov?.classes ?? 0} loading={!ov} />
-		<StatCard label="Instructors who approved" value={ov?.instructorsApproved ?? 0} loading={!ov} />
-		{#if !isInstructor}<StatCard label="Custodians active" value={ov?.staffActive ?? 0} loading={!ov} />{/if}
+		<StatCard label="Students who borrowed" value={ov?.students ?? 0} loading={!ov} active={view === 'students'} onclick={() => go('students')} title="Show the students" />
+		<StatCard label="Classes that borrowed" value={ov?.classes ?? 0} loading={!ov} active={view === 'classes'} onclick={() => go('classes')} title="Show the classes" />
+		<StatCard label="Instructors who approved" value={ov?.instructorsApproved ?? 0} loading={!ov} active={view === 'instructors'} onclick={isInstructor ? undefined : () => go('instructors')} title={isInstructor ? undefined : 'Show the instructors'} />
+		{#if !isInstructor}<StatCard label="Custodians active" value={ov?.staffActive ?? 0} loading={!ov} active={view === 'staff'} onclick={() => go('staff')} title="Show the custodians" />{/if}
 	</StatBar>
 
 	<div class="flex flex-col gap-2 sm:flex-row">

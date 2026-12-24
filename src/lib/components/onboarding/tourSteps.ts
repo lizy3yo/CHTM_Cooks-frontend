@@ -198,7 +198,7 @@ const student: TourStep[] = [
 		placement: 'right',
 		advanceOnValueChange: '#borrowDate',
 		title: 'Step 2 — pick your borrow date',
-		body: "Click the date field and choose when you'll borrow the equipment (it must be within the next couple of days). The tour continues once you pick a date."
+		body: "Click the day you'll borrow the equipment: the day after tomorrow or the day after that. The tour continues once you pick a date."
 	},
 	{
 		route: '/student/request',
@@ -986,7 +986,7 @@ const admin: TourStep[] = [
 		target: '[data-tour="admin-requests-header"]',
 		placement: 'bottom',
 		title: 'Requests',
-		body: 'Every borrow request from every class, from submitted to returned. Approve or decline the ones under review, and follow where each request is.'
+		body: 'Every borrow request from every class, from submitted to returned. Approve or decline, prepare and hand over the equipment, and check it when it comes back.'
 	},
 	{
 		route: '/admin/requests',

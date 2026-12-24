@@ -8,9 +8,10 @@
 	import { sizedItemImage } from '$lib/utils/itemImage';
 	import { formatSpecification } from '$lib/utils/specification';
 	import { toastStore } from '$lib/stores/toast';
+	import { details, rememberView } from '$lib/stores/details.svelte';
 	import SidePanel from '$lib/components/ui/SidePanel.svelte';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
-	import EquipmentPanel, { type Drill } from '$lib/components/inventory/EquipmentPanel.svelte';
+	import EquipmentPanel, { type Drill, type DrillStart } from '$lib/components/inventory/EquipmentPanel.svelte';
 	import { List, ChevronRight } from 'lucide-svelte';
 
 	interface Props {
@@ -23,6 +24,11 @@
 
 	let item = $state<InventoryItem | null>(null);
 	let drill = $state<Drill | null>(null);
+	// Opened straight on a list, or back from a record on that list: show it again.
+	const start = (details.top?.view ?? null) as DrillStart | null;
+	$effect(() => {
+		if (item) rememberView('equipment', itemId, !drill ? null : drill.kind === 'piece' ? (drill.piece === 'shelf' ? 'shelf' : null) : drill.kind);
+	});
 	$effect(() => {
 		const want = itemId;
 		inventoryItemsAPI
@@ -68,7 +74,7 @@
 		{#if item && !drill}<span class="badge {status(item).badge}">{status(item).text}</span>{/if}
 	{/snippet}
 	{#if item}
-		<EquipmentPanel {item} canManage={false} basePath="/{role}" bind:drill />
+		<EquipmentPanel {item} canManage={false} basePath="/{role}" {start} bind:drill />
 	{/if}
 	{#snippet footer()}
 		{#if drill}

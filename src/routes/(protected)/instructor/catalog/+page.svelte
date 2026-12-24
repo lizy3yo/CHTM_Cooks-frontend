@@ -14,6 +14,8 @@
 	import SearchWithHistory from '$lib/components/ui/SearchWithHistory.svelte';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 	import SidePanel from '$lib/components/ui/SidePanel.svelte';
+	import FactTile from '$lib/components/ui/FactTile.svelte';
+	import { openDetails } from '$lib/stores/details.svelte';
 	import Dialog from '$lib/components/ui/Dialog.svelte';
 	import ListFoot from '$lib/components/superadmin/ListFoot.svelte';
 	import { statusTone, statusText, initials } from '$lib/components/requests/requestModel';
@@ -531,19 +533,19 @@
 			<section>
 				<h4>Count right now</h4>
 				<dl class="pfacts">
-					<div><dt>On the shelf</dt><dd class={shelfOf(p) ? '' : 'c-red'}>{shelfOf(p)}</dd></div>
-					<div><dt>Borrowed</dt><dd>{outOf(p)}</dd></div>
-					<div><dt>Total pieces</dt><dd>{totalOf(p)}</dd></div>
-					<div><dt>Missing or damaged</dt><dd class={owed ? 'c-red' : ''}>{owed ?? '…'}</dd></div>
+					<FactTile label="On the shelf" value={shelfOf(p)} tone={shelfOf(p) ? '' : 'c-red'} onclick={() => openDetails('equipment', p.id, 'shelf')} />
+					<FactTile label="Borrowed" value={outOf(p)} onclick={() => (borrowersFor = p)} />
+					<FactTile label="Total pieces" value={totalOf(p)} onclick={() => openDetails('equipment', p.id, 'count')} />
+					<FactTile label="Missing or damaged" value={owed ?? '…'} tone={owed ? 'c-red' : ''} onclick={() => openDetails('equipment', p.id, 'owed')} />
 				</dl>
 			</section>
 			<section>
 				<h4>Equipment details</h4>
 				<dl class="pfacts">
-					<div><dt>Category</dt><dd>{catName(p)}</dd></div>
-					<div><dt>Specification</dt><dd>{p.specification || '—'}</dd></div>
-					<div><dt>Last month's count</dt><dd>{p.eomCount ?? '—'}</dd></div>
-					<div><dt>Difference</dt><dd class={diff < 0 ? 'c-red' : ''}>{diff < 0 ? `−${-diff}` : diff > 0 ? `+${diff}` : '0'}</dd></div>
+					<FactTile label="Category" value={catName(p)} onclick={() => openDetails('equipment', p.id, 'category')} />
+					<FactTile label="Specification" value={p.specification || '—'} onclick={() => openDetails('equipment', p.id, 'size')} />
+					<FactTile label="Last month's count" value={p.eomCount ?? '—'} onclick={() => openDetails('equipment', p.id, 'count')} />
+					<FactTile label="Difference" value={diff < 0 ? `−${-diff}` : diff > 0 ? `+${diff}` : '0'} tone={diff < 0 ? 'c-red' : ''} onclick={() => openDetails('equipment', p.id, 'count')} />
 				</dl>
 			</section>
 			{#if p.description}

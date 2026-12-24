@@ -14,23 +14,29 @@
    7. Recent changes as a timeline.
   Every figure comes from the item and its equipment history (stock ledger).
   Numbers open the records behind them (a "drill-down", preview drillPanel):
-  Borrowed now, Times borrowed, the bar parts and the monthly bars.
+  Borrowed now, Times borrowed, the bar parts, the monthly bars and every
+  equipment detail (category, size, type, last month's count, donated pieces).
 -->
 <script lang="ts" module>
 	/** The records behind a number, shown in place of the panel body. */
 	export type Drill = {
-		kind: 'times' | 'out' | 'piece' | 'owed';
+		kind: 'times' | 'out' | 'piece' | 'owed' | 'category' | 'type' | 'size' | 'count' | 'donated';
 		label: string;
-		n: number;
+		/** '…' until the list behind it has loaded. */
+		n: number | '…';
 		scope: string;
 		month?: string;
 		piece?: 'shelf' | 'off';
 		filter: string;
 	};
+	/** A list the panel can open on: a drill kind, or a part of the bar. */
+	export type DrillStart = Exclude<Drill['kind'], 'piece'> | 'shelf';
 </script>
 
 <script lang="ts">
 	import QRCode from 'qrcode';
+	import { donationsAPI, type DonationResponse } from '$lib/api/donations';
+	import FactTile from '$lib/components/ui/FactTile.svelte';
 	import { openDetails, type DetailKind } from '$lib/stores/details.svelte';
 	import PersonAvatar from '$lib/components/ui/PersonAvatar.svelte';
 	import { inventoryItemsAPI, type InventoryItem, type StockMovement, type ConditionAction } from '$lib/api/inventory';
@@ -78,9 +84,11 @@
 		onFixCount?: () => void;
 		/** The open drill-down; the page shows its title and footer. */
 		drill?: Drill | null;
+		/** Open on this list instead of the details. */
+		start?: DrillStart | null;
 	}
 
-	let { item, canManage, basePath, onItemChange, onToggleRequired, onArchive, onDelete, onFixCount, drill = $bindable(null) }: Props = $props();
+	let { item, canManage, basePath, onItemChange, onToggleRequired, onArchive, onDelete, onFixCount, drill = $bindable(null), start = null }: Props = $props();
 
 	const TONEC = { pink: '#db2777', blue: '#2563eb', green: '#059669', amber: '#d97706', red: '#dc2626', violet: '#7c3aed', teal: '#0d9488', gray: '#6b7280' } as const;
 	const SEGC = { shelf: '#10b981', out: '#8b5cf6', off: '#9ca3af' } as const;
@@ -347,6 +355,8 @@
 	}
 
 	// ── Drill-down: the records behind a number ───────────────────────────────
+	const DLIM = 10;
+	let limit = $state(DLIM);
 	let topEl = $state<HTMLElement | null>(null);
 	let reqMap = $state(new Map<string, BorrowRequestRecord>());
 	let walkMap = $state(new Map<string, WalkInTransactionRecord>());
@@ -361,10 +371,22 @@
 		if (w.status === 'fulfilled') walkMap = new Map(w.value.walkIns.map((x) => [x.id, x]));
 		lookupsLoading = false;
 	}
+	let started = false;
 	// a different piece of equipment starts on its own details
 	$effect(() => {
 		void item.id;
-		untrack(() => (drill = null));
+		untrack(() => {
+			drill = null;
+			if (start && !started) openStart(start);
+			started = true;
+		});
+	});
+	$effect(() => {
+		void drill?.kind;
+		void drill?.month;
+		void drill?.piece;
+		void drill?.filter;
+		untrack(() => (limit = DLIM));
 	});
 	$effect(() => {
 		void drill?.kind;
@@ -386,13 +408,71 @@
 			drill = { kind, label: 'Times borrowed', n: timesSeries[k], scope: k === 7 ? 'This month' : mo.long, month: mo.key, filter: 'all' };
 		}
 	}
+	// Equipment details: what is behind each fact.
+	let allItems = $state<InventoryItem[] | null>(null);
+	let donationsGiven = $state<DonationResponse[] | null>(null);
+	let factsFailed = $state(false);
+	const same = (a?: string | null, b?: string | null) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+	async function loadAllItems() {
+		if (allItems) return;
+		const first = await inventoryItemsAPI.getAll({ limit: 200 });
+		const rest = await Promise.all(Array.from({ length: Math.max(0, (first.pages || 1) - 1) }, (_, k) => inventoryItemsAPI.getAll({ page: k + 2, limit: 200 })));
+		allItems = [first, ...rest].flatMap((r) => r.items ?? []);
+	}
+	async function loadDonations(id: string) {
+		const r = await donationsAPI.getAll({ limit: 1000 });
+		if (id === item.id) donationsGiven = r.donations.filter((d) => String(d.inventoryItemId) === String(id) && !d.receiptOnly);
+	}
+	type Fact = 'category' | 'type' | 'size' | 'count' | 'donated';
+	function openFact(kind: Fact) {
+		const FACTS: Record<Fact, [string, string]> = {
+			category: ['Equipment in this category', item.category],
+			type: ['Equipment of this type', item.toolsOrEquipment],
+			size: [item.specification ? 'With the same name or size' : 'With the same name', item.specification || 'No size set'],
+			count: ["Last month's count", 'Since the month began'],
+			donated: ['Donated pieces', 'Who gave them']
+		};
+		const [label, scope] = FACTS[kind];
+		factsFailed = false;
+		drill = { kind, label, scope, n: kind === 'count' ? (item.eomCount ?? 0) : kind === 'donated' ? (item.donations ?? 0) : allItems ? alike(kind).length : '…', filter: 'all' };
+		if (kind === 'count') return;
+		(kind === 'donated' ? loadDonations(item.id) : loadAllItems())
+			.then(() => {
+				if (drill?.kind === kind && kind !== 'donated') drill = { ...drill, n: alike(kind).length };
+			})
+			.catch(() => (factsFailed = true));
+	}
+	/** The equipment sharing a detail with this one; for sizes, the same name first. */
+	function alike(kind: 'category' | 'type' | 'size'): InventoryItem[] {
+		const list = allItems ?? [];
+		if (kind === 'category') return list.filter((i) => same(i.category, item.category));
+		if (kind === 'type') return list.filter((i) => same(i.toolsOrEquipment, item.toolsOrEquipment));
+		return [...list.filter((i) => same(i.name, item.name)), ...list.filter((i) => !same(i.name, item.name) && !!item.specification && same(i.specification, item.specification))];
+	}
+	function openStart(s: DrillStart) {
+		if (s === 'shelf') openSeg('shelf');
+		else if (s === 'owed') openOwed();
+		else if (s === 'out' || s === 'times') openDrill(s);
+		else openFact(s);
+	}
+	// The pieces owed load after the panel opens; keep an open list's number true.
+	$effect(() => {
+		if (drill?.kind === 'owed' && drill.n !== owed) drill = { ...drill, n: owed };
+	});
+	/** Everything the school owns now, counted the way the monthly count is. */
+	const countNow = $derived(shelf + out + owed);
+	const countDiff = $derived(countNow - (item.eomCount ?? 0));
+	/** Pieces added or taken out this month; borrowing and returning do not change the count. */
+	const countChanges = $derived(movements.filter((m) => m.change && !OUT_T.includes(m.type) && !BACK_T.includes(m.type) && new Date(m.createdAt) >= monthStart));
+	const noDonor = $derived(donationsGiven ? Math.max(0, (item.donations ?? 0) - donationsGiven.reduce((a, d) => a + d.quantity, 0)) : 0);
+
 	function openSeg(k: 'shelf' | 'out' | 'off') {
 		if (k === 'out') return openDrill('out');
 		const n = k === 'shelf' ? shelf : off;
 		drill = { kind: 'piece', label: SEG_LABEL[k], n, scope: 'Right now', piece: k, filter: 'all' };
 	}
 
-	type Rec = { key: string; name: string; small: string; status: string; href: string | null; photo?: boolean; open?: { kind: DetailKind; id: string } | null; personId?: string | null; face?: string | null };
+	type Rec = { key: string; name: string; small: string; status: string; href: string | null; photo?: boolean; open?: { kind: DetailKind; id: string } | null; personId?: string | null; face?: string | null; equip?: { picture?: string } };
 	const TONE: Record<string, [string, string]> = {
 		overdue: ['t-red', '#ef4444'],
 		borrowed: ['t-violet', '#8b5cf6'],
@@ -403,11 +483,15 @@
 		ready_for_pickup: ['t-cyan', '#06b6d4'],
 		approved_instructor: ['t-blue', '#3b82f6'],
 		shelf: ['t-green', '#10b981'],
+		available: ['t-green', '#10b981'],
+		none: ['t-red', '#ef4444'],
+		signed: ['t-green', '#10b981'],
+		pending: ['t-amber', '#f59e0b'],
 		damaged: ['t-amber', '#f59e0b'],
 		off: ['t-gray', '#9ca3af']
 	};
 	const toneOf = (st: string) => TONE[st] ?? ['t-gray', '#9ca3af'];
-	const LABELS: Record<string, string> = { shelf: 'On the shelf', off: 'Not usable', missing: 'Missing', damaged: 'Damaged', confidential: 'Confidential', unknown: 'Not found' };
+	const LABELS: Record<string, string> = { shelf: 'On the shelf', off: 'Not usable', available: 'Available', none: 'None on the shelf', signed: 'Deed signed', pending: 'Deed not signed', missing: 'Missing', damaged: 'Damaged', confidential: 'Confidential', unknown: 'Not found' };
 	const labelOf = (st: string) => LABELS[st] ?? statusLabel(st);
 	const reqCode = (id: string | number) => 'REQ-' + String(id).slice(-6).toUpperCase();
 	const pastDue = (d?: string | null) => !!d && new Date(d).getTime() < Date.now();
@@ -420,7 +504,25 @@
 		if (!drill) return [];
 		if (drill.kind === 'piece') {
 			const note = drill.piece === 'off' ? 'Counted, but not usable' : 'Ready to lend';
-			return Array.from({ length: Math.min(drill.n, 40) }, (_, k) => ({ key: 'p' + k, name: `${item.name} · piece ${k + 1}`, small: note, status: drill!.piece!, href: null, photo: true }));
+			return Array.from({ length: Math.min(Number(drill.n) || 0, 40) }, (_, k) => ({ key: 'p' + k, name: `${item.name} · piece ${k + 1}`, small: note, status: drill!.piece!, href: null, photo: true }));
+		}
+		if (drill.kind === 'category' || drill.kind === 'type' || drill.kind === 'size') {
+			return alike(drill.kind).map((i) => {
+				const n = i.available ?? (i.quantity ?? 0) + (i.donations ?? 0);
+				const me = i.id === item.id;
+				return {
+					key: 'e' + i.id,
+					name: i.name,
+					small: [me ? 'This one' : '', i.specification, `${n} on the shelf`].filter(Boolean).join(' · '),
+					status: n > 0 ? 'available' : 'none',
+					href: null,
+					equip: { picture: i.picture },
+					open: me ? null : { kind: 'equipment' as const, id: i.id }
+				};
+			});
+		}
+		if (drill.kind === 'donated') {
+			return (donationsGiven ?? []).map((d) => ({ key: 'd' + d.id, name: d.donorName, small: `${d.deed?.reference ?? d.receiptNumber} · ${short(d.date)} · ${plural(d.quantity, 'piece')}`, status: d.deedStatus ?? 'pending', href: null }));
 		}
 		if (drill.kind === 'owed') {
 			return owedOpen.map((o) => ({
@@ -484,7 +586,6 @@
 		if (drill.kind === 'owed') return { d: owedSeries[7] - owedSeries[6], goodUp: false };
 		return null;
 	});
-	const DLIM = 10;
 </script>
 
 <span bind:this={topEl} hidden></span>
@@ -504,25 +605,62 @@
 				{/each}
 			</div>
 		{/if}
-		<div class="dchips">
+		{#if drill.kind !== 'count'}<div class="dchips">
 			<button type="button" class="dchip" class:on={drill.filter === 'all'} onclick={() => drill && (drill = { ...drill, filter: 'all' })}>All <b>{drillRecs.length}</b></button>
 			{#each drillGroups as [k, c] (k)}
 				<button type="button" class="dchip" class:on={drill.filter === k} onclick={() => drill && (drill = { ...drill, filter: k })}><i style="background:{toneOf(k)[1]}"></i>{labelOf(k)} <b>{c}</b></button>
 			{/each}
-		</div>
+		</div>{/if}
 	</div>
+	{#if drill.kind === 'count'}
+		<section>
+			<h4>The count now</h4>
+			<dl class="pfacts">
+				<FactTile label="On the shelf" value={shelf} onclick={() => openSeg('shelf')} />
+				<FactTile label="Borrowed now" value={out} onclick={() => openDrill('out')} />
+				<FactTile label="Still owed by students" value={owed} onclick={openOwed} />
+				<FactTile label="Count now" value={countDiff === 0 ? `${countNow} · same as last month` : `${countNow} · ${Math.abs(countDiff)} ${countDiff > 0 ? 'more' : 'fewer'}`} tone={countDiff < 0 ? 'c-red' : ''} />
+			</dl>
+		</section>
+		<section>
+			<h4>Added or taken out this month · {countChanges.length}</h4>
+			{#if historyLoading}
+				<p class="pnote">Loading…</p>
+			{:else if countChanges.length}
+				<ol class="rc-ledger">
+					{#each countChanges.slice(0, limit) as m (m.id)}
+						<li>
+							<span class="rc-n {m.change > 0 ? 'up' : 'dn'}">{signed(m.change)}</span>
+							<div><b>{m.typeLabel}</b><small>{[...new Set([m.sourceLabel, m.reason])].filter(Boolean).join(' · ') || 'No reason written'}</small></div>
+							<span class="rc-lt">{formatDateTime(m.createdAt)}<small>{m.userName ?? 'System'}</small></span>
+						</li>
+					{/each}
+				</ol>
+				{#if countChanges.some((m) => m.type === 'replacement_received')}<p class="pnote">A replacement puts back a piece a student owed, so the count stays the same.</p>{/if}
+				{#if countChanges.length > limit}<p class="dmore"><button type="button" class="link" onclick={() => (limit += 20)}>Show more</button></p>{/if}
+			{:else}
+				<p class="pnote">No pieces were added or taken out this month. Borrowing and returning do not change the count.</p>
+			{/if}
+		</section>
+	{:else}
 	<section>
 		<h4>{drill.filter === 'all' ? 'All' : labelOf(drill.filter)} · {drillShown.length}</h4>
-		{#if (lookupsLoading && drill.kind !== 'piece') || (historyLoading && drill.kind === 'times') || (borrowersLoading && drill.kind === 'out')}
+		{#if (lookupsLoading && ['times', 'out'].includes(drill.kind)) || (historyLoading && drill.kind === 'times') || (borrowersLoading && drill.kind === 'out') || (!factsFailed && ((drill.kind === 'donated' && !donationsGiven) || (['category', 'type', 'size'].includes(drill.kind) && !allItems)))}
 			<p class="pnote">Loading…</p>
+		{:else if factsFailed}
+			<p class="pnote">Could not load the list. Go back and try again.</p>
 		{:else}
 			<div class="drows">
-				{#each drillShown.slice(0, DLIM) as r (r.key)}
+				{#each drillShown.slice(0, limit) as r (r.key)}
 					{#if r.open}
 						{@const to = r.open}
 						<div class="drow click">
-							<PersonAvatar name={r.name} photoUrl={r.face} size={32} personId={r.personId} />
-							<button type="button" class="dopen" onclick={() => openDetails(to.kind, to.id)} aria-label="Open {r.small.split(' · ')[0]} for {r.name}">
+							{#if r.equip}
+								<span class="eph" style="--s:36px">{#if r.equip.picture}<img src={sizedItemImage(r.equip.picture, 80)} alt="" loading="lazy" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span>
+							{:else}
+								<PersonAvatar name={r.name} photoUrl={r.face} size={32} personId={r.personId} />
+							{/if}
+							<button type="button" class="dopen" onclick={() => openDetails(to.kind, to.id)} aria-label={r.equip ? `See the details of ${r.name}` : `Open ${r.small.split(' · ')[0]} for ${r.name}`}>
 								<span class="dt"><b>{r.name}</b><small>{r.small}</small></span>
 								<span class="badge {toneOf(r.status)[0]}">{labelOf(r.status)}</span>
 								<ChevronRight size={16} class="chev" />
@@ -537,7 +675,7 @@
 						</a>
 					{:else}
 						<div class="drow">
-							{#if r.photo}
+							{#if r.photo || r.equip}
 								<span class="eph" style="--s:36px">{#if item.picture}<img src={sizedItemImage(item.picture, 80)} alt="" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span>
 							{:else}
 								<span class="av sm">{initials(r.name)}</span>
@@ -547,12 +685,14 @@
 						</div>
 					{/if}
 				{:else}
-					<p class="pnote">Nothing here.</p>
+					<p class="pnote">{drill.kind === 'donated' ? (item.donations ? 'There is no record of who gave these pieces.' : 'No pieces of this equipment were donated.') : 'Nothing here.'}</p>
 				{/each}
 			</div>
-			{#if drillShown.length > DLIM}<p class="dmore">{drillShown.length - DLIM} more in the full list</p>{/if}
+			{#if drillShown.length > limit}<p class="dmore"><button type="button" class="link" onclick={() => (limit += 20)}>Show more ({drillShown.length - limit} left)</button></p>{/if}
+			{#if drill.kind === 'donated' && noDonor && drillRecs.length}<p class="pnote">There is no record of who gave the other {plural(noDonor, 'piece')}.</p>{/if}
 		{/if}
 	</section>
+	{/if}
 {:else}
 <!-- 1. Where every piece is -->
 <div class="stock">
@@ -662,11 +802,11 @@
 <section>
 	<h4>Equipment details</h4>
 	<dl class="pfacts">
-		<div><dt>Category</dt><dd>{item.category || '—'}</dd></div>
-		<div><dt>Size or specification</dt><dd>{item.specification || '—'}</dd></div>
-		<div><dt>Type</dt><dd>{item.toolsOrEquipment || '—'}</dd></div>
-		<div><dt>Last month's count</dt><dd>{item.eomCount ?? '—'}</dd></div>
-		<div><dt>Donated pieces</dt><dd>{item.donations ?? 0}</dd></div>
+		<FactTile label="Category" value={item.category || '—'} onclick={item.category ? () => openFact('category') : undefined} />
+		<FactTile label="Size or specification" value={item.specification || '—'} onclick={() => openFact('size')} />
+		<FactTile label="Type" value={item.toolsOrEquipment || '—'} onclick={item.toolsOrEquipment ? () => openFact('type') : undefined} />
+		<FactTile label="Last month's count" value={item.eomCount ?? '—'} onclick={() => openFact('count')} />
+		<FactTile label="Donated pieces" value={item.donations ?? 0} onclick={() => openFact('donated')} />
 	</dl>
 </section>
 

@@ -40,6 +40,7 @@
 	import { statusBadge } from '$lib/utils/statusDisplay';
 	import StatBar from '$lib/components/ui/StatBar.svelte';
 	import StatCard from '$lib/components/ui/StatCard.svelte';
+	import FocusNote from '$lib/components/reports/FocusNote.svelte';
 	import ReportSwitch from '$lib/components/reports/ReportSwitch.svelte';
 	import BorrowingRegister from '$lib/components/reports/BorrowingRegister.svelte';
 	import OutAndOverdue from '$lib/components/reports/OutAndOverdue.svelte';
@@ -50,9 +51,9 @@
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import { downloadCsv } from '$lib/utils/csv';
 	import { titleCase, reportTable } from '$lib/components/reports/reportTable.svelte';
-	import { reportTableUrl, type ReportScope, type PeopleView, type RegisterReport } from '$lib/api/reportTables';
+	import { reportTableUrl, type ReportScope, type PeopleView, type RegisterReport, type RegisterFocus, type OutFocus, type RegisterDrill } from '$lib/api/reportTables';
 	import { statusLabel } from '$lib/utils/statusDisplay';
-	import { borrowedItemDetail, overdueDetail, requestsDetail } from '$lib/components/reports/reportDetailBuilders';
+	import { borrowedItemDetail } from '$lib/components/reports/reportDetailBuilders';
 	import OverviewCards from '$lib/components/reports/OverviewCards.svelte';
 
 	interface Props {
@@ -336,6 +337,53 @@
 	const reorderRows = $derived(
 		[...(report?.inventory?.stockAlerts ?? [])].sort((a, b) => (a.status === b.status ? 0 : a.status === 'out' ? -1 : 1))
 	);
+	/** "None available" / "Running low" cards narrow the list to that status. */
+	let reorderFocus = $state<'' | 'out' | 'low'>('');
+	const reorderList = $derived(reorderFocus ? reorderRows.filter((a) => (reorderFocus === 'out' ? a.status === 'out' : a.status !== 'out')) : reorderRows);
+	function pickReorder(f: 'out' | 'low') {
+		reorderFocus = reorderFocus === f ? '' : f;
+		reorderPage = 1;
+	}
+	/** "Equipment value": what each category is worth. */
+	function valueDetail() {
+		const v = report?.inventory?.valuation;
+		openReportDetail({
+			title: 'Equipment value',
+			subtitle: 'Pieces on the shelf and out, at their unit price',
+			stat: { label: 'Total value', value: pesoFmt.format(v?.totals?.value ?? 0) },
+			fields: [
+				{ label: 'Equipment with a price', value: `${v?.totals?.priced ?? 0} of ${v?.totals?.items ?? 0}` },
+				{ label: 'Pieces counted', value: numberFmt.format(v?.totals?.units ?? 0) }
+			],
+			note: (v?.totals?.priced ?? 0) < (v?.totals?.items ?? 0) ? { label: 'Missing prices', text: 'Equipment without a unit price counts as zero. Add prices in the inventory for a fuller total.' } : undefined,
+			sections: [
+				{
+					title: 'By category',
+					empty: 'No equipment has a price yet.',
+					rows: (v?.categories ?? []).map((c) => ({
+						title: c.category,
+						subtitle: `${c.priced} of ${c.items} priced · ${numberFmt.format(c.units)} pieces`,
+						right: pesoFmt.format(c.value)
+					}))
+				}
+			]
+		});
+	}
+
+	// Summary cards that open a Borrowing list already narrowed to their rows.
+	let registerFocus = $state<RegisterFocus>('');
+	let registerRequestsOnly = $state(false);
+	let outFocus = $state<OutFocus>('');
+	let registerDrill = $state<RegisterDrill | null>(null);
+	function openBorrowing(view: 'register' | 'out', focus: RegisterFocus | OutFocus = '', requestsOnly = false, drill: RegisterDrill | null = null) {
+		registerDrill = view === 'register' ? drill : null;
+		registerFocus = view === 'register' ? (focus as RegisterFocus) : '';
+		outFocus = view === 'out' ? (focus as OutFocus) : '';
+		registerRequestsOnly = requestsOnly;
+		borrowView = view;
+		activeTab = 'borrowing';
+		window.scrollTo({ top: 0, behavior: 'smooth' });
+	}
 	let reorderPage = $state(1);
 	let reorderOpen = $state<string | null>(null);
 	let reorderDetail = $state.raw<PanelDetail | null>(null);
@@ -884,15 +932,18 @@
 						value={numberFmt.format(kpi?.requests ?? 0)}
 						hint={kpi?.walkIns ? `+ ${kpi.walkIns} desk walk-ins` : kpi?.requests ? 'Tap to see them' : 'none in this period'}
 						loading={!kpi}
-						onclick={() => openReportDetail(requestsDetail('Requests', formatRangeLabel(), detailEntries))}
+						onclick={() => openBorrowing('register', '', true)}
+						title="See these requests"
 					/>
-					<StatCard label="Pieces borrowed" value={numberFmt.format(kpi?.unitsBorrowed ?? 0)} hint="pieces" loading={!kpi} />
+					<StatCard label="Pieces borrowed" value={numberFmt.format(kpi?.unitsBorrowed ?? 0)} hint="pieces" loading={!kpi} onclick={() => openBorrowing('register', 'borrowed')} title="See the borrowings that were handed over" />
 					<StatCard
 						label="Returned on time"
 						value={kpi?.onTimeRate == null ? '—' : `${kpi.onTimeRate}%`}
 						hint={kpi ? `${kpi.returnedOnTime} of ${kpi.returned} returns` : undefined}
 						tone={kpi?.onTimeRate != null && kpi.onTimeRate < 85 ? 'attention' : 'neutral'}
 						loading={!kpi}
+						onclick={() => openBorrowing('register', 'returned')}
+						title="See the requests that came back"
 					/>
 					<StatCard
 						label="Overdue right now"
@@ -900,9 +951,10 @@
 						tone="critical"
 						hint="past the return date"
 						loading={!kpi}
-						onclick={() => openReportDetail(overdueDetail(report?.borrowRequests?.overdueRequests ?? []))}
+						onclick={() => openBorrowing('out', 'overdue')}
+						title="See what is overdue"
 					/>
-					<StatCard label="Missing pieces" value={numberFmt.format(kpi?.missingUnits ?? 0)} tone="critical" hint={kpi?.missingUnits ? 'not returned' : 'none reported'} loading={!kpi} />
+					<StatCard label="Missing pieces" value={numberFmt.format(kpi?.missingUnits ?? 0)} tone="critical" hint={kpi?.missingUnits ? 'not returned' : 'none reported'} loading={!kpi} onclick={() => openBorrowing('register', 'missing')} title="See the borrowings with missing pieces" />
 				</StatBar>
 			</div>
 
@@ -920,7 +972,7 @@
 								<li>
 									<button
 										type="button"
-										class="grid min-h-8 w-full grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 rounded-md px-1 text-left text-sm hover:bg-gray-50"
+										class="grid min-h-8 w-full grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_2rem] sm:grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 rounded-md px-1 text-left text-sm hover:bg-gray-50"
 										title="{titleCase(item.name)}: {item.totalQuantity} pieces. Click for who borrowed it."
 										onclick={() => openReportDetail(borrowedItemDetail(item, detailEntries))}
 									>
@@ -942,8 +994,8 @@
 
 			<div class="grid gap-4 lg:grid-cols-2">
 				{#if report}
-					<OverviewCards data={report.borrowRequests} part="days" rangeLabel={formatRangeLabel()} />
-					<OverviewCards data={report.borrowRequests} part="heat" rangeLabel={formatRangeLabel()} />
+					<OverviewCards data={report.borrowRequests} part="days" rangeLabel={formatRangeLabel()} onDrill={(d) => openBorrowing('register', '', false, d)} />
+					<OverviewCards data={report.borrowRequests} part="heat" rangeLabel={formatRangeLabel()} onDrill={(d) => openBorrowing('register', '', false, d)} />
 				{:else}
 					<div class="h-56 animate-pulse rounded-xl bg-gray-100"></div>
 					<div class="h-56 animate-pulse rounded-xl bg-gray-100"></div>
@@ -960,10 +1012,17 @@
 				{:else}
 					<ul class="mt-4 space-y-2">
 						{#each statusChartSeries as row}
-							<li class="grid min-h-8 grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 px-1 text-sm" title="{statusLabel(row.status)}: {row.count}">
-								<span class="truncate">{statusLabel(row.status)}</span>
-								<span class="h-2.5 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-pink-500" style="width:{row.pct}%"></span></span>
-								<span class="text-right font-semibold tabular-nums">{row.count}</span>
+							<li>
+								<button
+									type="button"
+									class="grid min-h-8 w-full grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_2rem] sm:grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 rounded-md px-1 text-left text-sm hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-pink-500/40 focus-visible:outline-none"
+									title="{statusLabel(row.status)}: {row.count}. Click to see them."
+									onclick={() => openBorrowing('register', '', false, { label: `${statusLabel(row.status).toLowerCase()} requests`, status: row.status })}
+								>
+									<span class="truncate">{statusLabel(row.status)}</span>
+									<span class="h-2.5 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-pink-500" style="width:{row.pct}%"></span></span>
+									<span class="text-right font-semibold tabular-nums">{row.count}</span>
+								</button>
 							</li>
 						{/each}
 					</ul>
@@ -976,12 +1035,12 @@
 				label="Borrowing reports"
 				options={[{ id: 'register', label: 'All borrowing' }, { id: 'out', label: 'Out and overdue' }, { id: 'damage', label: 'Damage and replacements' }]}
 				value={borrowView}
-				onchange={(v) => (borrowView = v as BorrowView)}
+				onchange={(v) => { borrowView = v as BorrowView; registerFocus = ''; outFocus = ''; registerDrill = null; registerRequestsOnly = false; }}
 			/>
 			{#if borrowView === 'register'}
-				<BorrowingRegister {scope} {refreshKey} {rangeSlug} />
+				<BorrowingRegister {scope} {refreshKey} {rangeSlug} bind:focus={registerFocus} bind:drill={registerDrill} requestsOnly={registerRequestsOnly} onOverdue={() => openBorrowing('out', 'overdue')} />
 			{:else if borrowView === 'out'}
-				<OutAndOverdue {scope} {refreshKey} {rangeSlug} />
+				<OutAndOverdue {scope} {refreshKey} {rangeSlug} bind:focus={outFocus} />
 			{:else}
 				<DamageReplacements {scope} {refreshKey} {rangeSlug} />
 			{/if}
@@ -1017,10 +1076,10 @@
 				<ReportsSkeletonLoader view="inventory" />
 			{:else if equipView === 'list'}
 				<StatBar class="grid-cols-2 lg:grid-cols-4">
-					<StatCard label="Equipment in the catalog" value={numberFmt.format(report.inventory.valuation?.totals?.items ?? 0)} hint="kinds of equipment" />
-					<StatCard label="None available" value={numberFmt.format(inventorySummary.outOfStockCount ?? 0)} tone="critical" hint="nothing on the shelf" />
-					<StatCard label="Running low" value={numberFmt.format(inventorySummary.lowStockCount ?? 0)} tone="attention" hint="few pieces left" />
-					<StatCard label="Equipment value" value={pesoFmt.format(report.inventory.valuation?.totals?.value ?? 0)} hint="{report.inventory.valuation?.totals?.priced ?? 0} of {report.inventory.valuation?.totals?.items ?? 0} priced" />
+					<StatCard label="Equipment in the catalog" value={numberFmt.format(report.inventory.valuation?.totals?.items ?? 0)} hint="kinds of equipment" href="{roleBase}/inventory" title="Open the inventory" />
+					<StatCard label="None available" value={numberFmt.format(inventorySummary.outOfStockCount ?? 0)} tone="critical" hint="nothing on the shelf" active={reorderFocus === 'out'} onclick={() => pickReorder('out')} title="Show only equipment with none available" />
+					<StatCard label="Running low" value={numberFmt.format(inventorySummary.lowStockCount ?? 0)} tone="attention" hint="few pieces left" active={reorderFocus === 'low'} onclick={() => pickReorder('low')} title="Show only equipment running low" />
+					<StatCard label="Equipment value" value={pesoFmt.format(report.inventory.valuation?.totals?.value ?? 0)} hint="{report.inventory.valuation?.totals?.priced ?? 0} of {report.inventory.valuation?.totals?.items ?? 0} priced" onclick={valueDetail} title="See the value by category" />
 				</StatBar>
 
 				<section class="space-y-2 pt-2">
@@ -1031,15 +1090,18 @@
 						</div>
 						<button type="button" onclick={downloadReorder} disabled={!reorderRows.length} class="flex min-h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40"><Download size={15} />Download</button>
 					</div>
+					{#if reorderFocus}<FocusNote label={reorderFocus === 'out' ? 'equipment with none available' : 'equipment running low'} onclear={() => { reorderFocus = ''; reorderPage = 1; }} />{/if}
 					<div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
-						{#if reorderRows.length === 0}
+						{#if reorderList.length === 0 && reorderFocus}
+							<p class="p-8 text-center text-sm text-gray-600">{reorderFocus === 'out' ? 'Every piece of equipment has at least one on the shelf.' : 'Nothing is running low right now.'}</p>
+						{:else if reorderRows.length === 0}
 							<p class="p-8 text-center text-sm text-gray-600">Nothing is running out. Equipment is listed here when none is left on the shelf or only a few pieces are.</p>
 						{:else}
 							<table class="rtable">
 								<colgroup><col style="width:46%" /><col style="width:22%" /><col style="width:32%" /><col style="width:2.25rem" /></colgroup>
 								<thead><tr><th>Equipment</th><th>On the shelf</th><th>Status</th><th class="rchev"><span class="sr-only">Details</span></th></tr></thead>
 								<tbody>
-									{#each reorderRows.slice((reorderPage - 1) * 10, reorderPage * 10) as a (a._id)}
+									{#each reorderList.slice((reorderPage - 1) * 10, reorderPage * 10) as a (a._id)}
 										<tr class="rrow" class:ropen={reorderOpen === String(a._id)} tabindex="0" onclick={() => showReorder(a)} onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showReorder(a); } }}>
 											<td data-label="Equipment"><span class="flex min-w-0 items-center gap-3"><EquipmentPhoto name={titleCase(a.itemName ?? a.name)} picture={a.picture ?? null} size={34} itemId={a.itemId ?? a._id} /><span class="min-w-0"><span class="block font-semibold">{#if a.itemId ?? a._id}<RecordLink kind="equipment" id={a.itemId ?? a._id} label="See the details of {titleCase(a.itemName ?? a.name)}">{titleCase(a.itemName ?? a.name)}</RecordLink>{:else}{titleCase(a.itemName ?? a.name)}{/if}</span><span class="rsub">{[a.specification, a.category].filter(Boolean).join(' · ')}</span></span></span></td>
 											<td data-label="On the shelf" class="tabular-nums">{a.onShelf ?? a.quantity}</td>
@@ -1051,7 +1113,7 @@
 							</table>
 							<div class="rfoot">
 								<span>None available first, then running low · click a row for the details</span>
-								{#if reorderRows.length > 10}<Pagination class="rpager" currentPage={reorderPage} totalPages={Math.ceil(reorderRows.length / 10)} totalItems={reorderRows.length} itemsPerPage={10} onPageChange={(p) => (reorderPage = p)} />{/if}
+								{#if reorderList.length > 10}<Pagination class="rpager" currentPage={reorderPage} totalPages={Math.ceil(reorderList.length / 10)} totalItems={reorderList.length} itemsPerPage={10} onPageChange={(p) => (reorderPage = p)} />{/if}
 							</div>
 						{/if}
 					</div>

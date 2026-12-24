@@ -7,6 +7,7 @@
 	import StatCard from '$lib/components/ui/StatCard.svelte';
 	import Pagination from '$lib/components/ui/Pagination.svelte';
 	import ListSwitch from './ListSwitch.svelte';
+	import FocusNote from './FocusNote.svelte';
 	import ReportPanel, { type PanelDetail } from './ReportPanel.svelte';
 	import { formatDate } from '$lib/utils/dates';
 	import { statusBadge } from '$lib/utils/statusDisplay';
@@ -48,11 +49,26 @@
 	let page = $state(1);
 	let openId = $state<string | null>(null);
 	let detail = $state.raw<PanelDetail | null>(null);
-	const rows = $derived<(DonationRow | DeedRow)[]>(list === 'items' ? (data?.items ?? []) : (data?.deeds ?? []));
+	/** Set by a clicked summary card: a reorder of the items, or only unsigned deeds. */
+	let focus = $state<'' | 'pieces' | 'value' | 'unsigned'>('');
+	const itemRows = $derived.by(() => {
+		const all = data?.items ?? [];
+		if (focus === 'pieces') return [...all].sort((a, b) => b.quantity - a.quantity);
+		if (focus === 'value') return [...all].sort((a, b) => (b.total ?? 0) - (a.total ?? 0));
+		return all;
+	});
+	const deedRows = $derived(focus === 'unsigned' ? (data?.deeds ?? []).filter((d) => !d.signed) : (data?.deeds ?? []));
+	const rows = $derived<(DonationRow | DeedRow)[]>(list === 'items' ? itemRows : deedRows);
+	function pick(f: typeof focus, inList: 'items' | 'deeds') {
+		const again = focus === f && list === inList;
+		list = inList;
+		focus = again ? '' : f;
+		page = 1;
+	}
 	const pages = $derived(Math.max(1, Math.ceil(rows.length / PER)));
 	const cur = $derived(Math.min(page, pages));
-	const items = $derived((data?.items ?? []).slice((cur - 1) * PER, cur * PER));
-	const deeds = $derived((data?.deeds ?? []).slice((cur - 1) * PER, cur * PER));
+	const items = $derived(itemRows.slice((cur - 1) * PER, cur * PER));
+	const deeds = $derived(deedRows.slice((cur - 1) * PER, cur * PER));
 	const shownCount = $derived(list === 'items' ? items.length : deeds.length);
 	const signedBadge = (ok: boolean, yes: string, no: string) => ({ label: ok ? yes : no, cls: ok ? statusBadge('returned') : statusBadge('pending_instructor') });
 
@@ -119,10 +135,10 @@
 
 <div class="space-y-4">
 	<StatBar class="grid-cols-2 lg:grid-cols-4">
-		<StatCard label="Donations received" value={s?.donations ?? 0} hint="in this period" loading={!s} />
-		<StatCard label="Items donated" value={s?.units ?? 0} hint="pieces" loading={!s} />
-		<StatCard label="Declared value" value={s ? peso.format(s.value) : '—'} loading={!s} />
-		<StatCard label="Deeds waiting for signature" value={unsignedDeeds} tone="attention" loading={!s} />
+		<StatCard label="Donations received" value={s?.donations ?? 0} hint="in this period" loading={!s} active={list === 'items' && !focus} onclick={() => pick('', 'items')} title="Show every donated item" />
+		<StatCard label="Items donated" value={s?.units ?? 0} hint="pieces" loading={!s} active={focus === 'pieces'} onclick={() => pick('pieces', 'items')} title="Show the biggest donations first" />
+		<StatCard label="Declared value" value={s ? peso.format(s.value) : '—'} loading={!s} active={focus === 'value'} onclick={() => pick('value', 'items')} title="Show the most valuable donations first" />
+		<StatCard label="Deeds waiting for signature" value={unsignedDeeds} tone="attention" loading={!s} active={focus === 'unsigned'} onclick={() => pick('unsigned', 'deeds')} title="Show the deeds still waiting for a signature" />
 	</StatBar>
 
 	{#if report.error && !data}
@@ -132,12 +148,14 @@
 	<ListSwitch
 		label="Which list"
 		value={list}
-		onchange={(v) => { list = v as 'items' | 'deeds'; page = 1; }}
+		onchange={(v) => { list = v as 'items' | 'deeds'; focus = ''; page = 1; }}
 		options={[
 			{ id: 'items', label: 'Donated items', count: data ? data.items.length : null },
 			{ id: 'deeds', label: 'Deeds of donation', count: data ? data.deeds.length : null }
 		]}
 	/>
+
+	{#if focus === 'unsigned'}<FocusNote label="deeds waiting for a signature" onclear={() => pick('', 'deeds')} />{:else if focus}<FocusNote prefix="Sorted by" label={focus === 'pieces' ? 'most pieces first' : 'highest value first'} clearLabel="Newest first" onclear={() => pick('', 'items')} />{/if}
 
 	<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
 		<p class="text-sm text-gray-600">{list === 'items' ? 'Every item received, who gave it, and where it went in the inventory.' : 'One deed groups the items from one donor.'}</p>
@@ -148,7 +166,7 @@
 		{#if !data}
 			<div class="space-y-3 p-5">{#each Array(3) as _}<div class="h-12 animate-pulse rounded-lg bg-gray-100"></div>{/each}</div>
 		{:else if rows.length === 0}
-			<p class="p-8 text-center text-sm text-gray-600">{list === 'items' ? 'No donations in this period.' : 'No deeds of donation in this period.'}</p>
+			<p class="p-8 text-center text-sm text-gray-600">{list === 'items' ? 'No donations in this period.' : focus === 'unsigned' ? 'Every deed in this period is signed.' : 'No deeds of donation in this period.'}</p>
 		{:else if list === 'items'}
 			<table class="rtable">
 				<colgroup><col style="width:40%" /><col style="width:36%" /><col style="width:24%" /><col style="width:2.25rem" /></colgroup>

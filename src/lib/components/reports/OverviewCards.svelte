@@ -4,14 +4,17 @@
 	 * busiest days and hours. Laid out as in the approved Reports preview.
 	 */
 	import type { AnalyticsReport } from '$lib/api/analyticsReports';
+	import type { RegisterDrill } from '$lib/api/reportTables';
 
 	interface Props {
 		data: AnalyticsReport['borrowRequests'];
 		part: 'steps' | 'days' | 'heat';
 		/** "October 2026", "Last 7 days"… for the notes under each card. */
 		rangeLabel: string;
+		/** A clicked day, week or heatmap cell: open the requests behind it. */
+		onDrill?: (drill: RegisterDrill) => void;
 	}
-	let { data, part, rangeLabel }: Props = $props();
+	let { data, part, rangeLabel, onDrill }: Props = $props();
 
 	const card = 'h-full rounded-xl border border-gray-200 bg-white p-5 shadow-sm';
 
@@ -32,15 +35,20 @@
 	const perDay = $derived.by(() => {
 		const days = data.requestsOverTime.filter((p) => p.count > 0).sort((a, b) => a.date.localeCompare(b.date));
 		const label = (iso: string) => new Date(iso.slice(0, 10) + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-		if (days.length <= 14) return { unit: 'day', rows: days.map((d) => ({ label: label(d.date), count: d.count })) };
+		// Date-only arithmetic in UTC, so the week start never slips a day.
+		const shift = (iso: string, n: number) => {
+			const dt = new Date(iso.slice(0, 10) + 'T00:00:00Z');
+			dt.setUTCDate(dt.getUTCDate() + n);
+			return dt.toISOString().slice(0, 10);
+		};
+		if (days.length <= 14) return { unit: 'day', rows: days.map((d) => ({ label: label(d.date), count: d.count, from: d.date.slice(0, 10), to: d.date.slice(0, 10) })) };
 		const weeks = new Map<string, number>();
 		for (const d of days) {
-			const dt = new Date(d.date.slice(0, 10) + 'T00:00:00');
-			dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
-			const key = dt.toISOString().slice(0, 10);
+			const dow = new Date(d.date.slice(0, 10) + 'T00:00:00Z').getUTCDay();
+			const key = shift(d.date, -((dow + 6) % 7));
 			weeks.set(key, (weeks.get(key) ?? 0) + d.count);
 		}
-		return { unit: 'week', rows: [...weeks].map(([k, count]) => ({ label: `Week of ${label(k)}`, count })) };
+		return { unit: 'week', rows: [...weeks].map(([k, count]) => ({ label: `Week of ${label(k)}`, count, from: k, to: shift(k, 6) })) };
 	});
 	const dayMax = $derived(Math.max(1, ...perDay.rows.map((r) => r.count)));
 
@@ -95,10 +103,17 @@
 		{:else}
 			<ul class="mt-3 space-y-1">
 				{#each perDay.rows as r (r.label)}
-					<li class="grid min-h-8 grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 text-sm" title="{r.label}: {r.count} {r.count === 1 ? 'request' : 'requests'}">
-						<span class="truncate text-gray-800">{r.label}</span>
-						<span class="h-2.5 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-pink-500" style="width:{(r.count / dayMax) * 100}%"></span></span>
-						<span class="text-right font-semibold tabular-nums">{r.count}</span>
+					<li>
+						<button
+							type="button"
+							class="grid min-h-8 w-full grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_2rem] sm:grid-cols-[minmax(0,10rem)_1fr_2rem] items-center gap-3 rounded-md px-1 text-left text-sm hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-pink-500/40 focus-visible:outline-none"
+							title="{r.label}: {r.count} {r.count === 1 ? 'request' : 'requests'}. Click to see them."
+							onclick={() => onDrill?.({ label: `requests made ${perDay.unit === 'day' ? 'on' : 'in the'} ${r.label}`, dayFrom: r.from, dayTo: r.to })}
+						>
+							<span class="truncate text-gray-800">{r.label}</span>
+							<span class="h-2.5 overflow-hidden rounded-full bg-gray-100"><span class="block h-full rounded-full bg-pink-500" style="width:{(r.count / dayMax) * 100}%"></span></span>
+							<span class="text-right font-semibold tabular-nums">{r.count}</span>
+						</button>
 					</li>
 				{/each}
 			</ul>
@@ -117,7 +132,17 @@
 					<span>{d.short}</span>
 					{#each heat.hours as h (h)}
 						{@const n = heat.grid.get(`${d.dow}-${h}`) ?? 0}
-						<span class="block h-[18px] rounded-[3px] {cellClass(n)}" title="{d.long} {hourLabel(h)}: {n} {n === 1 ? 'request' : 'requests'}"></span>
+						{#if n > 0}
+							<button
+								type="button"
+								class="block h-[18px] w-full rounded-[3px] {cellClass(n)} hover:ring-2 hover:ring-pink-500 focus-visible:ring-2 focus-visible:ring-pink-500 focus-visible:outline-none"
+								title="{d.long} {hourLabel(h)}: {n} {n === 1 ? 'request' : 'requests'}. Click to see them."
+								aria-label="{d.long} {hourLabel(h)}: {n} {n === 1 ? 'request' : 'requests'}"
+								onclick={() => onDrill?.({ label: `requests made on ${d.long}s around ${hourLabel(h)}`, dow: d.dow, hour: h })}
+							></button>
+						{:else}
+							<span class="block h-[18px] rounded-[3px] {cellClass(n)}" title="{d.long} {hourLabel(h)}: no requests"></span>
+						{/if}
 					{/each}
 				{/each}
 			</div>

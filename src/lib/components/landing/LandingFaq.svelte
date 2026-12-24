@@ -9,7 +9,7 @@
 		},
 		{
 			q: 'How far ahead can I book equipment?',
-			a: 'From the day after tomorrow up to 7 days ahead. Pick the date and time of your lab class when you send the request.'
+			a: 'You can book the day after tomorrow or the day after that. Pick the date and time of your lab class when you send the request.'
 		},
 		{
 			q: 'Can I have more than one request open?',

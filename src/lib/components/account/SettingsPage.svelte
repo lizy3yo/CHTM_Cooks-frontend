@@ -242,7 +242,7 @@
 	:global(html.dark) .si { filter: saturate(.9) brightness(.85); }
 	.scard h3 { margin: 0; font-size: 16px; font-weight: 700; color: var(--text); }
 	.scard header p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
-	.sbody { padding: 18px 22px; display: grid; gap: 18px; }
+	.sbody { padding: 18px 22px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 	.setr { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
 	.setr b { display: block; font-size: 14px; color: var(--text); }
 	.setr small { display: block; font-size: 13px; color: var(--muted); margin-top: 2px; }
@@ -280,6 +280,7 @@
 	.sc { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
 	.sic { width: 2.6em; height: 2.6em; border-radius: 10px; background: #ecfdf5; color: #047857; display: grid; place-items: center; flex: none; }
 	:global(html.dark) .sic { background: rgba(16, 185, 129, .12); color: #34d399; }
+	.sc > div { flex: 1 1 12rem; min-width: 0; }
 	.sc b { display: block; color: var(--text); font-size: 1em; }
 	.sc small { display: block; color: var(--muted); font-size: .9em; margin-top: 2px; }
 	.sc .btn { margin-left: auto; font-size: .9em; pointer-events: none; }
@@ -308,6 +309,10 @@
 		.setr.wrap { flex-direction: column; align-items: stretch; }
 		.scard > header, .sbody { padding-left: 16px; padding-right: 16px; }
 		.sc { flex-wrap: wrap; }
+		/* Text size: the "Aa" sits above its name so all three fit on a phone. */
+		.seg3 { grid-auto-columns: minmax(0, 1fr); }
+		.seg3 button { flex-direction: column; gap: 2px; padding: 8px 4px; line-height: 1.2; }
+		.seg3 button span { line-height: 1; }
 		.sc .btn { margin-left: 0; width: 100%; }
 		.doc { flex-wrap: wrap; }
 	}

@@ -3,4 +3,4 @@
 </script>
 
 <!-- Admin can review alternative transactions but not create or process them. -->
-<AlternativeTransactions role="admin" readOnly manageWalkIns />
+<AlternativeTransactions role="admin" readOnly manageWalkIns manageConfidential manageDonations />

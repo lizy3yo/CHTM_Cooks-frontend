@@ -27,7 +27,7 @@
 		borrow: [
 			['Who can borrow', 'You must be enrolled in a lab class. Your trust score must be 60 or higher, and you must have no missing or damaged equipment waiting to be replaced.'],
 			['Sending a request', 'Pick the equipment, your class, the day and the purpose (lab exercise, project, demonstration or other). The purpose and notes together can be up to 300 characters.'],
-			['Choosing the day and time', 'Book at least two days ahead: the earliest day is the day after tomorrow. Same-day and next-day requests are not allowed. Pickup and return are between 8:00 AM and 5:00 PM on the same day.'],
+			['Choosing the day and time', 'You can book the day after tomorrow or the day after that. Same-day and next-day requests are not allowed. Pickup and return are between 8:00 AM and 5:00 PM on the same day.'],
 			['Approval and pickup', 'Your instructor approves the request, the custodian prepares it, and you pick it up at the lab desk by showing your QR code.'],
 			['One request at a time', 'You can have one open request. Request equipment shows where it is: waiting, being prepared, ready for pickup or borrowed. You can send the next one once it is returned. You can cancel while it is still under review.'],
 			['Terms', 'Equipment is for school use only. You are responsible for it from pickup until the custodian checks it back in.']
@@ -246,6 +246,12 @@
 		}
 		.gauge b {
 			font-size: 18px;
+		}
+	}
+	/* Small phones: the score sits above the text so the text gets the full width. */
+	@media (max-width: 379px) {
+		.hero {
+			flex-direction: column;
 		}
 	}
 	@media print {

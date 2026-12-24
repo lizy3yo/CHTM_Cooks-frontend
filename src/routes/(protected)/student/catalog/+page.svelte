@@ -45,9 +45,9 @@
 
 	// ── The days a student can book ────────────────────────────────────────
 	// The earliest day is the day after tomorrow (same-day and next-day are
-	// never allowed; BorrowRequestController::bookingWindow), up to a week ahead
-	// (the default window), in the school's time zone. The cards show the first
-	// two days; the equipment panel shows them all. The same dates as the
+	// never allowed; BorrowRequestController::bookingWindow), then the day after
+	// that (the default window), in the school's time zone. The cards and the
+	// equipment panel show both. The same dates as the
 	// request page, so both read the same cached availability.
 	function bookableDay(offset: number) {
 		const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
@@ -60,7 +60,7 @@
 			long: `${part({ weekday: 'short' })}, ${part({ month: 'short', day: 'numeric' })}`
 		};
 	}
-	const days = [2, 3, 4, 5, 6, 7].map(bookableDay);
+	const days = [2, 3].map(bookableDay);
 	const CARD_DAYS = 2;
 
 	// UI State Management

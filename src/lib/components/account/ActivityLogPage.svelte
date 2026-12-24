@@ -356,10 +356,10 @@
 					{#each paged as l (l.id)}
 						<tr class="r" tabindex="0" onclick={() => (openLog = l)} onkeydown={(e) => e.key === 'Enter' && (openLog = l)}>
 							<td><span class="badge {actionTone(l.action)}">{actionText(l.action)}</span></td>
-							<td><span class="b">{l.entityName || 'Unnamed'}</span><span class="s">{kindText(l.entityType)}{#if changeLine(l)} · {changeLine(l)}{/if}</span></td>
+							<td class="what"><span class="b">{l.entityName || 'Unnamed'}</span><span class="s">{kindText(l.entityType)}{#if changeLine(l)} · {changeLine(l)}{/if}</span></td>
 							<td><span class="who">{#if l.userProfilePhotoUrl}<span class="av sm"><img src={l.userProfilePhotoUrl} alt="" /></span>{:else}<span class="av sm">{initials(l.userName)}</span>{/if}<span><span class="b">{l.userName || 'System'}</span><span class="s">{roleText(l.userRole)}</span></span></span></td>
 							<td>{formatDateTime(l.timestamp)}</td>
-							<td><Chev size={16} class="chev" /></td>
+							<td class="chev"><Chev size={16} class="chev" /></td>
 						</tr>
 					{:else}
 						<tr><td colspan="5" class="empty">{loading ? 'Loading the activity log…' : filtersOn ? 'Nothing matches these filters.' : 'No activity yet.'}</td></tr>
@@ -481,3 +481,12 @@
 		{/if}
 	{/snippet}
 </SidePanel>
+
+<style>
+	/* Phone cards: what changed gets the whole card width. */
+	@media (max-width: 900px) {
+		td.what {
+			grid-column: 1 / -1;
+		}
+	}
+</style>
