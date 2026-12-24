@@ -1022,7 +1022,7 @@
 				}
 			} else {
 				if (!selectedStudent) {
-					toastStore.error('Please select a student from the lookup database.');
+					toastStore.error('Choose the student from the list first.');
 					return;
 				}
 				if (!selectedClassCode) {
@@ -1068,7 +1068,7 @@
 			email = customStudentEmail;
 		} else {
 			if (!selectedStudent) {
-				toastStore.error('Please select a student from the lookup database.');
+				toastStore.error('Choose the student from the list first.');
 				return;
 			}
 			name = `${selectedStudent.firstName} ${selectedStudent.lastName}`;
@@ -1697,7 +1697,7 @@
 	sortBy: string,
 	setSort: (v: 'name' | 'category' | 'availability') => void
 )}
-	<div class="tools" style="grid-column:1/-1;margin:0">
+	<div class="tools duo" style="grid-column:1/-1;margin:0">
 		<label class="search"><Search size={16} /><input type="search" bind:value={itemSearchQuery} placeholder="Search equipment by name, category or specification" aria-label="Search equipment" /></label>
 		<select value={category} onchange={(e) => setCategory((e.target as HTMLSelectElement).value)} aria-label="Category">
 			<option value="all">All categories</option>
@@ -2101,7 +2101,7 @@
 
 {#if showDeedModal}
 	<DeedOfDonationModal
-		itemNames={inventoryItems.filter((item) => !item.archived).map((item) => item.name)}
+		equipment={inventoryItems.filter((item) => !item.archived)}
 		onClose={() => (showDeedModal = false)}
 		onSaved={refreshDonationsAfterImport}
 	/>

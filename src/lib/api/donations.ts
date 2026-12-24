@@ -67,6 +67,8 @@ export interface DeedItemInput {
 	unit?: string;
 	/** Category a new inventory item is filed under. */
 	toolsOrEquipment?: 'Tools' | 'Equipment';
+	/** Stored photo, for new equipment or equipment without one. */
+	picture?: string;
 }
 
 /** A deed with its items, or with only an OR number and an amount. */
