@@ -9,6 +9,7 @@ import type { BorrowRequestRecord, BorrowRequestStatus } from '$lib/api/borrowRe
 import type { ReplacementObligation } from '$lib/api/replacementObligations';
 import { buildRequestTimeline, approverName, inspectionUnits } from '$lib/utils/requestTimeline';
 import { statusLabel } from '$lib/utils/statusDisplay';
+import { sizeLabel } from '$lib/utils/equipmentDisplay';
 
 /** Statuses that count as "a request in progress" (BorrowRequestController). */
 export const OPEN_STATUSES: BorrowRequestStatus[] = [
@@ -275,7 +276,7 @@ function itemsOf(
 ): TrackerItem[] {
 	return r.items.map((i) => {
 		const n = note(i);
-		return { itemId: i.itemId, name: i.name, picture: i.picture ?? null, quantity: i.quantity, note: n.note, bad: !!n.bad };
+		return { itemId: i.itemId, name: i.name, picture: i.picture ?? null, quantity: i.quantity, note: [sizeLabel(i.specification), n.note].filter(Boolean).join(' · '), bad: !!n.bad };
 	});
 }
 
@@ -306,7 +307,9 @@ interface Options {
 export function buildOpenView(r: BorrowRequestRecord, opts: Options = {}): TrackerView {
 	const code = requestCode(r.id);
 	const instructor = instructorOf(r);
-	const decider = approverName(r) ?? instructor;
+	// Whoever decided: an admin can answer in place of the instructor.
+	const decliner = r.events?.filter((e) => e.event === 'rejected').at(-1)?.actorName;
+	const decider = decliner || approverName(r) || instructor;
 	const day = dayLabel(r.borrowDate);
 	const borrowDayToday = isToday(new Date(r.borrowDate));
 	const pickTime = timeLabel(r.borrowDate);
@@ -545,8 +548,10 @@ export function buildHoldView(
 	const remaining = (o: ReplacementObligation) => Math.max(1, o.balance || o.quantity || o.amount || 1);
 	const owedPieces = list.reduce((a, o) => a + remaining(o), 0);
 	const one = list.length === 1 ? list[0] : null;
+	// What was lost or broken; `remaining` is what must come back (3 for each by default).
+	const lostCount = one ? Math.max(1, one.quantity || 0) : 0;
 	const what = one
-		? `${remaining(one)} ${one.itemName.toLowerCase()}`
+		? `${lostCount} ${one.itemName.toLowerCase()}`
 		: list.length
 			? plural(owedPieces, 'piece') + ' of equipment'
 			: 'Equipment';
@@ -582,7 +587,7 @@ export function buildHoldView(
 
 	const pickedUp = record?.pickedUpAt ?? null;
 	const backAt = record?.returnedAt ?? record?.missingAt ?? null;
-	const problem = one ? `${remaining(one)} ${one.itemName.toLowerCase()} ${how}` : list.length ? `${plural(owedPieces, 'piece')} to replace` : 'Equipment missing';
+	const problem = one ? `${lostCount} ${one.itemName.toLowerCase()} ${how}` : list.length ? `${plural(owedPieces, 'piece')} to replace` : 'Equipment missing';
 
 	const next = one
 		? [
@@ -591,7 +596,11 @@ export function buildHoldView(
 				'Borrowing opens again as soon as it is checked.'
 			]
 		: list.length
-			? ['Buy or bring a matching piece for each one listed under Equipment.', 'Hand them to the custodian at the lab desk.', 'Borrowing opens again as soon as they are checked.']
+			? [
+					`Buy or bring the matching pieces, same kind and size: ${list.map((o) => `${remaining(o)} ${o.itemName.toLowerCase()}`).join(', ')}.`,
+					'Hand them to the custodian at the lab desk.',
+					'Borrowing opens again as soon as they are checked.'
+				]
 			: ['Talk to the custodian at the lab desk about the missing equipment.', 'Bring back or replace what is missing.', 'Borrowing opens again as soon as it is settled.'];
 
 	return {
@@ -605,7 +614,7 @@ export function buildHoldView(
 		sub: record ? `sent ${dayTimeLabel(record.createdAt)}` : 'Borrowing is on hold',
 		head: 'Borrowing is on hold',
 		eta: due ? `Replace it by ${dueDay}` : 'See the custodian at the lab desk',
-		text: `${what.charAt(0).toUpperCase() + what.slice(1)} from ${code} ${one ? `${remaining(one) === 1 ? 'is' : 'are'} ${how}` : list.length ? 'must be replaced' : 'is missing'}. Bring ${one ? `${remaining(one) === 1 ? 'one' : remaining(one)} matching ${one.itemName.toLowerCase()}${remaining(one) === 1 ? '' : 's'}` : 'matching equipment'} to the lab desk. Until it is replaced you cannot send a new request, and missing or damaged equipment can lead to disciplinary action.`,
+		text: `${what.charAt(0).toUpperCase() + what.slice(1)} from ${code} ${one ? `${lostCount === 1 ? 'is' : 'are'} ${how}` : list.length ? 'must be replaced' : 'is missing'}. Bring ${one ? `${remaining(one) === 1 ? 'one' : remaining(one)} matching ${one.itemName.toLowerCase()}${remaining(one) === 1 ? '' : 's'}` : 'matching equipment'} to the lab desk. Until it is replaced you cannot send a new request, and missing or damaged equipment can lead to disciplinary action.`,
 		showQr: false,
 		canCancel: false,
 		canAppeal: false,
@@ -625,7 +634,7 @@ export function buildHoldView(
 		helpText: 'Borrowing opens again once the equipment is replaced.',
 		owed: {
 			title: one ? `How to replace the ${one.itemName.toLowerCase()}` : 'How to replace the equipment',
-			sub: `${code} · ${one ? `${remaining(one)} ${how}` : plural(owedPieces || 1, 'piece') + ' owed'}${due ? ` · replace by ${dueDay}` : ''}`,
+			sub: `${code} · ${one ? `${plural(remaining(one), 'piece')} owed` : plural(owedPieces || 1, 'piece') + ' owed'}${due ? ` · replace by ${dueDay}` : ''}`,
 			due: dueDay
 		}
 	};

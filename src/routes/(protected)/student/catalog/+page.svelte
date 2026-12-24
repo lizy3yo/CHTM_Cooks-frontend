@@ -18,7 +18,7 @@
 	import type { DayAvailability } from '$lib/api/inventory';
 	import { subscribeToInventoryChanges } from '$lib/api/inventory';
 	import { borrowRequestsAPI, type BorrowRequestRecord } from '$lib/api/borrowRequests';
-	import { replacementObligationsAPI } from '$lib/api/replacementObligations';
+	import { replacementObligationsAPI, type ReplacementObligation } from '$lib/api/replacementObligations';
 	import { requestCartCount, requestCartStore, requestCartItems, requestCartInitialized } from '$lib/stores/requestCart';
 	import { get } from 'svelte/store';
 	import { toastStore } from '$lib/stores/toast';
@@ -85,6 +85,7 @@
 	let enrollmentError = $state(false);
 	let availableClassCodes = $state<any[]>([]);
 	let unresolvedObligationCount = $state(0);
+	let owedNow = $state<ReplacementObligation[]>([]);
 
 	// This student's own requests (the server returns only theirs). They feed
 	// the one-request lock and "Your history with it" in the panel.
@@ -171,7 +172,7 @@
 			const [obResponse, reqResponse] = await Promise.all([
 				replacementObligationsAPI.getObligations({
 					status: 'pending',
-					limit: 1
+					limit: 20
 				}),
 				borrowRequestsAPI.list({
 					status: 'missing',
@@ -179,6 +180,7 @@
 				})
 			]);
 			const pendingObligations = obResponse.total || 0;
+			owedNow = obResponse.obligations ?? [];
 			const missingRequests = reqResponse.total || 0;
 			unresolvedObligationCount = Math.max(pendingObligations, missingRequests);
 		} catch {
@@ -814,6 +816,15 @@
 		return statusLabel(st).toLowerCase();
 	}
 	const holdLine = $derived.by(() => {
+		// What is still owed now: a request can have one piece settled and another not.
+		const o = owedNow[0];
+		if (o) {
+			const more = owedNow.length - 1;
+			return {
+				what: `${o.type === 'damaged' ? 'damaged' : 'missing'} ${o.itemName.toLowerCase()}${more ? ` and ${more} more` : ''}`,
+				code: o.requestCode || (o.borrowRequestId ? reqCode(o.borrowRequestId) : 'your walk-in')
+			};
+		}
 		const r = missingRequest;
 		if (!r) return null;
 		const line = r.items.find((i) => i.inspection && i.inspection.status !== 'good');
@@ -1148,7 +1159,7 @@
 					</span>
 				{/each}
 			</span>
-			<span><b>{cartPieces} {cartPieces === 1 ? 'piece' : 'pieces'}</b><span class="cbmore"> of {cartKinds} equipment in your request</span></span>
+			<span><b>{cartPieces} {cartPieces === 1 ? 'piece' : 'pieces'}</b><span class="cbmore">{' '}of {cartKinds} equipment in your request</span></span>
 			<a class="btn primary" href="/student/request">Continue<ChevronRight size={15} /></a>
 		</div>
 	{/if}

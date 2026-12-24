@@ -27,6 +27,7 @@
 	import { classCodesAPI, type ClassCodeResponse } from '$lib/api/classCodes';
 	import { toastStore } from '$lib/stores/toast';
 	import { formatDate } from '$lib/utils/dates';
+	import { sizeLabel } from '$lib/utils/equipmentDisplay';
 	import { sizedItemImage } from '$lib/utils/itemImage';
 	import Dialog from '$lib/components/ui/Dialog.svelte';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
@@ -185,14 +186,15 @@
 			if (c) next.set(r.classCodeId, c);
 			else missing.add(r.classCodeId);
 		}
-		for (const id of missing) {
-			try {
-				next.set(id, await classCodesAPI.getById(id));
-			} catch {
-				/* class names are optional */
-			}
-		}
 		classCache = next;
+		// A few at a time: one by one took many seconds for a full list of classes.
+		const ids = [...missing];
+		for (let i = 0; i < ids.length; i += 6) {
+			const found = await Promise.allSettled(ids.slice(i, i + 6).map((id) => classCodesAPI.getById(id)));
+			const merged = new Map(classCache);
+			found.forEach((f, k) => f.status === 'fulfilled' && merged.set(ids[i + k], f.value)); // class names are optional
+			classCache = merged;
+		}
 	}
 	const classOf = (r: BorrowRequestRecord) => {
 		const c = r.classCodeId ? classCache.get(r.classCodeId) : null;
@@ -513,7 +515,7 @@
 		const blob = new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' });
 		const a = document.createElement('a');
 		a.href = URL.createObjectURL(blob);
-		a.download = `requests-${new Date().toISOString().slice(0, 10)}.csv`;
+		a.download = `requests-${new Date().toLocaleDateString('en-CA')}.csv`;
 		a.click();
 		URL.revokeObjectURL(a.href);
 	}
@@ -731,7 +733,7 @@
 			{#if confirm.key === 'handover' && r}
 				<ul class="plines">
 					{#each r.items as it (it.itemId)}
-						<li><button type="button" class="eqi eqlink" style="flex:1;min-width:0;border-radius:8px" onclick={() => openEquipment(it.itemId)} aria-label="See the details of {it.name}"><span class="eph" style="--s:32px">{#if picOf(it)}<img src={sizedItemImage(picOf(it), 64)} alt="" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span><span class="eqt"><span class="eqn">{it.name}</span></span></button><b>×{it.quantity}</b></li>
+						<li><button type="button" class="eqi eqlink" style="flex:1;min-width:0;border-radius:8px" onclick={() => openEquipment(it.itemId)} aria-label="See the details of {it.name}"><span class="eph" style="--s:32px">{#if picOf(it)}<img src={sizedItemImage(picOf(it), 64)} alt="" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span><span class="eqt"><span class="eqn">{it.name}</span>{#if it.specification}<small>{sizeLabel(it.specification)}</small>{/if}</span></button><b>×{it.quantity}</b></li>
 					{/each}
 				</ul>
 				<ul class="mnext">

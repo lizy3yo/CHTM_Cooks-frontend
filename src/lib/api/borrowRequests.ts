@@ -59,6 +59,8 @@ export interface BorrowRequestItem {
 	name: string;
 	quantity: number;
 	category?: string;
+	/** The size, e.g. 10"X3": several pieces of equipment share one name. */
+	specification?: string | null;
 	picture?: string;
 	inspection?: {
 		status: 'good' | 'damaged' | 'missing';
