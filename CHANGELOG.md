@@ -4,6 +4,19 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.14] - 2026-12-25
+
+### Added
+- Log deed of donation: every row shows its equipment's photo. New
+  equipment needs one, uploaded or taken with the camera.
+
+### Changed
+- Process walk-in: the category and sort lists sit side by side.
+
+### Fixed
+- Return inspection: the Good, Damaged, Missing and Extra boxes are the
+  same size, and the totals keep their whole words on phones.
+
 ## [2.0.13] - 2026-12-25
 
 ### Added
