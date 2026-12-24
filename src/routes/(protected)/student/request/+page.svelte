@@ -50,6 +50,7 @@
 		type TrackerView
 	} from '$lib/components/student/request/requestTracker';
 	import { sizedItemImage } from '$lib/utils/itemImage';
+	import { sizeLabel } from '$lib/utils/equipmentDisplay';
 	import { catalogAPI, type CatalogItem, type CatalogResponse } from '$lib/api/catalog';
 	import { openEquipment } from '$lib/stores/details.svelte';
 	import { subscribeToInventoryChanges, type DayAvailability } from '$lib/api/inventory';
@@ -409,6 +410,8 @@
 		return items;
 	});
 	/** The day after the chosen one that can also be booked (picker hints). */
+	/** The size shown beside a name (items without one carry a placeholder text). */
+	const sizeOf = (i: { specification?: string }) => (i.specification && !/^no specification/i.test(i.specification) ? sizeLabel(i.specification) : '');
 	const nextBookable = $derived(catalogDates.find((d) => d > borrowDate) ?? null);
 
 	function buildPurposeText(): string {
@@ -1404,7 +1407,7 @@
 									{#if item.available === 0 && !item.isrequired}
 										<span class="c-red">None free on the days you can book. Remove it to continue.</span>
 									{:else}
-										up to {maxFor(item)} allowed · {freeOn(item, borrowDate)} free on {shortDayLabel(borrowDate)}
+										{#if sizeOf(item)}<b>{sizeOf(item)}</b> · {/if}up to {maxFor(item)} allowed · {freeOn(item, borrowDate)} free on {shortDayLabel(borrowDate)}
 									{/if}
 								</small>
 							</div>
@@ -1487,7 +1490,7 @@
 					{#if errors.borrowDate}<p class="req-err">{errors.borrowDate}</p>{/if}
 					<div class="dtime" data-tour="time-dropdown">
 						<h4>What time?</h4>
-						<TimeRange bind:pickup={borrowTime} bind:back={returnTime} pickupError={errors.borrowTime} backError={errors.returnTime} />
+						<TimeRange bind:pickup={borrowTime} bind:back={returnTime} day={borrowDate ? shortDayLabel(borrowDate) : ''} pickupError={errors.borrowTime} backError={errors.returnTime} />
 					</div>
 				</div>
 
@@ -1602,7 +1605,7 @@
 					</div>
 					{#each pageOf(selectedItems, reviewPage) as item (item.id)}
 						<div class="srow">
-							<span class="eqi">{@render photo(item.id, item.name, item.picture, 32)}<span class="eqt"><span class="eqn">{item.name}</span></span></span>
+							<span class="eqi">{@render photo(item.id, item.name, item.picture, 32)}<span class="eqt"><span class="eqn">{item.name}</span>{#if sizeOf(item)}<small>{sizeOf(item)}</small>{/if}</span></span>
 							<b>× {item.requestedQuantity}</b>
 						</div>
 					{:else}
@@ -1720,7 +1723,7 @@
 						<div class="pt">
 							<b>{item.name}</b>
 							<small>
-								{item.category} · {shortDayLabel(borrowDate).replace(/,.*$/, '')} {parseDay(borrowDate).getDate()}: {freeOn(item, borrowDate)} free{#if nextBookable}{' · '}{shortDayLabel(nextBookable).replace(/,.*$/, '')} {parseDay(nextBookable).getDate()}: {freeOn(item, nextBookable)} free{/if}
+								{#if sizeOf(item)}{sizeOf(item)} · {/if}{item.category} · {shortDayLabel(borrowDate).replace(/,.*$/, '')} {parseDay(borrowDate).getDate()}: {freeOn(item, borrowDate)} free{#if nextBookable}{' · '}{shortDayLabel(nextBookable).replace(/,.*$/, '')} {parseDay(nextBookable).getDate()}: {freeOn(item, nextBookable)} free{/if}
 							</small>
 						</div>
 						{#if added}

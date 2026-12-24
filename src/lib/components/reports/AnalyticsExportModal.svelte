@@ -216,6 +216,10 @@
 
 		<div class="flex min-h-full items-end justify-center p-0 sm:items-center sm:p-4">
 			<div
+				role="dialog"
+				aria-modal="true"
+				aria-label="Export analytics report"
+				tabindex="-1"
 				class="animate-scaleIn relative w-full max-w-xl overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
 			>
 				<!-- Header -->

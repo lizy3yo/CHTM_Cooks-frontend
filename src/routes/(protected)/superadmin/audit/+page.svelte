@@ -336,7 +336,7 @@
 
 	/** Downloads what the current tab shows (with its search and filters) as CSV. */
 	function exportAuditLogs() {
-		const stamp = new Date().toISOString().slice(0, 10);
+		const stamp = new Date().toLocaleDateString('en-CA');
 		const when = (d: Date | string) => formatDateTime(d);
 		let header = ['Date and time', 'Person', 'Role', 'What they did', 'Details', 'IP address'];
 		let rows: (string | number | null | undefined)[][] = [];

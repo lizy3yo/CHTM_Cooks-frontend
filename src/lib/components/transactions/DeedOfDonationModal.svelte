@@ -7,24 +7,35 @@
 	 * the signed deed. A deed may instead carry only an official receipt
 	 * number and an amount, which is recorded without changing stock.
 	 */
-	import { FileSignature, X, Plus, Trash2, Upload, LoaderCircle, FileText, Check } from 'lucide-svelte';
+	import { onDestroy } from 'svelte';
+	import { FileSignature, X, Plus, Trash2, Upload, LoaderCircle, FileText, Check, Camera } from 'lucide-svelte';
 	import Dialog from '$lib/components/ui/Dialog.svelte';
+	import CameraDialog from '$lib/components/ui/CameraDialog.svelte';
+	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
 	import { donationsAPI, type DonationProgram, type DonationResponse } from '$lib/api/donations';
 	import { uploadInventoryImage } from '$lib/api/inventory';
+	import { sizeLabel } from '$lib/utils/equipmentDisplay';
 	import { peso } from '$lib/utils/deedOfDonation';
 	import { toastStore } from '$lib/stores/toast';
+	import { MAX_PHOTO_BYTES, MAX_PLAIN_FILE_BYTES } from '$lib/utils/shrinkPhoto';
+
+	interface KnownEquipment {
+		id: string | number;
+		name: string;
+		specification?: string | null;
+		picture?: string | null;
+	}
 
 	interface Props {
-		/** Existing inventory item names, offered as suggestions. */
-		itemNames?: string[];
+		/** Equipment already in the inventory: suggested by name, shown with its photo. */
+		equipment?: KnownEquipment[];
 		onClose: () => void;
 		onSaved?: (donations: DonationResponse[]) => void;
 	}
 
-	let { itemNames = [], onClose, onSaved }: Props = $props();
+	let { equipment = [], onClose, onSaved }: Props = $props();
 
 	const MAX_FILES = 5;
-	const MAX_FILE_BYTES = 10 * 1024 * 1024;
 	const PROGRAMS: { value: DonationProgram; label: string }[] = [
 		{ value: 'BSHM', label: 'BSHM - Bachelor of Science in Hospitality Management' },
 		{ value: 'BSTM', label: 'BSTM - Bachelor of Science in Tourism Management' }
@@ -37,15 +48,20 @@
 		unitCost: number | null;
 		/** A new item is filed under this category. */
 		type: 'Tools' | 'Equipment';
+		/** Photo picked or taken for equipment that has none, sent when the deed is saved. */
+		photo: File | null;
+		photoUrl: string;
+		/** Where the photo was stored, so a second try does not send it again. */
+		sentUrl: string;
 	}
 
 	let nextKey = 1;
-	const blankRow = (): ItemRow => ({ key: nextKey++, itemName: '', quantity: 1, unitCost: null, type: 'Tools' });
+	const blankRow = (): ItemRow => ({ key: nextKey++, itemName: '', quantity: 1, unitCost: null, type: 'Tools', photo: null, photoUrl: '', sentUrl: '' });
 
 	let representativeName = $state('');
 	let email = $state('');
 	let program = $state<DonationProgram | ''>('');
-	let dateDonated = $state(new Date().toISOString().split('T')[0]);
+	let dateDonated = $state(new Date().toLocaleDateString('en-CA'));
 	let receiptOnly = $state(false);
 	let rows = $state<ItemRow[]>([blankRow()]);
 	let orNumber = $state('');
@@ -53,17 +69,51 @@
 	let notes = $state('');
 	let files = $state<File[]>([]);
 	let saving = $state(false);
+	/** The row the camera is open for. */
+	let cameraFor = $state<number | null>(null);
 
-	const today = new Date().toISOString().split('T')[0];
+	const today = new Date().toLocaleDateString('en-CA');
 	// The inventory can hold two items with the same name; suggest each once.
-	const suggestions = $derived([...new Set(itemNames)].sort((a, b) => a.localeCompare(b)));
+	const suggestions = $derived([...new Set(equipment.map((e) => e.name))].sort((a, b) => a.localeCompare(b)));
+	// The server adds the pieces to the first equipment with the name; show that one.
+	const byName = $derived.by(() => {
+		const map = new Map<string, KnownEquipment>();
+		for (const e of [...equipment].sort((a, b) => Number(a.id) - Number(b.id))) {
+			const key = e.name.trim().toLowerCase();
+			if (!map.has(key)) map.set(key, e);
+		}
+		return map;
+	});
+	const known = (row: ItemRow) => byName.get(row.itemName.trim().toLowerCase());
+	/** A photo already in the inventory is kept; one is only added where there is none. */
+	const needsPhoto = (row: ItemRow) => !known(row)?.picture;
 	const itemsTotal = $derived(rows.reduce((sum, r) => sum + (r.quantity || 0) * (r.unitCost || 0), 0));
 
 	function addRow(): void {
 		rows = [...rows, blankRow()];
 	}
 
+	function setPhoto(key: number, file: File | undefined | null): void {
+		const row = rows.find((r) => r.key === key);
+		if (!row) return;
+		if (file && !file.type.startsWith('image/')) {
+			toastStore.error('Choose a photo (PNG, JPG or WEBP).');
+			return;
+		}
+		if (file && file.size > MAX_PHOTO_BYTES) {
+			toastStore.error('This photo is too large. Choose one up to 25 MB.');
+			return;
+		}
+		if (row.photoUrl) URL.revokeObjectURL(row.photoUrl);
+		row.photo = file ?? null;
+		row.photoUrl = file ? URL.createObjectURL(file) : '';
+		row.sentUrl = '';
+	}
+
+	onDestroy(() => rows.forEach((r) => r.photoUrl && URL.revokeObjectURL(r.photoUrl)));
+
 	function removeRow(key: number): void {
+		setPhoto(key, null);
 		rows = rows.length === 1 ? [blankRow()] : rows.filter((r) => r.key !== key);
 	}
 
@@ -71,9 +121,9 @@
 		const picked = Array.from(input.files ?? []);
 		input.value = '';
 
-		const tooBig = picked.find((f) => f.size > MAX_FILE_BYTES);
+		const tooBig = picked.find((f) => f.size > (f.type.startsWith('image/') ? MAX_PHOTO_BYTES : MAX_PLAIN_FILE_BYTES));
 		if (tooBig) {
-			toastStore.error(`${tooBig.name} is larger than 10 MB.`, 'File too large');
+			toastStore.error(`${tooBig.name} is too large. A PDF can be up to 4 MB and a photo up to 25 MB.`, 'File too large');
 			return;
 		}
 		if (files.length + picked.length > MAX_FILES) {
@@ -95,6 +145,8 @@
 		const filled = rows.filter((r) => r.itemName.trim());
 		if (filled.length === 0) return 'Add at least one donated item.';
 		if (filled.some((r) => !r.quantity || r.quantity < 1)) return 'Every item needs a quantity of at least 1.';
+		const noPhoto = filled.find((r) => !known(r) && !r.photo);
+		if (noPhoto) return `Add a photo of ${noPhoto.itemName.trim()}. It is new equipment.`;
 		return null;
 	}
 
@@ -110,6 +162,14 @@
 			const uploaded: string[] = [];
 			for (const file of files) {
 				uploaded.push((await uploadInventoryImage(file, 'deed')).url);
+			}
+
+			if (!receiptOnly) {
+				for (const row of rows) {
+					if (row.itemName.trim() && row.photo && needsPhoto(row) && !row.sentUrl) {
+						row.sentUrl = (await uploadInventoryImage(row.photo)).url;
+					}
+				}
 			}
 
 			const result = await donationsAPI.createDeed({
@@ -129,7 +189,8 @@
 								itemName: r.itemName.trim(),
 								quantity: r.quantity ?? 1,
 								unitCost: r.unitCost ?? undefined,
-								toolsOrEquipment: r.type
+								toolsOrEquipment: r.type,
+								picture: (needsPhoto(r) && r.sentUrl) || undefined
 							}))
 			});
 
@@ -181,13 +242,31 @@
 					<thead><tr><th>Equipment</th><th style="width:118px">Type</th><th style="width:76px">Qty</th><th style="width:112px">Value each</th><th style="width:100px">Line total</th><th style="width:40px"></th></tr></thead>
 					<tbody>
 						{#each rows as row, i (row.key)}
+							{@const match = known(row)}
+							{@const name = row.itemName.trim()}
 							<tr>
-								<td><input type="text" list="deedItemNames" bind:value={row.itemName} placeholder="Frying pan" aria-label="Equipment {i + 1} name" /></td>
-								<td><select bind:value={row.type} aria-label="Equipment {i + 1} type"><option>Tools</option><option>Equipment</option></select></td>
-								<td><input type="number" min="1" step="1" bind:value={row.quantity} aria-label="Equipment {i + 1} quantity" /></td>
-								<td><input type="number" min="0" step="0.01" bind:value={row.unitCost} placeholder="₱0" aria-label="Equipment {i + 1} value each" /></td>
-								<td class="b">{peso((row.quantity || 0) * (row.unitCost || 0))}</td>
-								<td><button type="button" class="ib" onclick={() => removeRow(row.key)} aria-label="Remove equipment {i + 1}"><Trash2 size={14} /></button></td>
+								<td>
+									<div class="deedeq">
+										<EquipmentPhoto name={name || 'this equipment'} picture={match?.picture || row.photoUrl || null} size={44} />
+										<div>
+											<input type="text" list="deedItemNames" bind:value={row.itemName} placeholder="Frying pan" aria-label="Equipment {i + 1} name" />
+											{#if match?.picture}
+												<small>{['Already in the inventory', sizeLabel(match.specification)].filter(Boolean).join(' · ')}</small>
+											{:else if name}
+												<span class="deedph">
+													<small>{row.photo ? 'Photo added' : match ? 'No photo yet' : 'Needs a photo'}</small>
+													<label class="link"><Upload size={13} />{row.photo ? 'Change' : 'Upload'}<input type="file" accept="image/*" class="sr-only" aria-label="Upload a photo of {name}" onchange={(e) => { setPhoto(row.key, e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} /></label>
+													<button type="button" class="link" onclick={() => (cameraFor = row.key)} aria-label="Take a photo of {name}"><Camera size={13} />Take photo</button>
+												</span>
+											{/if}
+										</div>
+									</div>
+								</td>
+								<td data-l="Type"><select bind:value={row.type} aria-label="Equipment {i + 1} type"><option>Tools</option><option>Equipment</option></select></td>
+								<td data-l="Qty"><input type="number" min="1" step="1" bind:value={row.quantity} aria-label="Equipment {i + 1} quantity" /></td>
+								<td data-l="Value each"><input type="number" min="0" step="0.01" bind:value={row.unitCost} placeholder="₱0" aria-label="Equipment {i + 1} value each" /></td>
+								<td class="b" data-l="Line total">{peso((row.quantity || 0) * (row.unitCost || 0))}</td>
+								<td class="rm"><button type="button" class="ib" onclick={() => removeRow(row.key)} aria-label="Remove equipment {i + 1}"><Trash2 size={14} /></button></td>
 							</tr>
 						{/each}
 					</tbody>
@@ -197,7 +276,7 @@
 				<button type="button" class="link" onclick={addRow}><Plus size={14} />Add more equipment</button>
 				<small>Total value: <b>{peso(itemsTotal)}</b></small>
 			</span>
-			<small>Equipment already in the inventory gets the pieces added. A new name creates new equipment under Tools or Equipment.</small>
+			<small>Equipment already in the inventory shows its photo and gets the pieces added. A new name creates new equipment and needs a photo.</small>
 		{/if}
 	</div>
 	{#if !receiptOnly}
@@ -208,7 +287,7 @@
 			<div class="pickrow" style="cursor:default"><FileText size={16} /><div style="flex:1;min-width:0"><b>{file.name}</b></div><button type="button" class="ib" aria-label="Remove {file.name}" onclick={() => (files = files.filter((_, index) => index !== i))}><X size={14} /></button></div>
 		{/each}
 		{#if files.length < MAX_FILES}
-			<label class="drop"><Upload size={18} /><b>Signed deed (PDF or photo), optional for now</b><small>Up to {MAX_FILES} files, 10 MB each. You can also add it later from the donation's details.</small><input type="file" accept="application/pdf,image/*" multiple hidden onchange={(e) => addFiles(e.currentTarget)} /></label>
+			<label class="drop"><Upload size={18} /><b>Signed deed (PDF or photo), optional for now</b><small>Up to {MAX_FILES} files. A PDF can be up to 4 MB, a photo up to 25 MB. You can also add it later from the donation's details.</small><input type="file" accept="application/pdf,image/*" multiple hidden onchange={(e) => addFiles(e.currentTarget)} /></label>
 		{/if}
 	</div>
 	<label class="fld full"><span>Notes</span><textarea rows="2" bind:value={notes}></textarea></label>
@@ -217,3 +296,8 @@
 		<button type="button" class="btn primary" onclick={save} disabled={saving}>{#if saving}<LoaderCircle size={15} class="animate-spin" />Saving…{:else}<Check size={15} />Save deed{/if}</button>
 	{/snippet}
 </Dialog>
+
+{#if cameraFor !== null}
+	{@const row = rows.find((r) => r.key === cameraFor)}
+	<CameraDialog title="Take a photo" subtitle={row?.itemName.trim()} onphoto={(file) => cameraFor !== null && setPhoto(cameraFor, file)} onclose={() => (cameraFor = null)} />
+{/if}

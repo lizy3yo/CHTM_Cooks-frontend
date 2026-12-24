@@ -65,7 +65,7 @@
 						<div class="min-w-0">
 							<h2 id="incident-modal-title" class="truncate text-lg font-bold text-gray-900">{summary.studentName}</h2>
 							<p class="truncate text-xs text-gray-500">
-								{summary.email ?? '—'}{#if summary.yearLevel} · {summary.yearLevel}{/if}{#if summary.block} · Block {summary.block}{/if}
+								{summary.email ?? '—'}{summary.yearLevel ? ` · ${summary.yearLevel}` : ''}{summary.block ? ` · Block ${summary.block}` : ''}
 							</p>
 						</div>
 					</div>

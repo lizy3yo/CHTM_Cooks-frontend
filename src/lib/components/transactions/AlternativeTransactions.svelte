@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { neutralizeFormula } from '$lib/utils/csv';
+	import { sizeAndCategory } from '$lib/utils/equipmentDisplay';
 	import { openEquipment } from '$lib/stores/details.svelte';
 	import RecordLink from '$lib/components/details/RecordLink.svelte';
 	import PersonAvatar from '$lib/components/ui/PersonAvatar.svelte';
@@ -8,7 +9,8 @@
 	import { browser } from '$app/environment';
 	import Skeleton from '$lib/components/ui/Skeleton.svelte';
 	import { usersAPI, type UserResponse } from '$lib/api/users';
-	import { inventoryItemsAPI, inventoryCategoriesAPI, type InventoryItem, type InventoryCategory } from '$lib/api/inventory';
+	import { inventoryItemsAPI, inventoryCategoriesAPI, uploadInventoryImage, type InventoryItem, type InventoryCategory } from '$lib/api/inventory';
+	import { MAX_PHOTO_BYTES } from '$lib/utils/shrinkPhoto';
 	import { classCodesAPI, type ClassCodeResponse } from '$lib/api/classCodes';
 	import { getBorrowSettings } from '$lib/api/borrowSettings';
 	import { toastStore } from '$lib/stores/toast';
@@ -191,7 +193,7 @@
 	let donationUnitCost = $state<number | null>(null);
 	let donationUnit = $state('');
 	let donationPurpose = $state('');
-	let donationDate = $state(new Date().toISOString().split('T')[0]);
+	let donationDate = $state(new Date().toLocaleDateString('en-CA'));
 	let donationNotes = $state('');
 
 	// Donation logging is a step-by-step wizard: 1) Donor  2) Item  3) Review.
@@ -208,28 +210,32 @@
 	let newItemSpecification = $state('');
 	let newItemToolsEquipment = $state('');
 	let newItemPicture = $state('');
-	let uploadingDonationImage = $state(false);
+	/** The photo picked for new donated equipment; sent when the donation is saved. */
+	let newItemPhoto: File | null = null;
 	let categoriesList = $state<InventoryCategory[]>([]);
 
 	function handleDonationImageUpload(e: Event) {
 		const input = e.target as HTMLInputElement;
 		const file = input.files?.[0];
+		input.value = '';
 		if (!file) return;
-
-		uploadingDonationImage = true;
-		try {
-			const reader = new FileReader();
-			reader.onload = (evt) => {
-				newItemPicture = evt.target?.result as string;
-				uploadingDonationImage = false;
-				toastStore.success('Image loaded for item donation preview!');
-			};
-			reader.readAsDataURL(file);
-		} catch (err) {
-			console.error('Failed to read image file:', err);
-			toastStore.error('Failed to load image file.');
-			uploadingDonationImage = false;
+		if (!file.type.startsWith('image/')) {
+			toastStore.error('Choose a photo (PNG, JPG or WEBP).');
+			return;
 		}
+		if (file.size > MAX_PHOTO_BYTES) {
+			toastStore.error('This photo is too large. Choose one up to 25 MB.');
+			return;
+		}
+		clearDonationPhoto();
+		newItemPhoto = file;
+		newItemPicture = URL.createObjectURL(file);
+	}
+
+	function clearDonationPhoto() {
+		if (newItemPicture.startsWith('blob:')) URL.revokeObjectURL(newItemPicture);
+		newItemPhoto = null;
+		newItemPicture = '';
 	}
 
 	let isSubmittingDonation = $state(false);
@@ -358,13 +364,14 @@
 					isSubmittingDonation = false;
 					return;
 				}
+				const photoUrl = newItemPhoto ? (await uploadInventoryImage(newItemPhoto)).url : undefined;
 				payload = {
 					inventoryAction: 'new_item',
 					itemName: newItemName.trim(),
 					category: newItemCategory.trim(),
 					specification: newItemSpecification.trim() || undefined,
 					toolsOrEquipment: newItemToolsEquipment.trim() || undefined,
-					picture: newItemPicture.trim() || undefined,
+					picture: photoUrl,
 					donorName: donorName.trim(),
 					quantity: donationQuantity,
 					unit: donationUnit.trim() || undefined,
@@ -392,14 +399,13 @@
 			newItemCategory = '';
 			newItemSpecification = '';
 			newItemToolsEquipment = '';
-			newItemPicture = '';
+			clearDonationPhoto();
 
 			donationsLoaded = false;
 			await fetchDonations();
 
 			// Refresh inventory items
-			const updatedItems = await inventoryItemsAPI.getAll({ includeArchived: false, forceRefresh: true });
-			inventoryItems = updatedItems.items || [];
+			inventoryItems = await loadAllEquipment(true);
 		} catch (err: any) {
 			console.error(err);
 			toastStore.error(err.message || 'Failed to record donation.');
@@ -527,6 +533,8 @@
 	}
 
 	const maxReturnDateStr = $derived(addDaysToDateStr(todayDateStr, maxAllowedDays));
+	/** "Return by" a day means any time that day in the lab, so it is only overdue the day after. */
+	const endOfDay = (day: string) => new Date(`${day}T23:59:00+08:00`).toISOString();
 
 	// Autocomplete searches
 	const filteredStudents = $derived(
@@ -914,19 +922,34 @@
 		}
 	}
 
+	// The pickers need every student and every piece of equipment, not one page
+	// of them: the inventory API gives at most 200 per read.
+	async function loadAllStudents(): Promise<UserResponse[]> {
+		let res = await usersAPI.getAll({ role: 'student', limit: 1000 });
+		if (res.pagination.total > res.users.length) res = await usersAPI.getAll({ role: 'student', limit: res.pagination.total });
+		return res.users || [];
+	}
+	async function loadAllEquipment(forceRefresh = false): Promise<InventoryItem[]> {
+		const first = await inventoryItemsAPI.getAll({ limit: 200, forceRefresh });
+		const rest = await Promise.all(
+			Array.from({ length: Math.max(0, (first.pages || 1) - 1) }, (_, k) => inventoryItemsAPI.getAll({ page: k + 2, limit: 200, forceRefresh }))
+		);
+		return [first, ...rest].flatMap((r) => r.items ?? []);
+	}
+
 	async function loadFormReferences(): Promise<void> {
 		try {
 			// Load data from APIs
-			const [studentsRes, adminsRes, instructorsRes, inventoryRes, classesRes, categoriesRes] = await Promise.all([
-				usersAPI.getAll({ role: 'student', limit: 100 }),
+			const [students, adminsRes, instructorsRes, equipment, classesRes, categoriesRes] = await Promise.all([
+				loadAllStudents(),
 				usersAPI.getAll({ role: 'superadmin', limit: 50 }),
 				usersAPI.getAll({ role: 'instructor', limit: 50 }),
-				inventoryItemsAPI.getAll({ limit: 100 }),
-				classCodesAPI.getAll({ limit: 50 }),
+				loadAllEquipment(),
+				classCodesAPI.getAll({ limit: 1000 }),
 				inventoryCategoriesAPI.getAll({ includeArchived: false })
 			]);
 
-			studentsList = studentsRes.users || [];
+			studentsList = students;
 			// Combine Superadmins and Instructors as administrators
 			adminList = [...(adminsRes.users || []), ...(instructorsRes.users || [])];
 			// Instructors see only their own students, not other staff: the
@@ -936,7 +959,7 @@
 			if ((role === 'instructor' || role === 'admin') && me && !adminList.some((a) => a.id === me.id)) {
 				adminList = [...adminList, { emailVerified: true, ...me } as unknown as UserResponse];
 			}
-			inventoryItems = inventoryRes.items || [];
+			inventoryItems = equipment;
 			classCodesList = classesRes.classCodes || [];
 			categoriesList = categoriesRes.categories || [];
 
@@ -999,11 +1022,11 @@
 				}
 			} else {
 				if (!selectedStudent) {
-					toastStore.error('Please select a student from the lookup database.');
+					toastStore.error('Choose the student from the list first.');
 					return;
 				}
 				if (!selectedClassCode) {
-					toastStore.error('Class code is required for database students.');
+					toastStore.error('Choose the class first.');
 					return;
 				}
 			}
@@ -1045,7 +1068,7 @@
 			email = customStudentEmail;
 		} else {
 			if (!selectedStudent) {
-				toastStore.error('Please select a student from the lookup database.');
+				toastStore.error('Choose the student from the list first.');
 				return;
 			}
 			name = `${selectedStudent.firstName} ${selectedStudent.lastName}`;
@@ -1054,7 +1077,7 @@
 		}
 
 		if (!selectedClassCode && !isCustomBorrower) {
-			toastStore.error('Class Code selection is required for database students.');
+			toastStore.error('Choose the class first.');
 			return;
 		}
 
@@ -1081,10 +1104,10 @@
 		}
 
 		const ok = await confirmStore.confirm({
-			title: 'Confirm Walk-in Checkout',
-			message: `Immediately checkout ${walkInCart.reduce((sum, i) => sum + i.selectedQty, 0)} items to student ${name}? Bypasses pre-approval.`,
+			title: 'Lend this equipment?',
+			message: `${name} takes ${walkInCart.reduce((sum, i) => sum + i.selectedQty, 0)} ${walkInCart.reduce((sum, i) => sum + i.selectedQty, 0) === 1 ? 'piece' : 'pieces'} of equipment now, without an instructor's approval.`,
 			type: 'warning',
-			confirmText: 'Release Items',
+			confirmText: 'Lend now',
 			cancelText: 'Cancel'
 		});
 
@@ -1101,7 +1124,7 @@
 				classCode: selectedClassCode || 'N/A (Guest)',
 				purpose: purpose || 'Walk-in checkout',
 				usageLocation,
-				returnDate: new Date(returnDate).toISOString(),
+				returnDate: endOfDay(returnDate),
 				items: walkInCart.map((i) => ({
 					itemId: i.id,
 					name: i.name,
@@ -1113,10 +1136,9 @@
 			walkIns = [created, ...walkIns];
 
 			// Refresh local inventory cache
-			const freshInv = await inventoryItemsAPI.getAll({ limit: 100 });
-			inventoryItems = freshInv.items || [];
+			inventoryItems = await loadAllEquipment();
 
-			toastStore.success(`Items checked out successfully to ${name}.`);
+			toastStore.success(`Equipment lent to ${name}.`);
 			closeWalkInModal();
 		} catch (err) {
 			console.error(err);
@@ -1202,9 +1224,8 @@
 
 			// Refresh the local inventory list used by the checkout form.
 			if (canWalkIn) {
-				inventoryItemsAPI
-					.getAll({ limit: 100 })
-					.then((res) => (inventoryItems = res.items || []))
+				loadAllEquipment()
+					.then((items) => (inventoryItems = items))
 					.catch(() => {});
 			}
 		} catch (err) {
@@ -1338,7 +1359,7 @@
 			priority: requestPriority,
 			confidentialityLevel,
 			borrowDate: new Date().toISOString(),
-			returnDate: new Date(confidentialReturnDate).toISOString(),
+			returnDate: endOfDay(confidentialReturnDate),
 			items: confidentialCart.map((i) => ({
 				itemId: i.id,
 				name: i.name,
@@ -1437,8 +1458,7 @@
 			saveConfidential();
 
 			// Refresh active inventory list
-			const freshInv = await inventoryItemsAPI.getAll({ limit: 100 });
-			inventoryItems = freshInv.items || [];
+			inventoryItems = await loadAllEquipment();
 
 			toastStore.success(`Request status updated to: ${newStatus.toUpperCase()}`);
 		} catch (err) {
@@ -1677,7 +1697,7 @@
 	sortBy: string,
 	setSort: (v: 'name' | 'category' | 'availability') => void
 )}
-	<div class="tools" style="grid-column:1/-1;margin:0">
+	<div class="tools duo" style="grid-column:1/-1;margin:0">
 		<label class="search"><Search size={16} /><input type="search" bind:value={itemSearchQuery} placeholder="Search equipment by name, category or specification" aria-label="Search equipment" /></label>
 		<select value={category} onchange={(e) => setCategory((e.target as HTMLSelectElement).value)} aria-label="Category">
 			<option value="all">All categories</option>
@@ -1699,7 +1719,7 @@
 					{@const inCart = cart.find((c) => c.id === item.id)}
 					<button type="button" class="pickrow" class:on={!!inCart} onclick={() => onAdd(item)}>
 						{@render eqPhoto(item.picture, 36)}
-						<div style="min-width:0;flex:1"><b>{item.name}</b><small>{item.category}{inCart ? ` · ${inCart.selectedQty} picked` : ''}</small></div>
+						<div style="min-width:0;flex:1"><b>{item.name}</b><small>{sizeAndCategory(item.specification, item.category)}{inCart ? ` · ${inCart.selectedQty} picked` : ''}</small></div>
 						<span class="badge {avail > 5 ? 't-green' : avail > 0 ? 't-amber' : 't-red'}">{avail} available</span>
 						<Plus size={16} />
 					</button>
@@ -1713,7 +1733,7 @@
 			{:else}
 				{#each cart as ci (ci.id)}
 					<div class="bline">
-						<div style="min-width:0;flex:1"><b>{ci.name}</b><small>{ci.quantity} available</small></div>
+						<div style="min-width:0;flex:1"><b>{ci.name}</b><small>{[inventoryItems.find((i) => i.id === ci.id)?.specification, `${ci.quantity} available`].filter(Boolean).join(' · ')}</small></div>
 						<span class="stepq">
 							<button type="button" disabled={ci.selectedQty <= 1} aria-label="One less" onclick={() => (ci.selectedQty -= 1)}><Minus size={13} /></button>
 							<b>{ci.selectedQty}</b>
@@ -1730,7 +1750,7 @@
 {#snippet reviewLines(cart: WalkInItem[])}
 	<ul class="plines" style="grid-column:1/-1">
 		{#each cart as ci (ci.id)}
-			<li><span class="eqi">{@render eqPhoto(pictureFor(ci.id), 32, ci.id)}<span class="eqt"><span class="eqn"><RecordLink kind="equipment" id={ci.id} label="See the details of {ci.name}">{ci.name}</RecordLink></span><small>{ci.category}</small></span></span><b>×{ci.selectedQty}</b></li>
+			<li><span class="eqi">{@render eqPhoto(pictureFor(ci.id), 32, ci.id)}<span class="eqt"><span class="eqn"><RecordLink kind="equipment" id={ci.id} label="See the details of {ci.name}">{ci.name}</RecordLink></span><small>{sizeAndCategory(inventoryItems.find((i) => i.id === ci.id)?.specification, ci.category)}</small></span></span><b>×{ci.selectedQty}</b></li>
 		{/each}
 	</ul>
 {/snippet}
@@ -1752,9 +1772,10 @@
 						<label class="search"><Search size={16} /><input type="search" placeholder="Name, email or student number" bind:value={studentSearchVal} onfocus={() => (showStudentDropdown = true)} aria-label="Find the student" /></label>
 						{#if showStudentDropdown && filteredStudents.length > 0}
 							<div class="combo-list">
-								{#each filteredStudents as student (student.id)}
+								{#each filteredStudents.slice(0, 50) as student (student.id)}
 									<button type="button" class="pickrow" onclick={() => handleStudentSelect(student)}><span class="av sm">{initials(`${student.firstName} ${student.lastName}`)}</span><div><b>{student.firstName} {student.lastName}</b><small>{student.studentNumber ? `${student.studentNumber} · ` : ''}{student.email}</small></div></button>
 								{/each}
+								{#if filteredStudents.length > 50}<p class="pnote" style="margin:8px 10px">{filteredStudents.length - 50} more. Type a name or student number to find them.</p>{/if}
 							</div>
 						{/if}
 					</div>
@@ -1869,7 +1890,7 @@
 
 <!-- One donation -->
 {#if showDonationModal}
-	<Dialog open size="wide" title="Log a donated equipment" subtitle="Donations are added to the inventory right away." tone="green" steps={['Donor', 'Equipment', 'Review']} step={donationStep - 1} busy={isSubmittingDonation} onclose={closeDonationModal}>
+	<Dialog open size="wide" title="Log donated equipment" subtitle="Donations are added to the inventory right away." tone="green" steps={['Donor', 'Equipment', 'Review']} step={donationStep - 1} busy={isSubmittingDonation} onclose={closeDonationModal}>
 		{#snippet icon()}<Gift size={22} />{/snippet}
 		{#if donationStep === 1}
 			<label class="fld"><span>Donor name <em>*</em></span><input type="text" bind:value={donorName} placeholder="Person or organization" /></label>
@@ -1896,9 +1917,9 @@
 				<label class="fld"><span>Tools or equipment</span><input type="text" bind:value={newItemToolsEquipment} placeholder="e.g. Kitchen equipment" /></label>
 				<div class="fld full"><span>Photo</span>
 					{#if newItemPicture}
-						<div class="pickrow" style="cursor:default"><span class="eph" style="--s:44px"><img src={newItemPicture} alt="" /></span><div style="flex:1"><b>Photo attached</b><small>Saved with the equipment</small></div><button type="button" class="btn sm" onclick={() => (newItemPicture = '')}><X size={14} />Remove</button></div>
+						<div class="pickrow" style="cursor:default"><span class="eph" style="--s:44px"><img src={newItemPicture} alt="" /></span><div style="flex:1"><b>Photo attached</b><small>Saved with the equipment</small></div><button type="button" class="btn sm" onclick={clearDonationPhoto}><X size={14} />Remove</button></div>
 					{:else}
-						<label class="drop">{#if uploadingDonationImage}Uploading…{:else}<Upload size={18} /><b>Click to add a photo</b><small>PNG, JPG or WEBP, up to 5 MB</small>{/if}<input type="file" accept="image/*" hidden onchange={handleDonationImageUpload} /></label>
+						<label class="drop"><Upload size={18} /><b>Click to add a photo</b><small>PNG, JPG or WEBP, up to 25 MB</small><input type="file" accept="image/*" hidden onchange={handleDonationImageUpload} /></label>
 					{/if}
 				</div>
 			{:else}
@@ -1963,7 +1984,7 @@
 					{@const insp = parseInspection(item.inspectionNotes)}
 					<li>
 						<span class="eqi">{@render eqPhoto(pictureFor(item.itemId, item.picture), 32, item.itemId)}<span class="eqt"><span class="eqn"><RecordLink kind="equipment" id={item.itemId} label="See the details of {item.name}">{item.name}</RecordLink></span>
-							{#if insp && insp.good !== null}<small>Good {insp.good} · Damaged {insp.damaged} · Missing {insp.missing}{item.additionalReturned ? ` · +${item.additionalReturned} extra` : ''}</small>{:else if item.category && item.category !== 'All Items'}<small>{item.category}</small>{/if}
+							{#if insp && insp.good !== null}<small>Good {insp.good} · Damaged {insp.damaged} · Missing {insp.missing}{item.additionalReturned ? ` · +${item.additionalReturned} extra` : ''}</small>{:else if sizeAndCategory(item.specification, item.category)}<small>{sizeAndCategory(item.specification, item.category)}</small>{/if}
 							{#if insp?.remarks}<small>“{insp.remarks}”</small>{/if}
 							{#if item.dueDate}<small class="c-red">Replace {item.replacementQuantity ?? ''} by {fmtDate(item.dueDate)}</small>{/if}
 						</span></span>
@@ -2080,7 +2101,7 @@
 
 {#if showDeedModal}
 	<DeedOfDonationModal
-		itemNames={inventoryItems.filter((item) => !item.archived).map((item) => item.name)}
+		equipment={inventoryItems.filter((item) => !item.archived)}
 		onClose={() => (showDeedModal = false)}
 		onSaved={refreshDonationsAfterImport}
 	/>

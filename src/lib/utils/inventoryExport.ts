@@ -44,6 +44,6 @@ export async function exportInventoryWorkbook(
 		items,
 		...selections,
 		userName: u ? `${u.firstName} ${u.lastName}`.trim().toUpperCase() : '',
-		fileName: `chtm-cooks-inventory-${new Date().toISOString().slice(0, 10)}.xlsx`
+		fileName: `chtm-cooks-inventory-${new Date().toLocaleDateString('en-CA')}.xlsx`
 	});
 }

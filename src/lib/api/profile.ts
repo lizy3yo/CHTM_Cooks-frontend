@@ -1,4 +1,5 @@
 import { browser } from '$app/environment';
+import { shrinkPhoto } from '$lib/utils/shrinkPhoto';
 import { subscribeToTopic } from './realtime';
 import type { UserResponse } from '$lib/types/auth';
 import { getApiErrorMessage } from './session';
@@ -124,7 +125,7 @@ export const profileApi = {
 
 	async uploadPhoto(file: File): Promise<UserResponse> {
 		const formData = new FormData();
-		formData.append('file', file);
+		formData.append('file', await shrinkPhoto(file));
 
 		const response = await fetch('/api/auth/profile/photo', {
 			method: 'POST',

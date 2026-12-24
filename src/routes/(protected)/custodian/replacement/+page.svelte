@@ -216,7 +216,7 @@
 		quantity: 1,
 		unit: '',
 		purpose: '',
-		date: new Date().toISOString().split('T')[0],
+		date: new Date().toLocaleDateString('en-CA'),
 		notes: ''
 	});
 
@@ -226,7 +226,7 @@
 		inventoryItemId: '',
 		quantity: 1,
 		purpose: '',
-		date: new Date().toISOString().split('T')[0],
+		date: new Date().toLocaleDateString('en-CA'),
 		notes: ''
 	});
 
@@ -1126,7 +1126,7 @@
 	}
 
 	function resetDonationForms(): void {
-		const today = new Date().toISOString().split('T')[0];
+		const today = new Date().toLocaleDateString('en-CA');
 		newItemForm = {
 			donorName: '',
 			itemName: '',

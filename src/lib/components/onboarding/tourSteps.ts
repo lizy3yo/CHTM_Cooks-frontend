@@ -203,24 +203,25 @@ const student: TourStep[] = [
 	{
 		route: '/student/request',
 		target: '#borrowTimeBtn',
-		spotlightWith: '[data-tour="time-dropdown"]',
+		spotlightWith: '[data-rd-dialog]',
 		placement: 'right',
 		advanceOnValueChange: '#borrowTimeBtn',
 		title: 'Set your pickup time',
-		body: "Click the pickup time and choose when you'll collect the equipment (8 AM–5 PM). The tour continues once you pick one."
+		body: "Click the pickup time, then tap an hour on the clock to choose when you'll collect the equipment. The tour continues once you pick one."
 	},
 	{
 		route: '/student/request',
 		target: '#returnTimeBtn',
-		spotlightWith: '[data-tour="time-dropdown"]',
+		spotlightWith: '[data-rd-dialog]',
 		placement: 'right',
 		advanceOnValueChange: '#returnTimeBtn',
 		title: 'Set your return time',
-		body: 'Now choose your return time (same day, 8 AM–5 PM). The tour continues once you pick one.'
+		body: "Now tap the hour you'll return it, on the same day. The tour continues once you pick one."
 	},
 	{
 		route: '/student/request',
 		target: '[data-tour="student-request-classcode"]',
+		resetSelector: '[data-rd-dialog] .x',
 		placement: 'left',
 		title: 'Choose your Class Code',
 		body: 'Pick the class code for the course this request is for — you must be enrolled in it. Then click Next.'

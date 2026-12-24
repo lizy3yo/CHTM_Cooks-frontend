@@ -156,5 +156,5 @@ export async function downloadReturnedItemsExcel(report: ReturnedItemsReport, ra
 		meta
 	);
 
-	await saveWorkbook(wb, `returned-items-${new Date().toISOString().slice(0, 10)}.xlsx`);
+	await saveWorkbook(wb, `returned-items-${new Date().toLocaleDateString('en-CA')}.xlsx`);
 }

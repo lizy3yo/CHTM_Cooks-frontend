@@ -17,6 +17,7 @@
 	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
 	import { shownStatus, statusTone, statusText, panelTone, reqCode, pieces } from '$lib/components/requests/requestModel';
 	import { buildRequestTimeline, inspectionUnits } from '$lib/utils/requestTimeline';
+	import { sizeLabel } from '$lib/utils/equipmentDisplay';
 	import { formatDate, formatDateTime } from '$lib/utils/dates';
 	import { statusLabel } from '$lib/utils/statusDisplay';
 	import { Search, ClipboardList, ChevronRight, ChevronLeft } from 'lucide-svelte';
@@ -385,7 +386,7 @@
 				{@const lt = lineText(selected, line)}
 				<button type="button" class="pickrow still eqlink" onclick={() => openEquipment(line.itemId)} aria-label="See the details of {line.name}">
 					<EquipmentPhoto name={line.name} picture={line.picture} size={36} itemId={line.itemId} />
-					<div class="pkt"><b>{line.name}</b><small class:c-red={lt.red}>{lt.text}</small></div>
+					<div class="pkt"><b>{line.name}</b><small class:c-red={lt.red}>{[sizeLabel(line.specification), lt.text].filter(Boolean).join(' · ')}</small></div>
 					<b class="pkq">× {line.quantity}</b>
 					<ChevronRight size={16} class="text-gray-400" />
 				</button>

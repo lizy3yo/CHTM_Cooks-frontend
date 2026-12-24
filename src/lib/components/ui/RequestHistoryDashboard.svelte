@@ -763,7 +763,7 @@
 			<section>
 				<h4>All time</h4>
 				<dl class="pfacts">
-					<div><dt>Pieces borrowed</dt><dd>{selectedItem.totalQuantityRequested}</dd></div>
+					<div><dt>Pieces requested</dt><dd>{selectedItem.totalQuantityRequested}</dd></div>
 					<div><dt>Times requested</dt><dd>{selectedItem.totalRequestsCount}</dd></div>
 					<div><dt>Different borrowers</dt><dd>{selectedItemStudentsList.length}</dd></div>
 					<div><dt>Last requested</dt><dd>{short(selectedItem.lastRequestedAt)}</dd></div>

@@ -1,4 +1,5 @@
 import { browser } from '$app/environment';
+import { shrinkPhoto } from '$lib/utils/shrinkPhoto';
 import { subscribeToTopic, type RealtimeReason } from './realtime';
 import { QueryCache } from './queryCache';
 import { getApiErrorMessage } from './session';
@@ -642,7 +643,7 @@ export async function uploadInventoryImage(
 	}
 
 	const formData = new FormData();
-	formData.append('file', file);
+	formData.append('file', await shrinkPhoto(file));
 	if (purpose) formData.append('purpose', purpose);
 	const maxRetries = 4;
 	let lastError: Error | null = null;

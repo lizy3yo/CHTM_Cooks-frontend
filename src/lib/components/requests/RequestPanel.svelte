@@ -18,6 +18,7 @@
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 	import type { BorrowRequestRecord } from '$lib/api/borrowRequests';
 	import { buildRequestTimeline, approverName, inspectionUnits } from '$lib/utils/requestTimeline';
+	import { sizeAndCategory, sizeLabel } from '$lib/utils/equipmentDisplay';
 	import { formatDate, formatDateTime } from '$lib/utils/dates';
 	import { sizedItemImage } from '$lib/utils/itemImage';
 	import {
@@ -125,7 +126,7 @@
 					<li>
 						<button type="button" class="eqi eqlink" style="flex:1;min-width:0;border-radius:8px" onclick={() => openEquipment(it.itemId)} aria-label="See the details of {it.name}">
 							<span class="eph" style="--s:36px">{#if pic}<img src={sizedItemImage(pic, 80)} alt="" loading="lazy" />{:else}<ItemImagePlaceholder size="sm" />{/if}</span>
-							<span class="eqt"><span class="eqn">{it.name}</span>{#if u && (u.damaged || u.missing)}<small class="c-red">{[u.damaged ? `${u.damaged} damaged` : '', u.missing ? `${u.missing} missing` : ''].filter(Boolean).join(' · ')}</small>{:else if u}<small>Checked: good</small>{:else if it.category && it.category !== 'All Items'}<small>{it.category}</small>{/if}</span>
+							<span class="eqt"><span class="eqn">{it.name}</span>{#if u && (u.damaged || u.missing)}<small class="c-red">{[sizeLabel(it.specification), u.damaged ? `${u.damaged} damaged` : '', u.missing ? `${u.missing} missing` : ''].filter(Boolean).join(' · ')}</small>{:else if u}<small>{[sizeLabel(it.specification), 'Checked: good'].filter(Boolean).join(' · ')}</small>{:else if sizeAndCategory(it.specification, it.category)}<small>{sizeAndCategory(it.specification, it.category)}</small>{/if}</span>
 						</button>
 						<span class="b">×{it.quantity}</span>
 					</li>

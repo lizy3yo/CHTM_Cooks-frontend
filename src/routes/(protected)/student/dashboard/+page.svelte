@@ -157,12 +157,19 @@
 	const nextDue = $derived(pending.map((o) => o.dueDate).filter(Boolean).sort()[0] ?? null);
 	const replHistory = $derived(dash?.replacements.history ?? null);
 
+	/** A piece to replace, or equipment kept over 3 days past its return date, stops new requests. */
+	const onHold = $derived(
+		pending.length > 0 ||
+			records.some((r) => r.status === 'missing') ||
+			holding.some((r) => !!r.returnDate && Date.now() - new Date(r.returnDate).getTime() > 3 * 86_400_000)
+	);
+
 	const kpis = $derived.by<Kpi[]>(() => {
 		const returnedSem = inSemester.filter(finished).length;
 		const eligible = (perf?.onTime ?? 0) + (perf?.late ?? 0);
 		return [
 			{
-				key: 'trust', label: 'Trust score', value: trust?.score ?? '—', hint: trust ? `${trust.tierLabel} · ${trust.score >= 60 ? 'you can borrow' : 'borrowing limited'}` : 'not scored yet',
+				key: 'trust', label: 'Trust score', value: trust?.score ?? '—', hint: trust ? `${trust.tierLabel} · ${trust.score < 60 ? 'borrowing limited' : onHold ? 'borrowing on hold' : 'you can borrow'}` : 'not scored yet',
 				tone: trust && trust.score < 60 ? 'critical' : 'good', spark: dash?.trust.daily, color: '#059669', goodUp: true, href: '/student/rules', title: 'Your borrowing record out of 100. Below 60 you cannot send new requests.'
 			},
 			{

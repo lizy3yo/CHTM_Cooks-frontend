@@ -1,5 +1,6 @@
 <script lang="ts">
 	import EquipmentPhoto from '$lib/components/ui/EquipmentPhoto.svelte';
+	import { sizeLabel } from '$lib/utils/equipmentDisplay';
 	import type { BorrowRequestItem, ItemInspectionInput } from '$lib/api/borrowRequests';
 	import { uploadInventoryImage } from '$lib/api/inventory';
 	import { Package, Check, Camera, X, LoaderCircle, TriangleAlert, ClipboardCheck } from 'lucide-svelte';
@@ -39,6 +40,7 @@
 		quantity: number;
 		picture?: string | null;
 		category: string;
+		specification?: string | null;
 		goodQty: number;
 		damagedQty: number;
 		missingQty: number;
@@ -65,7 +67,7 @@
 					name: item.name,
 					quantity: item.quantity,
 					picture: item.picture ?? null,
-					category: item.category ?? '',
+					category: item.category ?? '', specification: item.specification ?? null,
 					goodQty: item.quantity,
 					damagedQty: 0,
 					missingQty: 0,
@@ -85,7 +87,7 @@
 							name: item.name,
 							quantity: item.quantity,
 							picture: item.picture ?? null,
-							category: item.category ?? '',
+							category: item.category ?? '', specification: item.specification ?? null,
 							goodQty: item.quantity,
 							damagedQty: 0,
 							missingQty: 0,
@@ -107,6 +109,11 @@
 
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
+	let errorEl = $state<HTMLElement | null>(null);
+	// The message sits above a long list: bring it into view, or the button seems to do nothing.
+	$effect(() => {
+		if (error) errorEl?.scrollIntoView({ block: 'center' });
+	});
 
 	function handleQuantityChange(itemId: string, field: 'damaged' | 'missing', value: number) {
 		const inspection = inspections.find((i) => i.itemId === itemId);
@@ -279,7 +286,7 @@
 		<button type="button" class="btn sm" onclick={setAllGood}><Check size={14} />Mark all good</button>
 	</div>
 	{#if error}
-		<p class="callout" style="grid-column:1/-1;margin:0"><TriangleAlert size={16} /><span>{error}</span></p>
+		<p bind:this={errorEl} role="alert" class="callout" style="grid-column:1/-1;margin:0"><TriangleAlert size={16} /><span>{error}</span></p>
 	{/if}
 	<div style="grid-column:1/-1">
 		{#each inspections as inspection (inspection.itemId)}
@@ -287,7 +294,7 @@
 			<div class="insp" class:issue>
 				<div class="pickrow">
 					<EquipmentPhoto name={inspection.name} picture={inspection.picture} size={40} itemId={inspection.itemId} />
-					<div><b>{inspection.name}</b><small>{inspection.quantity} borrowed{inspection.category && inspection.category !== 'All Items' ? ` · ${inspection.category}` : ''}</small></div>
+					<div><b>{inspection.name}</b><small>{[sizeLabel(inspection.specification), `${inspection.quantity} borrowed`, inspection.category && inspection.category !== 'All Items' ? inspection.category : ''].filter(Boolean).join(' · ')}</small></div>
 					<div class="qty">
 						<label class="fld"><span>Good</span><input value={inspection.goodQty} readonly tabindex="-1" aria-label="Good" /></label>
 						<label class="fld"><span>Damaged</span><input type="number" min="0" max={inspection.quantity} value={inspection.damagedQty} oninput={(e) => handleQuantityChange(inspection.itemId, 'damaged', Number((e.target as HTMLInputElement).value) || 0)} aria-label="Damaged {inspection.name}" /></label>

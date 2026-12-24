@@ -60,9 +60,11 @@
 	const approved = $derived(handled.filter((r) => String(r.instructorId) === personId && r.approvedAt));
 	const handedOver = $derived(handled.filter((r) => String(r.custodianId) === personId && r.pickedUpAt));
 	const open = $derived(mine.filter((r) => ['pending_instructor', 'pending_appeal', 'approved_instructor', 'ready_for_pickup', 'borrowed', 'pending_return'].includes(r.status)));
+	/** Requests whose equipment was really handed over: cancelled, declined and waiting ones were never borrowed. */
+	const taken = $derived(mine.filter((r) => r.pickedUpAt || ['borrowed', 'pending_return', 'returned', 'missing', 'resolved'].includes(r.status)));
 	const equipment = $derived.by(() => {
 		const by = new Map<string, { itemId: string; name: string; picture?: string; total: number; last: string }>();
-		for (const r of mine)
+		for (const r of taken)
 			for (const i of r.items) {
 				const e = by.get(i.itemId) ?? { itemId: i.itemId, name: i.name, picture: i.picture, total: 0, last: r.createdAt };
 				e.total += i.quantity;
@@ -127,7 +129,7 @@
 		}
 		return [...by.values()].sort((a, b) => a.name.localeCompare(b.name));
 	});
-	const totalPieces = $derived(mine.reduce((a, r) => a + pieces(r), 0));
+	const totalPieces = $derived(taken.reduce((a, r) => a + pieces(r), 0));
 	const listCount = $derived(list === 'pieces' ? totalPieces : list === 'block' ? blockmates.length : listRequests.length);
 	const listLength = $derived(list === 'pieces' ? equipment.length : list === 'block' ? blockmates.length : shownRequests.length);
 </script>
@@ -242,12 +244,14 @@
 			</ul>
 		</section>
 
-		<section>
-			<h4>Equipment borrowed · {equipment.length}</h4>
-			<ul class="plines">
-				{#each equipment.slice(0, 10) as e (e.itemId)}{@render equipmentRow(e)}{/each}
-			</ul>
-		</section>
+		{#if equipment.length}
+			<section>
+				<h4>Equipment borrowed · {equipment.length}</h4>
+				<ul class="plines">
+					{#each equipment.slice(0, 10) as e (e.itemId)}{@render equipmentRow(e)}{/each}
+				</ul>
+			</section>
+		{/if}
 	{/if}
 
 	{#snippet footer()}

@@ -33,6 +33,7 @@
 	} from '$lib/api/inventory';
 	import { donationsAPI } from '$lib/api/donations';
 	import { toastStore } from '$lib/stores/toast';
+	import { MAX_PHOTO_BYTES } from '$lib/utils/shrinkPhoto';
 	import { confirmStore } from '$lib/stores/confirm';
 	import { inventoryStore } from '$lib/stores/inventory';
 	import { recallView, rememberView, onViewChange } from '$lib/stores/viewMemory.svelte';
@@ -646,7 +647,7 @@
 				// Update cache
 				inventoryStore.setItems(items);
 
-				console.log('[INVENTORY-SSE] ✅ Item updated successfully');
+				console.log('[INVENTORY-SSE] ✅ Equipment saved');
 			} else {
 				console.log('[INVENTORY-SSE] ⚠️ Item not found in current list, doing full refresh');
 				// Item not found (might be new), do full refresh
@@ -1021,7 +1022,7 @@
 			console.log('[INVENTORY-SSE]  Cache updated with fresh items');
 		} catch (err: any) {
 			console.error('[INVENTORY-SSE] ❌ Error loading items:', err);
-			toastStore.error(err.message || 'Failed to load items');
+			toastStore.error(err.message || 'Could not load the equipment');
 		} finally {
 			inventoryStore.setLoading(false);
 		}
@@ -1074,9 +1075,9 @@
 			return;
 		}
 
-		// Validate file size (5MB max)
-		if (file.size > 5 * 1024 * 1024) {
-			toastStore.error('Image file size must be less than 5MB');
+		// Large photos are made smaller when they are sent.
+		if (file.size > MAX_PHOTO_BYTES) {
+			toastStore.error('This photo is too large. Choose one up to 25 MB.');
 			return;
 		}
 
@@ -1101,9 +1102,8 @@
 			return;
 		}
 
-		// Validate file size (10MB max)
-		if (file.size > 10 * 1024 * 1024) {
-			toastStore.error('Image file size must be less than 10MB');
+		if (file.size > MAX_PHOTO_BYTES) {
+			toastStore.error('This photo is too large. Choose one up to 25 MB.');
 			return;
 		}
 
@@ -1537,8 +1537,8 @@
 
 	async function archiveItem(item: InventoryItem) {
 		const confirmed = await confirmStore.warning(
-			`Are you sure you want to archive "${item.name}"? It will be moved to the History page.`,
-			'Archive Item',
+			`Archive "${item.name}"? Students no longer see it. You can bring it back from your Activity log.`,
+			'Archive equipment',
 			'Archive',
 			'Cancel'
 		);
@@ -1573,14 +1573,14 @@
 			inventoryStore.setCategories(categories);
 
 			closeModal();
-			toastStore.success('Item archived successfully');
+			toastStore.success('Equipment archived');
 
 			// Restore loading state if it wasn't loading before
 			if (!operationLoading) {
 				loading = false;
 			}
 		} catch (err: any) {
-			toastStore.error(err.message || 'Failed to archive item');
+			toastStore.error(err.message || 'Could not archive the equipment');
 			console.error('Error archiving item:', err);
 			loading = false;
 		}
@@ -1664,14 +1664,14 @@
 			inventoryStore.setCategories(categories);
 
 			closeAddItemModal();
-			toastStore.success(wasEditing ? 'Item updated successfully' : 'Item created successfully');
+			toastStore.success(wasEditing ? 'Equipment saved' : 'Equipment added');
 
 			// Restore loading state if it wasn't loading before
 			if (!operationLoading) {
 				loading = false;
 			}
 		} catch (err: any) {
-			toastStore.error(err.message || 'Failed to save item');
+			toastStore.error(err.message || 'Could not save the equipment');
 			console.error('Error saving item:', err);
 			loading = false;
 		} finally {
@@ -1753,10 +1753,10 @@
 		// Confirm action with user
 		const confirmed = await confirmStore.confirm({
 			type: newStatus ? 'info' : 'warning',
-			title: newStatus ? 'Mark as Required Item' : 'Remove from Required Items',
+			title: newStatus ? 'Mark as required equipment' : 'Remove from required equipment',
 			message: newStatus
-				? `Mark "${item.name}" as a Required item? It will always appear on student request forms regardless of availability.`
-				: `Remove "${item.name}" from Required items? Students will need to manually add it to their requests.`,
+				? `Mark "${item.name}" as required equipment? It will always be on the student request form, even when none is available.`
+				: `Remove "${item.name}" from required equipment? Students will add it themselves when they need it.`,
 			confirmText: newStatus ? 'Mark as Required' : 'Remove',
 			cancelText: 'Cancel'
 		});
@@ -1782,9 +1782,9 @@
 
 			toastStore.success(
 				newStatus
-					? `"${item.name}" is now a Required item and will always appear on student request forms`
-					: `"${item.name}" removed from Required items`,
-				'Required Item Updated'
+					? `"${item.name}" is now required equipment and is always on the student request form`
+					: `"${item.name}" is no longer required equipment`,
+				'Required equipment updated'
 			);
 
 			// Restore loading state if it wasn't loading before
@@ -1804,8 +1804,8 @@
 
 	async function deleteItem(item: InventoryItem) {
 		const confirmed = await confirmStore.danger(
-			`Remove "${item.name}"? It moves to the recycle bin, where it can be restored for 30 days. Equipment out on loan or on an open request can't be removed.`,
-			'Remove Item',
+			`Remove "${item.name}"? You can bring it back from your Activity log for 30 days. Equipment that is borrowed now or on an open request can't be removed.`,
+			'Remove equipment',
 			'Remove',
 			'Cancel'
 		);
@@ -1839,7 +1839,7 @@
 
 			// Close modal and show success
 			selectedItem = null;
-			toastStore.success('Item deleted successfully');
+			toastStore.success('Equipment removed');
 
 			// Update store with current items array (without deleted item)
 			inventoryStore.setItems(items);
@@ -1850,7 +1850,7 @@
 				loading = false;
 			}
 		} catch (err: any) {
-			toastStore.error(err.message || 'Failed to delete item');
+			toastStore.error(err.message || 'Could not remove the equipment');
 			console.error('Error deleting item:', err);
 			loading = false;
 		}
@@ -1880,8 +1880,8 @@
 		if (selectedIds.length === 0) return;
 
 		const confirmed = await confirmStore.danger(
-			`Remove the ${selectedIds.length} selected items? They move to the recycle bin, where they can be restored for 30 days. Any that are out on loan or on an open request are kept.`,
-			'Remove Selected Items',
+			`Remove the ${selectedIds.length} selected equipment? You can bring them back from your Activity log for 30 days. Any that are borrowed now or on an open request are kept.`,
+			'Remove selected equipment',
 			'Remove All',
 			'Cancel'
 		);
@@ -1916,16 +1916,16 @@
 
 			selectedIds = [];
 			if (skippedNames.size) {
-				toastStore.warning(`${removedIds.length} removed. Kept ${skippedNames.size} that ${skippedNames.size === 1 ? 'is' : 'are'} out on loan, booked or still owed: ${[...skippedNames].slice(0, 3).join(', ')}${skippedNames.size > 3 ? '…' : ''}.`);
+				toastStore.warning(`${removedIds.length} removed. Kept ${skippedNames.size} that ${skippedNames.size === 1 ? 'is' : 'are'} borrowed now, booked or still owed: ${[...skippedNames].slice(0, 3).join(', ')}${skippedNames.size > 3 ? '…' : ''}.`);
 			} else {
-				toastStore.success('Selected items deleted successfully');
+				toastStore.success('Selected equipment removed');
 			}
 
 			inventoryStore.setItems(items);
 			inventoryStore.setCategories(categories);
 		} catch (err) {
 			console.error('Error during bulk deletion:', err);
-			toastStore.error('Failed to delete selected items');
+			toastStore.error('Could not remove the selected equipment');
 		} finally {
 			loading = false;
 		}
@@ -1942,8 +1942,8 @@
 		bulkActionMenuOpen = false;
 
 		const confirmed = await confirmStore.warning(
-			`Archive ${selectedIds.length} selected item${selectedIds.length > 1 ? 's' : ''}? They will be moved to the History page and can be restored later.`,
-			'Archive Selected Items',
+			`Archive the ${selectedIds.length} selected equipment? Students no longer see them. You can bring them back from your Activity log.`,
+			'Archive selected equipment',
 			'Archive',
 			'Cancel'
 		);
@@ -1963,12 +1963,12 @@
 			);
 
 			selectedIds = [];
-			toastStore.success('Selected items archived successfully');
+			toastStore.success('Selected equipment archived');
 
 			inventoryStore.setItems(items);
 		} catch (err) {
 			console.error('Error during bulk archive:', err);
-			toastStore.error('Failed to archive selected items');
+			toastStore.error('Could not archive the selected equipment');
 		} finally {
 			loading = false;
 		}
@@ -2159,7 +2159,7 @@
 
 		if (category.itemCount > 0) {
 			toastStore.error(
-				`Cannot delete "${category.name}" - it contains ${category.itemCount} item(s). Please reassign or delete items first.`
+				`Cannot delete "${category.name}" - it still has ${category.itemCount} equipment. Move or remove them first.`
 			);
 			return;
 		}
@@ -2184,7 +2184,7 @@
 			}
 
 			toastStore.success(
-				'Category deleted successfully. Recoverable for 30 days from History page.'
+				'Category deleted. You can bring it back from your Activity log for 30 days.'
 			);
 
 			// Update store with current categories
@@ -2243,7 +2243,7 @@
 		if (importing) {
 			showImportModal = false;
 			toastStore.info(
-				'Import continues in the background. Reopen Import Items to view progress.',
+				'Import continues in the background. Open Import equipment again to see how far it is.',
 				'Import Running'
 			);
 			return;
@@ -3329,7 +3329,7 @@
 		).length;
 
 		if (validItems.length === 0) {
-			toastStore.error('No valid items to import');
+			toastStore.error('No valid equipment to import');
 			return;
 		}
 
@@ -3683,10 +3683,10 @@
 	}
 
 	function downloadTemplate() {
-		const template = `Name,Specification,Tools or Equipment,Picture,Current Count,Donations,EOM Count,Remarks
-Chef Knife,8-inch stainless steel,Knife sheath,https://example.com/knife.jpg,10,2,10,Sharp and ready
-Mixing Bowl,Stainless steel 5L,,,5,0,5,Ready to use
-Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
+		const template = `Name,Category,Specification,Tools or Equipment,Picture,Current Count,Donations,EOM Count,Remarks
+Chef Knife,Tools,8-inch stainless steel,Tools,https://example.com/knife.jpg,10,2,10,Sharp and ready
+Mixing Bowl,Tools,Stainless steel 5L,Tools,,5,0,5,Ready to use
+Kitchen Stove,Equipment,4-burner with oven,Equipment,,2,1,2,Station 1`;
 
 		const blob = new Blob([template], { type: 'text/csv;charset=utf-8;' });
 		const link = document.createElement('a');
@@ -3696,7 +3696,7 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 		URL.revokeObjectURL(link.href);
 
 		toastStore.success(
-			'Template downloaded! Name your Excel sheet tab as the category (e.g., "Hot Kitchen")'
+			'Template downloaded. Replace the example rows with your own equipment.'
 		);
 	}
 
@@ -3711,7 +3711,7 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 
 	function openReconcileModal(item: InventoryItem): void {
 		reconcileItem = item;
-		reconcileCount = String(item.quantity ?? 0);
+		reconcileCount = String(stockOf(item).onShelf);
 		reconcileNotes = '';
 	}
 
@@ -3738,7 +3738,7 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 				countedQuantity: counted,
 				notes: reconcileNotes.trim() || undefined
 			});
-			toastStore.success('Count reconciled.', reconcileItem.name);
+			toastStore.success('Count saved.', reconcileItem.name);
 			closeReconcileModal();
 			inventoryStore.invalidateAll();
 			await loadInventoryProgressive(true);
@@ -5117,7 +5117,7 @@ Kitchen Stove,4-burner with oven,Gas regulator,,2,1,2,Station 1`;
 		open={!!reconcileItem}
 		size="sm"
 		title="Fix the count"
-		subtitle="{reconcileItem.name} · records say {rStock.onShelf} on the shelf, but {reconcileItem.stockDiscrepancy ?? 0} {(reconcileItem.stockDiscrepancy ?? 0) === 1 ? 'is' : 'are'} not there"
+		subtitle="{reconcileItem.name} · records say {rStock.onShelf} on the shelf{reconcileItem.stockDiscrepancy ? `, but ${reconcileItem.stockDiscrepancy} ${reconcileItem.stockDiscrepancy === 1 ? 'is' : 'are'} not there` : ''}"
 		tone="amber"
 		busy={reconcileSaving}
 		onclose={closeReconcileModal}
