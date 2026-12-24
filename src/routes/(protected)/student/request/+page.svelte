@@ -40,6 +40,7 @@
 	import ListFoot from '$lib/components/superadmin/ListFoot.svelte';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 	import RequestTracker from '$lib/components/student/request/RequestTracker.svelte';
+	import TimeRange from '$lib/components/student/request/TimeRange.svelte';
 	import {
 		OPEN_STATUSES,
 		buildOpenView,
@@ -124,9 +125,9 @@
 	// Same-day and next-day requests are never allowed: the earliest day is the
 	// day after tomorrow; the latest comes from the borrowing settings.
 	const minimumBorrowDate = addDaysToDateInput(today, 2);
-	let maxAdvanceDays = $state(peekBorrowSettings()?.maxAdvanceDays ?? 7);
+	let maxAdvanceDays = $state(peekBorrowSettings()?.maxAdvanceDays ?? 3);
 	const maximumBorrowDate = $derived(addDaysToDateInput(today, Math.max(2, maxAdvanceDays)));
-	/** The strip: today and tomorrow (closed), then up to six bookable days. */
+	/** The strip: today and tomorrow (closed), then the bookable days (two by default). */
 	const stripDays = $derived.by(() => {
 		const out: string[] = [];
 		for (let i = 0; i <= 7; i++) {
@@ -424,16 +425,7 @@
 	const typedChars = $derived(purposeDetails.trim().length + notes.trim().length);
 	const charLimit = $derived(PURPOSE_LIMIT - purposeOverhead);
 
-	// ── Times ───────────────────────────────────────────────────────────────
-	const OPERATING_START = '08:00';
-	const OPERATING_END = '17:00';
-	const TIME_OPTIONS = Array.from({ length: 37 }, (_, i) => {
-		const m = 8 * 60 + i * 15;
-		return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-	});
-	const PICKUP_OPTIONS = TIME_OPTIONS.filter((t) => t <= '16:00');
-	const RETURN_OPTIONS = TIME_OPTIONS.filter((t) => t >= '09:00');
-
+	// ── Times (picked by the hour in TimeRange) ─────────────────────────────
 	function formatTimeTo12Hour(time24: string): string {
 		if (!time24) return '—';
 		const [hours, minutes] = time24.split(':').map(Number);
@@ -445,23 +437,6 @@
 		const [h, m] = t.split(':').map(Number);
 		return h * 60 + m;
 	}
-
-	/** Clamp a HH:MM string to the operating window [08:00, 17:00]. */
-	function clampToOperatingHours(time: string): string {
-		if (!time) return OPERATING_START;
-		const minutes = minutesOf(time);
-		if (minutes < 8 * 60) return OPERATING_START;
-		if (minutes > 17 * 60) return OPERATING_END;
-		return time;
-	}
-
-	const durationText = $derived.by(() => {
-		const mins = minutesOf(returnTime) - minutesOf(borrowTime);
-		if (mins <= 0) return '';
-		const h = Math.floor(mins / 60);
-		const m = mins % 60;
-		return `${h ? `${h} ${h === 1 ? 'hour' : 'hours'}` : ''}${h && m ? ' ' : ''}${m ? `${m} min` : ''}`;
-	});
 
 	// Keep the return at least an hour after pickup, inside operating hours.
 	$effect(() => {
@@ -990,7 +965,7 @@
 			const settings = await getBorrowSettings();
 			if (typeof settings.maxAdvanceDays === 'number') maxAdvanceDays = settings.maxAdvanceDays;
 		} catch (err) {
-			// Keep the default (7 days); the server enforces the real window anyway.
+			// Keep the default (two days); the server enforces the real window anyway.
 			console.error('[SETTINGS] Failed to load the booking window:', err);
 		}
 	}
@@ -1450,10 +1425,16 @@
 		{/if}
 
 		{#if currentStep === 2}
-			<div class="grid2 mt0">
-				<div class="card" style="grid-column:1/-1" data-tour="borrow-date-calendar">
+			<div class="grid2 mt0 half">
+				<div class="card" data-tour="borrow-date-calendar">
 					<h3 data-tour="student-request-period">Which day?</h3>
-					<p class="s">The earliest you can book is <b>{shortDayLabel(minimumBorrowDate)}</b>, the day after tomorrow.</p>
+					<p class="s">
+						{#if stripBookable.length === 2}
+							You can book <b>{shortDayLabel(stripBookable[0])}</b> or <b>{shortDayLabel(stripBookable[1])}</b>.
+						{:else}
+							The earliest you can book is <b>{shortDayLabel(minimumBorrowDate)}</b>, the day after tomorrow.
+						{/if}
+					</p>
 					<div
 						class="dstrip"
 						id="borrowDate"
@@ -1484,17 +1465,19 @@
 							{/if}
 						{/each}
 					</div>
-					<label class="dlater">
-						<Clock size={14} />Later date
-						<input
-							type="date"
-							min={minimumBorrowDate}
-							max={maximumBorrowDate}
-							value={stripBookable.includes(borrowDate) ? '' : borrowDate}
-							aria-label="Pick a later date"
-							onchange={(e) => pickLaterDate(e.currentTarget.value)}
-						/>
-					</label>
+					{#if maximumBorrowDate > stripDays[stripDays.length - 1]}
+						<label class="dlater">
+							<Clock size={14} />Later date
+							<input
+								type="date"
+								min={minimumBorrowDate}
+								max={maximumBorrowDate}
+								value={stripBookable.includes(borrowDate) ? '' : borrowDate}
+								aria-label="Pick a later date"
+								onchange={(e) => pickLaterDate(e.currentTarget.value)}
+							/>
+						</label>
+					{/if}
 					{#if borrowDate && chosenDay}
 						<p class="dsel {chosenDay.kind}">
 							{#if chosenDay.kind === 'ok'}<Check size={14} />{:else}<TriangleAlert size={14} />{/if}
@@ -1502,23 +1485,10 @@
 						</p>
 					{/if}
 					{#if errors.borrowDate}<p class="req-err">{errors.borrowDate}</p>{/if}
-					<div class="form" style="margin-top:14px" data-tour="time-dropdown">
-						<label class="fld">
-							<span>Pickup time</span>
-							<select id="borrowTimeBtn" bind:value={borrowTime} onchange={() => (borrowTime = clampToOperatingHours(borrowTime))} class={errors.borrowTime ? 'bad' : ''}>
-								{#each PICKUP_OPTIONS as t (t)}<option value={t}>{formatTimeTo12Hour(t)}</option>{/each}
-							</select>
-							{#if errors.borrowTime}<small class="err">{errors.borrowTime}</small>{/if}
-						</label>
-						<label class="fld">
-							<span>Return time</span>
-							<select id="returnTimeBtn" bind:value={returnTime} onchange={() => (returnTime = clampToOperatingHours(returnTime))} class={errors.returnTime ? 'bad' : ''}>
-								{#each RETURN_OPTIONS as t (t)}<option value={t} disabled={minutesOf(t) < minutesOf(borrowTime) + 60}>{formatTimeTo12Hour(t)}</option>{/each}
-							</select>
-							{#if errors.returnTime}<small class="err">{errors.returnTime}</small>{/if}
-						</label>
+					<div class="dtime" data-tour="time-dropdown">
+						<h4>What time?</h4>
+						<TimeRange bind:pickup={borrowTime} bind:back={returnTime} pickupError={errors.borrowTime} backError={errors.returnTime} />
 					</div>
-					<p class="tnote"><Clock size={14} />Between {formatTimeTo12Hour(borrowTime)} and {formatTimeTo12Hour(returnTime)}{durationText ? ` · ${durationText}` : ''}</p>
 				</div>
 
 				<div class="card" data-tour="student-request-classcode">
@@ -1778,7 +1748,7 @@
 		<div class="terms">
 			<p><b>Who can borrow.</b> You must be enrolled in a lab class. Your trust score must be 60 or higher, and you must have no missing or damaged equipment waiting to be replaced.</p>
 			<p><b>Sending a request.</b> Pick the equipment, your class, the day and the purpose (lab exercise, project, demonstration or other). The purpose and notes together can be up to 300 characters.</p>
-			<p><b>Choosing the day and time.</b> Book at least two days ahead: the earliest day is the day after tomorrow. Same-day and next-day requests are not allowed. Pickup and return are between 8:00 AM and 5:00 PM on the same day.</p>
+			<p><b>Choosing the day and time.</b> You can book the day after tomorrow or the day after that. Same-day and next-day requests are not allowed. Pickup and return are between 8:00 AM and 5:00 PM on the same day.</p>
 			<p><b>Approval and pickup.</b> Your instructor approves the request, the custodian prepares it, and you pick it up at the lab desk by showing your QR code.</p>
 			<p><b>One request at a time.</b> You can have one open request. You can send the next one once it is returned, and you can cancel while it is still under review.</p>
 			<p><b>Terms.</b> Equipment is for school use only. You are responsible for it from pickup until the custodian checks it back in. Missing or damaged equipment must be replaced with a matching piece, and you may face disciplinary action.</p>

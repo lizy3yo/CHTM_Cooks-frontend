@@ -47,7 +47,7 @@ const OBLIGATION_CHECKS = [
 
 /**
  * The bookable days on the request page's day strip with the default booking
- * window: the day after tomorrow up to a week ahead.
+ * window: the day after tomorrow and the day after that.
  */
 function bookableDates(): string[] {
 	const pad = (n: number) => String(n).padStart(2, '0');
@@ -56,7 +56,7 @@ function bookableDates(): string[] {
 		d.setDate(d.getDate() + offset);
 		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 	};
-	return [2, 3, 4, 5, 6, 7].map(day);
+	return [2, 3].map(day);
 }
 
 /** Support tickets (raw fetch on the help/support pages). */

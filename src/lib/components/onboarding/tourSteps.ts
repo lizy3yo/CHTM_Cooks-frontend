@@ -198,7 +198,7 @@ const student: TourStep[] = [
 		placement: 'right',
 		advanceOnValueChange: '#borrowDate',
 		title: 'Step 2 — pick your borrow date',
-		body: "Click the date field and choose when you'll borrow the equipment (it must be within the next couple of days). The tour continues once you pick a date."
+		body: "Click the day you'll borrow the equipment: the day after tomorrow or the day after that. The tour continues once you pick a date."
 	},
 	{
 		route: '/student/request',

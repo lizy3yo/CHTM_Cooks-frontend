@@ -2,7 +2,7 @@
 <script lang="ts">
 	const facts = [
 		['5 roles', 'Students, instructors, custodians and admins on one system'],
-		['7 days', 'Book from the day after tomorrow up to a week ahead'],
+		['2 days', 'Book for the day after tomorrow or the day after that'],
 		['1 scan', 'A QR code releases and tracks every borrowed item'],
 		['Real time', 'Approvals, pickups and returns update instantly']
 	];

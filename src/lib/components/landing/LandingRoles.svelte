@@ -26,7 +26,7 @@
 			title: 'For students',
 			desc: 'Request what your lab class needs, follow it live, and claim it with a scan.',
 			caps: [
-				{ icon: Send, title: 'Request equipment', desc: 'Pick items and a schedule up to 7 days ahead.' },
+				{ icon: Send, title: 'Request equipment', desc: 'Pick equipment and one of the next two bookable days.' },
 				{ icon: Clock, title: 'Track your request', desc: 'See every status change as it happens.' },
 				{ icon: QrCode, title: 'Claim with QR', desc: 'Show your code at the desk to collect your items.' },
 				{ icon: History, title: 'Your history', desc: 'Every past request and return in one list.' }

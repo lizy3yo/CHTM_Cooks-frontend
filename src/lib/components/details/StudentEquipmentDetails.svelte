@@ -22,8 +22,8 @@
 	}
 	let { itemId, onclose }: Props = $props();
 
-	// The days a student can book: the day after tomorrow up to a week ahead,
-	// in the school's time zone (same as the catalog page, so the cache is shared).
+	// The days a student can book: the day after tomorrow and the day
+	// after that, in the school's time zone (same as the catalog page, so the cache is shared).
 	function bookableDay(offset: number) {
 		const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
 		const [y, m, d] = today.split('-').map(Number);
@@ -35,7 +35,7 @@
 			long: `${part({ weekday: 'short' })}, ${part({ month: 'short', day: 'numeric' })}`
 		};
 	}
-	const days = [2, 3, 4, 5, 6, 7].map(bookableDay);
+	const days = [2, 3].map(bookableDay);
 	const FILTERS = { availability: 'all' as const, sortBy: 'name' as const, dates: days.map((d) => d.key) };
 	const MY_REQUESTS = { sortBy: 'createdAt' as const, limit: 1000 };
 

@@ -31,7 +31,7 @@
 			title: 'Pick your equipment and send the request',
 			desc: 'Choose items from the catalog, set quantities and pick your lab schedule. The request goes to your class instructor.',
 			points: [
-				'Book from the day after tomorrow up to 7 days ahead',
+				'Book for the day after tomorrow or the day after that',
 				'Live availability on every item',
 				'One open request at a time keeps things fair'
 			],
