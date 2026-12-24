@@ -4,6 +4,40 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.13] - 2026-12-25
+
+### Added
+- Superadmin: an Activity log page, with archived and recently deleted
+  equipment. Admins and superadmins can restore from it.
+- Sizes show beside same-name equipment when packing, lending, returning
+  and in the student's request.
+
+### Changed
+- Photos up to 25 MB can be chosen. Large ones are made smaller before
+  they are sent, because the hosted site refuses anything over 4.5 MB.
+  A signed deed as PDF can be up to 4 MB.
+- Support chats update through the shared live connection, on both sides.
+
+### Fixed
+- Walk-ins find every student, class and piece of equipment, not only
+  the first 100 (50 classes).
+- A walk-in due today is due at the end of the day.
+- Saving a donation with a photo works.
+- Support chat: ARIA's answer and staff replies show in the open chat,
+  without `###` and `**` marks.
+- The staff shortcut sign-in lets admins in, and ends the session when
+  the wrong shortcut is used.
+- A declined request names the person who declined it.
+- Students see the right number of pieces to bring for a replacement, and
+  the dashboard no longer says "you can borrow" while borrowing is on
+  hold.
+- A person's details count only equipment they really borrowed.
+- The equipment import template has the Category column it needs.
+- "Fix the count" starts from the number on the shelf.
+- File names and dates use the Philippine day before 8 AM too.
+- Dark mode: text in the report export and import windows is readable.
+- The Requests page loads its classes together, not one by one.
+
 ## [2.0.12] - 2026-12-24
 
 ### Changed
