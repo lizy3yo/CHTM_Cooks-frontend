@@ -11,6 +11,7 @@
 	import { uploadInventoryImage } from '$lib/api/inventory';
 	import { peso, printDeedOfDonation } from '$lib/utils/deedOfDonation';
 	import { toastStore } from '$lib/stores/toast';
+	import { MAX_PHOTO_BYTES, MAX_PLAIN_FILE_BYTES } from '$lib/utils/shrinkPhoto';
 
 	interface Props {
 		donation: DonationResponse;
@@ -22,7 +23,6 @@
 	let { donation, readOnly = false, onUpdated }: Props = $props();
 
 	const MAX_FILES = 5;
-	const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 	let uploading = $state(false);
 	const signed = $derived(donation.deedStatus === 'signed');
@@ -46,9 +46,9 @@
 			toastStore.error(`A deed holds up to ${MAX_FILES} files.`, 'Too many files');
 			return;
 		}
-		const tooBig = picked.find((f) => f.size > MAX_FILE_BYTES);
+		const tooBig = picked.find((f) => f.size > (f.type.startsWith('image/') ? MAX_PHOTO_BYTES : MAX_PLAIN_FILE_BYTES));
 		if (tooBig) {
-			toastStore.error(`${tooBig.name} is larger than 10 MB.`, 'File too large');
+			toastStore.error(`${tooBig.name} is too large. A PDF can be up to 4 MB and a photo up to 25 MB.`, 'File too large');
 			return;
 		}
 

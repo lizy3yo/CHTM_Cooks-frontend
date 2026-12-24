@@ -18,6 +18,7 @@ export interface WalkInTransactionItem {
 	name: string;
 	quantity: number;
 	category: string;
+	specification?: string | null;
 	/** Photo of the inventory item, if it has one. */
 	picture?: string | null;
 	inspectionStatus?: 'good' | 'damaged' | 'missing' | null;

@@ -13,6 +13,7 @@
 	import { uploadInventoryImage } from '$lib/api/inventory';
 	import { peso } from '$lib/utils/deedOfDonation';
 	import { toastStore } from '$lib/stores/toast';
+	import { MAX_PHOTO_BYTES, MAX_PLAIN_FILE_BYTES } from '$lib/utils/shrinkPhoto';
 
 	interface Props {
 		/** Existing inventory item names, offered as suggestions. */
@@ -24,7 +25,6 @@
 	let { itemNames = [], onClose, onSaved }: Props = $props();
 
 	const MAX_FILES = 5;
-	const MAX_FILE_BYTES = 10 * 1024 * 1024;
 	const PROGRAMS: { value: DonationProgram; label: string }[] = [
 		{ value: 'BSHM', label: 'BSHM - Bachelor of Science in Hospitality Management' },
 		{ value: 'BSTM', label: 'BSTM - Bachelor of Science in Tourism Management' }
@@ -45,7 +45,7 @@
 	let representativeName = $state('');
 	let email = $state('');
 	let program = $state<DonationProgram | ''>('');
-	let dateDonated = $state(new Date().toISOString().split('T')[0]);
+	let dateDonated = $state(new Date().toLocaleDateString('en-CA'));
 	let receiptOnly = $state(false);
 	let rows = $state<ItemRow[]>([blankRow()]);
 	let orNumber = $state('');
@@ -54,7 +54,7 @@
 	let files = $state<File[]>([]);
 	let saving = $state(false);
 
-	const today = new Date().toISOString().split('T')[0];
+	const today = new Date().toLocaleDateString('en-CA');
 	// The inventory can hold two items with the same name; suggest each once.
 	const suggestions = $derived([...new Set(itemNames)].sort((a, b) => a.localeCompare(b)));
 	const itemsTotal = $derived(rows.reduce((sum, r) => sum + (r.quantity || 0) * (r.unitCost || 0), 0));
@@ -71,9 +71,9 @@
 		const picked = Array.from(input.files ?? []);
 		input.value = '';
 
-		const tooBig = picked.find((f) => f.size > MAX_FILE_BYTES);
+		const tooBig = picked.find((f) => f.size > (f.type.startsWith('image/') ? MAX_PHOTO_BYTES : MAX_PLAIN_FILE_BYTES));
 		if (tooBig) {
-			toastStore.error(`${tooBig.name} is larger than 10 MB.`, 'File too large');
+			toastStore.error(`${tooBig.name} is too large. A PDF can be up to 4 MB and a photo up to 25 MB.`, 'File too large');
 			return;
 		}
 		if (files.length + picked.length > MAX_FILES) {
@@ -208,7 +208,7 @@
 			<div class="pickrow" style="cursor:default"><FileText size={16} /><div style="flex:1;min-width:0"><b>{file.name}</b></div><button type="button" class="ib" aria-label="Remove {file.name}" onclick={() => (files = files.filter((_, index) => index !== i))}><X size={14} /></button></div>
 		{/each}
 		{#if files.length < MAX_FILES}
-			<label class="drop"><Upload size={18} /><b>Signed deed (PDF or photo), optional for now</b><small>Up to {MAX_FILES} files, 10 MB each. You can also add it later from the donation's details.</small><input type="file" accept="application/pdf,image/*" multiple hidden onchange={(e) => addFiles(e.currentTarget)} /></label>
+			<label class="drop"><Upload size={18} /><b>Signed deed (PDF or photo), optional for now</b><small>Up to {MAX_FILES} files. A PDF can be up to 4 MB, a photo up to 25 MB. You can also add it later from the donation's details.</small><input type="file" accept="application/pdf,image/*" multiple hidden onchange={(e) => addFiles(e.currentTarget)} /></label>
 		{/if}
 	</div>
 	<label class="fld full"><span>Notes</span><textarea rows="2" bind:value={notes}></textarea></label>

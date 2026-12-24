@@ -103,7 +103,7 @@ export async function downloadStudentIncidentsExcel(opts: Options): Promise<void
 		meta
 	);
 
-	const stamp = new Date().toISOString().slice(0, 10);
+	const stamp = new Date().toLocaleDateString('en-CA');
 	const who = opts.student ? `-${opts.student.summary.studentName.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}` : '';
 	await saveWorkbook(wb, `damage-missing-history${who}-${stamp}.xlsx`);
 }

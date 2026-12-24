@@ -252,7 +252,7 @@
 		const blob = new Blob(['﻿' + [head.map(esc).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
 		const a = document.createElement('a');
 		a.href = URL.createObjectURL(blob);
-		a.download = `users-${tab}-${new Date().toISOString().slice(0, 10)}.csv`;
+		a.download = `users-${tab}-${new Date().toLocaleDateString('en-CA')}.csv`;
 		a.click();
 		setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 	}

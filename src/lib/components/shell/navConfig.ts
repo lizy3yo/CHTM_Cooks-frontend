@@ -176,7 +176,8 @@ export const NAV: Record<ShellRole, RoleNav> = {
 		notifications: '/superadmin/notifications',
 		account: [
 			{ name: 'Profile', href: '/superadmin/account/profile' },
-			{ name: 'Settings', href: '/superadmin/settings' }
+			{ name: 'Settings', href: '/superadmin/settings' },
+			{ name: 'Activity log', href: '/superadmin/activity-logs' }
 		],
 		canScan: false
 	},

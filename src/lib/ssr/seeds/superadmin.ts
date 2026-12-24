@@ -1,6 +1,6 @@
 import { replacementObligationsListUrl } from '$lib/api/replacementObligations';
 import type { RoleSeeds } from './index';
-import { HISTORY, INVENTORY, OPERATIONS_DASHBOARD, REPORTS, TRANSACTIONS } from './shared';
+import { ACTIVITY_LOG, HISTORY, INVENTORY, OPERATIONS_DASHBOARD, REPORTS, TRANSACTIONS } from './shared';
 import { borrowRequestsListUrl } from '$lib/api/borrowRequests';
 import { notificationsListUrl } from '$lib/api/notifications';
 import { inventoryActivityLogsUrl } from '$lib/api/inventoryActivityLogs';
@@ -32,6 +32,7 @@ export const superadminSeeds: RoleSeeds = {
 			later: () => [borrowRequestsListUrl({ limit: 1000 }), replacementObligationsListUrl({ limit: 500 })]
 		},
 		'/(protected)/superadmin/notifications': () => [notificationsListUrl(200, 0)],
+		'/(protected)/superadmin/activity-logs': ACTIVITY_LOG,
 		'/(protected)/superadmin/audit': {
 			render: () => [inventoryActivityLogsUrl({ limit: 200 })],
 			later: () => [

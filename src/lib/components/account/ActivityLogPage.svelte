@@ -25,7 +25,8 @@
 
 	let { role: roleProp }: { role: Exclude<AccountRole, 'student'> } = $props();
 	const role = untrack(() => roleProp);
-	const canChange = role === 'custodian' || role === 'superadmin';
+	// Whoever may archive or delete equipment may also bring it back.
+	const canChange = role !== 'instructor';
 
 	type Tab = 'log' | 'arch' | 'del';
 	const PAGE = 10;
@@ -356,7 +357,7 @@
 					{#each paged as l (l.id)}
 						<tr class="r" tabindex="0" onclick={() => (openLog = l)} onkeydown={(e) => e.key === 'Enter' && (openLog = l)}>
 							<td><span class="badge {actionTone(l.action)}">{actionText(l.action)}</span></td>
-							<td class="what"><span class="b">{l.entityName || 'Unnamed'}</span><span class="s">{kindText(l.entityType)}{#if changeLine(l)} · {changeLine(l)}{/if}</span></td>
+							<td class="what"><span class="b">{l.entityName || 'Unnamed'}</span><span class="s">{kindText(l.entityType)}{changeLine(l) ? ` · ${changeLine(l)}` : ''}</span></td>
 							<td><span class="who">{#if l.userProfilePhotoUrl}<span class="av sm"><img src={l.userProfilePhotoUrl} alt="" /></span>{:else}<span class="av sm">{initials(l.userName)}</span>{/if}<span><span class="b">{l.userName || 'System'}</span><span class="s">{roleText(l.userRole)}</span></span></span></td>
 							<td>{formatDateTime(l.timestamp)}</td>
 							<td class="chev"><Chev size={16} class="chev" /></td>
@@ -401,7 +402,7 @@
 		</table>
 		{#if rows.length}
 			<div class="foot">
-				<span>Showing {(page - 1) * PAGE + 1}–{(page - 1) * PAGE + paged.length} of {rows.length}{#if tab === 'log' && logTotal > logs.length} (latest {logs.length} of {logTotal}; narrow the dates to see older ones){/if}</span>
+				<span>Showing {(page - 1) * PAGE + 1}–{(page - 1) * PAGE + paged.length} of {rows.length}{#if tab === 'log' && logTotal > logs.length}{' '}(latest {logs.length} of {logTotal}; narrow the dates to see older ones){/if}</span>
 				{#if pages > 1}
 					<span class="pages">
 						<button type="button" disabled={page < 2} aria-label="Previous page" onclick={() => (page -= 1)}><ChevronLeft size={14} /></button>
@@ -453,7 +454,7 @@
 				<div><dt>Condition</dt><dd>{condText(openArch.condition)}</dd></div>
 			</dl>
 		</section>
-		{#if !canChange}<p class="pnote">Only the custodian can put archived equipment back.</p>{/if}
+		{#if !canChange}<p class="pnote">Only the custodian and admins can put archived equipment back.</p>{/if}
 	{/if}
 	{#snippet footer()}
 		{#if openArch && canChange}<button type="button" class="btn primary" disabled={busy} onclick={() => restoreArchived(openArch)}><RotateCcw size={16} />Restore</button>{/if}
@@ -472,7 +473,7 @@
 				{#if openDel.reason}<div><dt>Reason</dt><dd>{openDel.reason}</dd></div>{/if}
 			</dl>
 		</section>
-		{#if !canChange}<p class="pnote">Only the custodian can restore or delete records for good.</p>{/if}
+		{#if !canChange}<p class="pnote">Only the custodian and admins can restore or delete records for good.</p>{/if}
 	{/if}
 	{#snippet footer()}
 		{#if openDel && canChange}

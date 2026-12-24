@@ -17,6 +17,7 @@
 	import { browser } from '$app/environment';
 	import PasswordStrength from '$lib/components/ui/PasswordStrength.svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import { MAX_PHOTO_BYTES } from '$lib/utils/shrinkPhoto';
 	import { confirmStore } from '$lib/stores/confirm';
 	import { authStore } from '$lib/stores/auth';
 	import { profileStore } from '$lib/stores/profile';
@@ -51,7 +52,6 @@
 	let passwordErrors = $state<Record<string, string>>({});
 	let photoInput = $state<HTMLInputElement | null>(null);
 
-	const MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024;
 	const ALLOWED_PHOTO_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
 	function hydrateForm(user: UserResponse) {
@@ -130,8 +130,8 @@
 			return;
 		}
 
-		if (file.size > MAX_PHOTO_SIZE_BYTES) {
-			toastStore.error('File is too large. Maximum allowed size is 10MB.', 'Profile Photo');
+		if (file.size > MAX_PHOTO_BYTES) {
+			toastStore.error('File is too large. The largest photo allowed is 25 MB.', 'Profile Photo');
 			input.value = '';
 			return;
 		}
@@ -257,7 +257,7 @@
 				{#if profile?.profilePhotoUrl}
 					<button type="button" class="link" style="display:flex;margin:10px auto 0;color:#dc2626" onclick={handleRemovePhoto} disabled={isRemovingPhoto || isUploadingPhoto}><Trash2 size={13} />{isRemovingPhoto ? 'Removing…' : 'Remove photo'}</button>
 				{/if}
-				<p class="s">JPG, PNG or WebP up to 10 MB</p>
+				<p class="s">JPG, PNG or WebP, up to 25 MB</p>
 			</div>
 
 			<div style="display:grid;gap:16px">

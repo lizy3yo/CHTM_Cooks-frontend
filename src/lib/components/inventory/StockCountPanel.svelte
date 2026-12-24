@@ -105,7 +105,7 @@
 		const parts = [];
 		if (sheetLocation) parts.push(sheetLocation === '__none' ? 'No location set' : sheetLocation);
 		if (sheetCategory) parts.push(sheetCategory);
-		return parts.join(' · ') || 'All items';
+		return parts.join(' · ') || 'All equipment';
 	}
 
 	async function submitSheet() {
@@ -243,7 +243,7 @@
 								<td data-l="Counted">{c.itemCount ?? 0} equipment</td>
 								<td data-l="Differences">
 									{#if c.differenceCount}
-										<span class="b {(c.netDifference ?? 0) < 0 ? 'c-red' : 'c-green'}">{c.differenceCount}{#if c.netDifference} ({c.netDifference > 0 ? '+' : '−'}{Math.abs(c.netDifference)} pieces){/if}</span>
+										<span class="b {(c.netDifference ?? 0) < 0 ? 'c-red' : 'c-green'}">{c.differenceCount}{#if c.netDifference}{' '}({c.netDifference > 0 ? '+' : '−'}{Math.abs(c.netDifference)} pieces){/if}</span>
 									{:else}0{/if}
 								</td>
 								<td data-l="Status"><span class="badge {STATUS[c.status]?.tone}">{STATUS[c.status]?.label ?? c.status}</span></td>

@@ -31,6 +31,11 @@ export function sizeLabel(spec: string | null | undefined): string {
 	return /^\d+(\.\d+)?(\s+\d+\/\d+)?$/.test(clean) ? `${clean}″` : clean;
 }
 
+/** The line under an equipment's name: its size, then its category (`10″ × 3″ · Tools`). */
+export function sizeAndCategory(spec: string | null | undefined, category?: string | null): string {
+	return [sizeLabel(spec), category && category !== 'All Items' ? category : ''].filter(Boolean).join(' · ');
+}
+
 /** Sizes of one kind of equipment share a card: items with the same name. */
 export function equipmentGroupKey(name: string | null | undefined): string {
 	return String(name ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
