@@ -4,6 +4,17 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.12] - 2026-12-24
+
+### Changed
+- Student catalog: choosing another page goes back to the top.
+- Student catalog: 5 cards a row on computers, 4 on tablets and 2 on
+  phones, so rows are full.
+
+### Fixed
+- Student catalog on phones: the request bar no longer covers the page
+  buttons.
+
 ## [2.0.11] - 2026-12-24
 
 ### Changed
