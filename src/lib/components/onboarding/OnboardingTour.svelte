@@ -28,6 +28,8 @@
 	let currentEl: HTMLElement | null = null; // resolved element for the active step
 	let refreshToken = 0; // invalidates in-flight async refreshes when the step changes
 	let cardEl = $state<HTMLDivElement | null>(null);
+	/** Hidden while a pop-up the step asked for needs the whole screen. */
+	let tucked = $state(false);
 	let cardPos = $state<{ top: number; left: number; placement: string }>({
 		top: 0,
 		left: 0,
@@ -89,16 +91,20 @@
 		cw: number,
 		ch: number
 	): { top: number; left: number } {
+		// Above or below, the card slides sideways to stay on screen; otherwise on a
+		// phone it never fits there and ends up covering the field itself.
+		const centred = rect.left + rect.width / 2 - cw / 2;
+		const left = Math.max(MARGIN, Math.min(centred, window.innerWidth - cw - MARGIN));
 		switch (placement) {
 			case 'right':
 				return { left: rect.right + GAP, top: rect.top + rect.height / 2 - ch / 2 };
 			case 'left':
 				return { left: rect.left - GAP - cw, top: rect.top + rect.height / 2 - ch / 2 };
 			case 'top':
-				return { left: rect.left + rect.width / 2 - cw / 2, top: rect.top - GAP - ch };
+				return { left, top: rect.top - GAP - ch };
 			case 'bottom':
 			default:
-				return { left: rect.left + rect.width / 2 - cw / 2, top: rect.bottom + GAP };
+				return { left, top: rect.bottom + GAP };
 		}
 	}
 
@@ -112,6 +118,7 @@
 	}
 
 	function positionCard(rect: RectLike | null, preferred?: string): void {
+		tucked = false;
 		const cw = cardEl?.offsetWidth ?? 320;
 		const ch = cardEl?.offsetHeight ?? 190;
 		const vw = window.innerWidth;
@@ -146,7 +153,11 @@
 				break;
 			}
 		}
-		if (!chosen) chosen = computePos(chosenPlacement, rect, cw, ch);
+		if (!chosen) {
+			chosen = computePos(chosenPlacement, rect, cw, ch);
+			// No room beside an open pop-up: step aside until it closes.
+			tucked = steps[index]?.spotlightWith === '[data-rd-dialog]' && !!resolveVisible('[data-rd-dialog]');
+		}
 
 		cardPos = {
 			left: Math.max(MARGIN, Math.min(chosen.left, vw - cw - MARGIN)),
@@ -468,7 +479,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="tour-title"
-		class="fixed z-[102] w-[calc(100vw-24px)] max-w-sm rounded-2xl bg-white p-5 shadow-2xl ring-1 ring-black/5 transition-all duration-300 ease-out"
+		class="fixed z-[102] w-[calc(100vw-24px)] max-w-sm rounded-2xl bg-white p-5 shadow-2xl ring-1 ring-black/5 {tucked ? 'invisible' : 'transition-all duration-300 ease-out'}"
 		style="top: {cardPos.top}px; left: {cardPos.left}px;"
 	>
 		<div class="mb-2 flex items-center justify-between">

@@ -1487,7 +1487,7 @@
 					{#if errors.borrowDate}<p class="req-err">{errors.borrowDate}</p>{/if}
 					<div class="dtime" data-tour="time-dropdown">
 						<h4>What time?</h4>
-						<TimeRange bind:pickup={borrowTime} bind:back={returnTime} pickupError={errors.borrowTime} backError={errors.returnTime} />
+						<TimeRange bind:pickup={borrowTime} bind:back={returnTime} day={borrowDate ? shortDayLabel(borrowDate) : ''} pickupError={errors.borrowTime} backError={errors.returnTime} />
 					</div>
 				</div>
 
