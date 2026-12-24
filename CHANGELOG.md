@@ -4,6 +4,16 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.11] - 2026-12-24
+
+### Changed
+- The clock for the pickup and return time opens as a pop-up, with the
+  chosen day, both times and how long the student has the equipment.
+
+### Fixed
+- Welcome tour on phones: the tour card no longer covers the field it
+  points at.
+
 ## [2.0.10] - 2026-12-24
 
 ### Added
