@@ -10,7 +10,7 @@
 	 */
 	import '$lib/styles/redesign.css';
 	import { sizedItemImage, EAGER_IMAGE_COUNT } from '$lib/utils/itemImage';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import SearchWithHistory from '$lib/components/ui/SearchWithHistory.svelte';
 	import { user } from '$lib/stores/auth';
 	import { goto } from '$app/navigation';
@@ -252,6 +252,7 @@
 	const progressivePageSize = 20;
 
 	// Client-side pagination
+	// Fills whole rows of 5, 4 or 2 cards (see .pgrid).
 	const itemsPerPageGrid = 20;
 	const itemsPerPageList = 10;
 	const itemsPerPage = $derived(viewMode === 'grid' ? itemsPerPageGrid : itemsPerPageList);
@@ -446,10 +447,12 @@
 		await fetchCatalog();
 	}
 
-	function goToPage(pageNum: number): void {
-		if (pageNum >= 1 && pageNum <= totalPages) {
-			currentPage = pageNum;
-		}
+	/** The page buttons sit under the cards, so a new page starts from the top. */
+	async function goToPage(pageNum: number): Promise<void> {
+		if (pageNum < 1 || pageNum > totalPages) return;
+		currentPage = pageNum;
+		await tick();
+		window.scrollTo({ top: 0, behavior: 'instant' });
 	}
 
 	/**
@@ -1043,11 +1046,11 @@
 
 	{#if showSkeleton}
 		{#if viewMode === 'grid'}
-			<div class="pgrid" aria-busy="true" aria-label="Loading equipment">
-				{#each Array(8) as _, i (i)}
+			<div class="pgw"><div class="pgrid" aria-busy="true" aria-label="Loading equipment">
+				{#each Array(10) as _, i (i)}
 					<div class="pc skel"><div class="pc-media"></div><div class="pc-body"><i></i><i class="w60"></i><i class="w80"></i></div></div>
 				{/each}
-			</div>
+			</div></div>
 		{:else}
 			<div class="tw"><p class="empty">{isSearching && searchQuery.trim() ? `Searching for “${searchQuery.trim()}”…` : 'Loading the equipment…'}</p></div>
 		{/if}
@@ -1064,7 +1067,7 @@
 			<span class="legend" aria-hidden="true"><span><i class="ok"></i>3 or more free</span><span><i class="lo"></i>1–2 free</span><span><i class="no"></i>None free</span></span>
 		</div>
 		{#if viewMode === 'grid'}
-			<div class="pgrid">
+			<div class="pgw"><div class="pgrid">
 				{#each pageGroups as g, gi (g.key)}
 					{#if g.placeholder}
 						<div class="pc skel"><div class="pc-media"></div><div class="pc-body"><i></i><i class="w60"></i><i class="w80"></i></div></div>
@@ -1099,7 +1102,7 @@
 						</article>
 					{/if}
 				{/each}
-			</div>
+			</div></div>
 			{#if totalPages > 1}
 				<div class="foot gridfoot">
 					<span>Showing {(currentPage - 1) * itemsPerPage + 1}–{(currentPage - 1) * itemsPerPage + pageGroups.length} of {groups.length} · open a card for every size and day</span>
@@ -1451,9 +1454,6 @@
 		.cbmore {
 			display: none;
 		}
-		.cartbar {
-			bottom: calc(72px + env(safe-area-inset-bottom));
-		}
 	}
 	@media (max-width: 380px) {
 		
@@ -1478,7 +1478,12 @@
 	i.ok { background: #10b981; }
 	i.lo { background: #f59e0b; }
 	i.no { background: #9ca3af; }
-	.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); gap: 18px; }
+	/* 5 cards a row, 4 on tablets, 2 on phones, by the room the cards really have
+	   (the menu can be folded). 20 a page divides by each, so no row is left short. */
+	.pgw { container-type: inline-size; }
+	.pgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+	@container (min-width: 580px) { .pgrid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; } }
+	@container (min-width: 900px) { .pgrid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 18px; } }
 	.pc { position: relative; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; transition: box-shadow 0.15s, border-color 0.15s, transform 0.15s; min-width: 0; }
 	.pc:not(.skel):hover { border-color: var(--line2); box-shadow: 0 10px 28px rgba(16, 24, 40, 0.09); transform: translateY(-2px); }
 	.pc-media { position: relative; display: block; width: 100%; aspect-ratio: 4 / 5; border: 0; padding: 0; background: #f3efe8; cursor: pointer; overflow: hidden; }
@@ -1541,14 +1546,24 @@
 		.lth { width: 64px; height: 80px; grid-row: span 3; align-self: start; }
 	}
 	@media (max-width: 599px) {
-		.pgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+		.pgrid { gap: 10px; }
+		.legend { display: none; }
+	}
+	/* narrow cards */
+	@container (max-width: 899px) {
 		.pc-body { padding: 10px 10px 2px; gap: 7px; }
 		.pc-name { font-size: 14px; }
 		.pc-foot { padding: 8px 10px 10px; }
 		.frees { gap: 4px; }
 		.frc { padding: 5px 7px; font-size: 11.5px; }
 		.sz { padding: 4px 7px; font-size: 12px; }
-		.legend { display: none; }
 		.pc-foot :global(.btn.full), .pc-foot :global(.btn) { font-size: 12.5px; padding: 7px 6px; min-height: 36px; }
+	}
+	/* the list on a phone */
+	@media (max-width: 599px) {
+		.plist .frees { gap: 4px; }
+		.plist .frc { padding: 5px 7px; font-size: 11.5px; }
+		.plist .sz { padding: 4px 7px; font-size: 12px; }
+		.lact :global(.btn) { font-size: 12.5px; padding: 7px 6px; min-height: 36px; }
 	}
 </style>
