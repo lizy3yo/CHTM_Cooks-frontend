@@ -4,6 +4,19 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.10] - 2026-12-24
+
+### Added
+- Pickup and return time are picked on a clock: tap a number or drag the
+  hand. The return offers only the hours after the pickup.
+
+### Changed
+- Students can book only the day after tomorrow or the day after that
+  (needs backend 2.0.10). The rules, terms, welcome tour and landing page
+  say the same.
+- Times are whole hours, from 8:00 AM to 5:00 PM.
+- The day and class cards are side by side at equal width.
+
 ## [2.0.9] - 2026-12-21
 
 ### Added
