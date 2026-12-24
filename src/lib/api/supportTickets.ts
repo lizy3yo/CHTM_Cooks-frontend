@@ -20,3 +20,11 @@ export function peekSupportTickets<T>(): T | null {
 export function rememberSupportTickets(body: unknown): void {
 	cache.set(SUPPORT_TICKETS_URL, body);
 }
+
+/** ARIA writes markdown; the chat shows plain text, so the marks come off. */
+export function plainReply(body: string): string {
+	return body
+		.replace(/^\s{0,3}#{1,6}\s+/gm, '')
+		.replace(/\*\*(.+?)\*\*/g, '$1')
+		.replace(/^(\s*)[*-]\s+/gm, '$1• ');
+}

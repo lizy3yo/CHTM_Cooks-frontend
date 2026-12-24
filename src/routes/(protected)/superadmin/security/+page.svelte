@@ -447,7 +447,7 @@
 
 	/** Downloads the list this tab shows. */
 	function downloadList() {
-		const stamp = new Date().toISOString().slice(0, 10);
+		const stamp = new Date().toLocaleDateString('en-CA');
 		if (activeTab === 'sessions') {
 			if (!filteredSessions.length) return toastStore.info('Nobody to download with this search.', 'Download');
 			downloadCsv(
@@ -623,7 +623,7 @@
 			<div class="card">
 				<h3>Sign-in rules</h3>
 				<div class="setrow">
-					<div><b>Two-step sign-in for everyone</b><small>Ask for a code from an authenticator app after the password</small></div>
+					<div><b>Two-step sign-in for everyone</b><small>Ask for a code sent to their email after the password</small></div>
 					<button type="button" class="tog {require2FA ? 'on' : ''}" role="switch" aria-checked={require2FA} aria-label="Two-step sign-in for everyone" onclick={() => (require2FA = !require2FA)}></button>
 				</div>
 				<div class="setrow">

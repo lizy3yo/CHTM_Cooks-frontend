@@ -75,7 +75,7 @@ html.dark .rd .btn.danger:hover { background: rgba(248, 113, 113, 0.1); }
 .rd .btn.on { background: var(--sel); border-color: var(--pink); color: var(--pink); }
 .rd .link { border: 0; background: none; color: var(--pink); font-weight: 600; font-size: 13px; cursor: pointer; padding: 0; }
 .rd .link:hover { text-decoration: underline; }
-.rd .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.rd .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 
 .rd .mbar { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); background: var(--card); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 20px; box-shadow: var(--shadow); overflow: hidden; }
 .rd .stat { padding: 16px 20px; box-shadow: 0 0 0 0.5px var(--line); transition: background 0.12s; text-align: left; border: 0; background: none; color: inherit; cursor: pointer; }

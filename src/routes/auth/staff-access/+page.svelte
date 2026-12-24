@@ -28,8 +28,8 @@
 			macKeys: ['Meta', 'Shift', 'K'],
 			display: 'Ctrl + Shift + K',
 			macDisplay: '⌘ + Shift + K',
-			roles: ['instructor', 'custodian'],
-			description: 'Instructor & Custodian Access'
+			roles: ['instructor', 'custodian', 'admin'],
+			description: 'Instructor, Custodian & Admin Access'
 		},
 		SUPERADMIN: {
 			keys: ['Control', 'Shift', 'Alt', 'K'],
@@ -93,22 +93,17 @@
 			// Verify user has appropriate role for the shortcut used
 			const allowedRoles = activeShortcutType === 'SUPERADMIN' 
 				? ['superadmin']
-				: ['instructor', 'custodian', 'superadmin'];
+				: ['instructor', 'custodian', 'admin', 'superadmin'];
 			
 			if (!allowedRoles.includes(response.user.role)) {
+				// The sign-in itself went through, so end that session again.
+				await authApi.logout().catch(() => {});
 				throw new Error(`This access method is for ${activeShortcutType === 'SUPERADMIN' ? 'superadmin' : 'staff'} only`);
 			}
 			
 			authStore.login(response.user);
 			
-			// Redirect based on role
-			if (response.user.role === 'instructor') {
-				goto('/instructor/dashboard');
-			} else if (response.user.role === 'custodian') {
-				goto('/custodian/dashboard');
-			} else if (response.user.role === 'superadmin') {
-				goto('/superadmin/dashboard');
-			}
+			goto(`/${response.user.role}/dashboard`);
 		} catch (err) {
 			if (err instanceof ApiErrorHandler) {
 				error = err.message;

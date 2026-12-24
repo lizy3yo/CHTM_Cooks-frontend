@@ -12,8 +12,9 @@
 	let { portal }: { portal: string } = $props();
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import { subscribeToTopic } from '$lib/api/realtime';
 	import { user } from '$lib/stores/auth';
-	import { peekSupportTickets, rememberSupportTickets } from '$lib/api/supportTickets';
+	import { peekSupportTickets, plainReply, rememberSupportTickets } from '$lib/api/supportTickets';
 	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { formatDate, formatDateTime } from '$lib/utils/dates';
 	import { RefreshCw, Search, ChevronRight } from 'lucide-svelte';
@@ -75,9 +76,8 @@
 
 	rememberView(() => ({ searchQuery, statusFilter, roleFilter }));
 
-	// SSE
-	let sseSource: EventSource | null = null;
-	let sseRetry: ReturnType<typeof setTimeout> | null = null;
+	/** Stops listening for new support messages. */
+	let stopListening: (() => void) | null = null;
 
 	// Chat scroll
 	let chatContainer = $state<HTMLDivElement | null>(null);
@@ -260,36 +260,18 @@
 		}
 	}
 
-	// ─── SSE ─────────────────────────────────────────────────────────────────
-
-	function connectSSE() {
-		if (sseSource) sseSource.close();
-		sseSource = new EventSource('/api/support/stream');
-		sseSource.onmessage = (e) => {
-			try {
-				const evt = JSON.parse(e.data);
-				if (evt.type === 'heartbeat' || evt.type === 'connected') return;
-				loadTickets();
-			} catch {
-				// ignore
-			}
-		};
-		sseSource.onerror = () => {
-			sseSource?.close();
-			sseRetry = setTimeout(connectSSE, 5_000);
-		};
-	}
-
 	// ─── Lifecycle ────────────────────────────────────────────────────────────
 
 	onMount(() => {
 		loadTickets();
-		connectSSE();
+		// The shared live connection says when a ticket changed.
+		stopListening = subscribeToTopic('support_change', (reason) => {
+			if (reason === 'change') loadTickets();
+		});
 	});
 
 	onDestroy(() => {
-		sseSource?.close();
-		if (sseRetry) clearTimeout(sseRetry);
+		stopListening?.();
 	});
 
 	$effect(() => {
@@ -396,7 +378,7 @@
 				<div class="msgs" bind:this={chatContainer}>
 					{#each t.messages as msg (msg.id)}
 						<div class="msg {isMine(msg) ? 'me' : 'bot'}">
-							<b class="mt {isAria(msg) ? 'aria' : ''}">{senderLabel(msg)} · {msgTime(msg.sentAt)}</b>{msg.body}
+							<b class="mt {isAria(msg) ? 'aria' : ''}">{senderLabel(msg)} · {msgTime(msg.sentAt)}</b><span style="white-space:pre-wrap">{isAria(msg) ? plainReply(msg.body) : msg.body}</span>
 						</div>
 					{:else}
 						<p class="s">No messages yet.</p>

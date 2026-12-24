@@ -12,7 +12,8 @@
 	let { role }: { role: HelpRole } = $props();
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { toastStore } from '$lib/stores/toast';
-	import { peekSupportTickets, rememberSupportTickets } from '$lib/api/supportTickets';
+	import { subscribeToTopic } from '$lib/api/realtime';
+	import { peekSupportTickets, plainReply, rememberSupportTickets } from '$lib/api/supportTickets';
 	import { recallView, rememberView } from '$lib/stores/viewMemory.svelte';
 	import { user } from '$lib/stores/auth';
 	import { requestTour, resetOnboarding } from '$lib/stores/onboarding';
@@ -80,7 +81,8 @@
 	let sendingMessage = $state(false);
 	let ariaThinking = $state(false); // ARIA is generating a reply
 
-	let sseSource: EventSource | null = null;
+	/** Stops listening for new support messages. */
+	let stopListening: (() => void) | null = null;
 	let chatContainer = $state<HTMLDivElement | null>(null);
 	let inputEl = $state<HTMLInputElement | null>(null);
 
@@ -196,6 +198,23 @@
 		return lastAdmin ? lastAdmin.senderName !== 'ARIA' : false;
 	}
 
+	/** Opened with "Message a person": the support team answers, not ARIA. */
+	const PERSON_SUBJECT = 'Direct support request';
+	const wantsPerson = (ticket: Ticket) => ticket.subject === PERSON_SUBJECT;
+
+	/** The open chat is being read, so nothing in it stays "new". */
+	async function markOpenRead() {
+		const open = selectedTicket;
+		if (!open || !(open.unreadByStudent > 0)) return;
+		selectedTicket = { ...open, unreadByStudent: 0 };
+		tickets = tickets.map((t) => (t.id === open.id ? { ...t, unreadByStudent: 0 } : t));
+		await fetch(`/api/support?ticketId=${open.id}`, {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ markRead: true })
+		}).catch(() => {});
+	}
+
 	const firstName = $derived($user?.firstName ?? 'there');
 
 	async function scrollToBottom() {
@@ -221,7 +240,7 @@
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					subject: 'Direct support request',
+					subject: PERSON_SUBJECT,
 					message: 'I would like to speak with a support agent directly.'
 				})
 			});
@@ -255,7 +274,10 @@
 			tickets = (data.tickets ?? []).filter((t: Ticket) => t.status !== 'closed');
 			if (selectedTicket) {
 				const fresh = tickets.find((t) => t.id === selectedTicket!.id);
-				if (fresh) selectedTicket = fresh;
+				if (fresh) {
+					selectedTicket = fresh;
+					void markOpenRead();
+				}
 				else if (selectedTicket.status === 'closed') selectedTicket = null;
 			}
 		} catch {
@@ -289,15 +311,7 @@
 	async function openTicket(ticket: Ticket) {
 		selectedTicket = ticket;
 		messageInput = '';
-		if (ticket.unreadByStudent > 0) {
-			await fetch(`/api/support?ticketId=${ticket.id}`, {
-				method: 'PATCH',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ markRead: true })
-			});
-			tickets = tickets.map((t) => (t.id === ticket.id ? { ...t, unreadByStudent: 0 } : t));
-			selectedTicket = { ...ticket, unreadByStudent: 0 };
-		}
+		await markOpenRead();
 		await scrollToBottom();
 		tick().then(() => inputEl?.focus());
 	}
@@ -349,7 +363,7 @@
 			sendingMessage = false;
 
 			// Step 2: Ask ARIA to reply (only if no human has taken over)
-			if (!hasHumanReplied(ticket!)) {
+			if (!hasHumanReplied(ticket!) && !wantsPerson(ticket!)) {
 				ariaThinking = true;
 				await scrollToBottom();
 				try {
@@ -361,8 +375,9 @@
 					if (aiRes.ok) {
 						const data = await aiRes.json();
 						if (data.ticket) {
-							selectedTicket = data.ticket;
+							if (selectedTicket?.id === data.ticket.id) selectedTicket = data.ticket;
 							tickets = tickets.map((t) => (t.id === data.ticket.id ? data.ticket : t));
+							void markOpenRead();
 						}
 					}
 				} catch {
@@ -388,32 +403,15 @@
 		}
 	}
 
-	// ─── SSE ─────────────────────────────────────────────────────────────────
-
-	function connectSSE() {
-		if (sseSource) sseSource.close();
-		sseSource = new EventSource('/api/support/stream');
-		sseSource.onmessage = (e) => {
-			try {
-				const evt = JSON.parse(e.data);
-				if (evt.type === 'heartbeat' || evt.type === 'connected') return;
-				loadTickets();
-			} catch {
-				/* ignore */
-			}
-		};
-		sseSource.onerror = () => {
-			sseSource?.close();
-			setTimeout(connectSSE, 5_000);
-		};
-	}
-
 	onMount(() => {
 		loadTickets();
-		connectSSE();
+		// The shared live connection says when a ticket changed.
+		stopListening = subscribeToTopic('support_change', (reason) => {
+			if (reason === 'change') loadTickets();
+		});
 	});
 	onDestroy(() => {
-		sseSource?.close();
+		stopListening?.();
 	});
 	$effect(() => {
 		if (selectedTicket?.messages) scrollToBottom();
@@ -507,14 +505,14 @@
 							{@const isAria = msg.sender === 'superadmin' && msg.senderName === 'ARIA'}
 							<div class="msg {isMe ? 'me' : 'bot'}">
 								{#if !isMe}<b style="display:block;font-size:11px;margin-bottom:2px;color:{isAria ? 'var(--pink)' : 'var(--text2)'}">{isAria ? 'ARIA · AI assistant' : 'Support team'}</b>{/if}
-								<span style="white-space:pre-wrap">{msg.body}</span>
+								<span style="white-space:pre-wrap">{msg.senderName === 'ARIA' ? plainReply(msg.body) : msg.body}</span>
 								<small style="display:block;opacity:.7;font-size:11px;margin-top:4px">{formatTime(msg.sentAt)}</small>
 							</div>
 						{/each}
 						{#if ariaThinking}<div class="msg bot"><b style="display:block;font-size:11px;color:var(--pink)">ARIA · AI assistant</b>Thinking…</div>{/if}
 						{#if isClosed}<p class="pnote" style="text-align:center">This conversation is {selectedTicket.status}. Start a new chat if you need more help.</p>{/if}
 					</div>
-					{#if !isClosed}<p class="s" style="margin:0">{hasHumanReplied(selectedTicket) ? 'You are chatting with the support team.' : 'ARIA is answering. A person can take over at any time.'}</p>{/if}
+					{#if !isClosed}<p class="s" style="margin:0">{hasHumanReplied(selectedTicket) ? 'You are chatting with the support team.' : wantsPerson(selectedTicket) ? 'The support team will answer you here.' : 'ARIA is answering. A person can take over at any time.'}</p>{/if}
 					<div class="compose">
 						<input bind:this={inputEl} bind:value={messageInput} onkeydown={handleKeydown} placeholder={isClosed ? 'This conversation is closed' : 'Type your message…'} disabled={isClosed || sendingMessage || ariaThinking} aria-label="Message" />
 						<button type="button" class="btn primary" onclick={() => sendMessage()} disabled={!canSend || isClosed}>{#if sendingMessage || ariaThinking}<LoaderCircle size={15} class="animate-spin" />{:else}<Send size={15} />{/if}Send</button>
@@ -528,7 +526,7 @@
 						<input bind:this={inputEl} bind:value={messageInput} onkeydown={handleKeydown} placeholder="Message ARIA…" disabled={sendingMessage} aria-label="Message ARIA" />
 						<button type="button" class="btn primary" onclick={() => sendMessage()} disabled={!canSend}>{#if sendingMessage}<LoaderCircle size={15} class="animate-spin" />{:else}<Send size={15} />{/if}Send</button>
 					</div>
-					<p class="s" style="margin:0">Press Enter to send · Shift+Enter for a new line · <button type="button" class="link" onclick={messageHuman} disabled={sendingMessage}>Message a person</button></p>
+					<p class="s" style="margin:0">Press Enter to send · <button type="button" class="link" onclick={messageHuman} disabled={sendingMessage}>Message a person</button></p>
 				{/if}
 			</div>
 		</div>
