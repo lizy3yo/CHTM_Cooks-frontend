@@ -6,10 +6,11 @@
   the "one request at a time" note.
 -->
 <script lang="ts">
-	import { Clock, Check, Package, X, TriangleAlert, RefreshCw, ScanLine, Plus, CircleHelp, ChevronRight } from 'lucide-svelte';
+	import { Clock, Check, Package, X, TriangleAlert, RefreshCw, CircleHelp, ChevronRight } from 'lucide-svelte';
 	import ItemImagePlaceholder from '$lib/components/ui/ItemImagePlaceholder.svelte';
 	import { sizedItemImage } from '$lib/utils/itemImage';
-	import { statusLabel, statusTone, type TrackerView, type TrackerIcon } from './requestTracker';
+	import TrackerStatus from './TrackerStatus.svelte';
+	import type { TrackerView, TrackerIcon } from './requestTracker';
 	import { openEquipment } from '$lib/stores/details.svelte';
 	import ListFoot from '$lib/components/superadmin/ListFoot.svelte';
 
@@ -33,7 +34,6 @@
 		alert: TriangleAlert,
 		refresh: RefreshCw
 	};
-	const HeroIcon = $derived(ICONS[view.icon]);
 	const pieces = $derived(view.items.reduce((a, i) => a + i.quantity, 0));
 
 	// A long request shows its equipment 10 at a time.
@@ -55,49 +55,7 @@
 	</div>
 </div>
 
-<div class="rqhero t-{view.tone}">
-	<span class="rqic">{#key view.icon}<HeroIcon size={24} />{/key}</span>
-	<div class="rqh">
-		<div class="rqk">
-			<span class="mono">{view.code}</span>
-			<span class="badge t-{statusTone(view.status)}">{statusLabel(view.status)}</span>
-		</div>
-		<h2>{view.head}</h2>
-		<p class="rqeta"><Clock size={14} />{view.eta}</p>
-		<p class="rqtxt">{view.text}</p>
-	</div>
-	<div class="rqacts">
-		{#if view.showQr}
-			<button type="button" class="btn primary" onclick={onShowQr}><ScanLine size={16} />Show my QR code</button>
-		{/if}
-		{#if view.canCancel}
-			<button type="button" class="btn" onclick={onCancel} disabled={busy}>Cancel request</button>
-		{/if}
-		{#if view.kind === 'declined'}
-			{#if view.canAppeal}
-				<button type="button" class="btn" onclick={onAppeal} disabled={busy}>Appeal</button>
-			{/if}
-			<button type="button" class="btn primary" onclick={onStartNew}><Plus size={16} />Start a new request</button>
-		{/if}
-		{#if view.kind === 'hold'}
-			<button type="button" class="btn primary" onclick={onReplaceHelp}>How to replace it</button>
-		{/if}
-	</div>
-</div>
-
-<div class="card rqtrackcard">
-	<ol class="rqtrack n{view.track.length}" aria-label="Where your request is">
-		{#each view.track as step, i (i)}
-			<li class={step.state} aria-current={step.state === 'now' ? 'step' : undefined}>
-				<span class="td">
-					{#if step.state === 'done'}<Check size={14} strokeWidth={3} />{:else if step.state === 'bad'}<X size={14} strokeWidth={3} />{:else if step.state === 'now'}<i></i>{/if}
-				</span>
-				<b>{step.label}</b>
-				<small>{step.when}</small>
-			</li>
-		{/each}
-	</ol>
-</div>
+<TrackerStatus {view} {busy} {onCancel} {onAppeal} {onStartNew} {onShowQr} {onReplaceHelp} />
 
 <div class="rqgrid">
 	<div class="rqmain">
