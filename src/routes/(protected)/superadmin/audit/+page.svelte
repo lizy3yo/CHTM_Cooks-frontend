@@ -271,6 +271,10 @@
 			if (m === 'DELETE') return ['Removed class', 't-red'];
 			return ['Updated class', 't-blue'];
 		}
+		if (path.includes('/api/system-data')) {
+			if (path.endsWith('/reset')) return ['Reset all activity', 't-red'];
+			return m === 'DELETE' ? ['Turned off sample data', 't-amber'] : ['Turned on sample data', 't-blue'];
+		}
 		return [`${m} ${path.split('/').pop() || path}`, 't-gray'];
 	}
 

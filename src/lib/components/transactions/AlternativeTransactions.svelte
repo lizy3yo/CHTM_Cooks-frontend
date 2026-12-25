@@ -13,6 +13,7 @@
 	import { MAX_PHOTO_BYTES } from '$lib/utils/shrinkPhoto';
 	import { classCodesAPI, type ClassCodeResponse } from '$lib/api/classCodes';
 	import { getBorrowSettings } from '$lib/api/borrowSettings';
+	import { CONFIDENTIAL_KEY, sinceReset } from '$lib/utils/confidentialStore';
 	import { toastStore } from '$lib/stores/toast';
 	import { authStore } from '$lib/stores/auth';
 	import { get } from 'svelte/store';
@@ -151,7 +152,7 @@
 	function readSavedConfidential(): ConfidentialRequest[] {
 		if (!browser) return [];
 		try {
-			return JSON.parse(localStorage.getItem('chtm_confidential_requests') || '[]');
+			return JSON.parse(localStorage.getItem(CONFIDENTIAL_KEY) || '[]');
 		} catch {
 			return [];
 		}
@@ -968,6 +969,12 @@
 				maxAllowedDays = settings.allowExtendedBorrowing
 					? settings.maxExtendedDays
 					: settings.maxStandardDays;
+				// Activity was reset on the server: drop what this browser kept from before.
+				const kept = sinceReset(confidentialRequests, settings.dataResetAt);
+				if (kept.length !== confidentialRequests.length) {
+					confidentialRequests = kept;
+					saveConfidential();
+				}
 			} catch (policyErr) {
 				console.error('Failed to load borrowing policy settings:', policyErr);
 			}
@@ -978,7 +985,7 @@
 	}
 
 	function saveConfidential() {
-		localStorage.setItem('chtm_confidential_requests', JSON.stringify(confidentialRequests));
+		localStorage.setItem(CONFIDENTIAL_KEY, JSON.stringify(confidentialRequests));
 	}
 
 	// ─── ACTIONS: WALK-IN WORKFLOW ───────────────────────────────────────────
