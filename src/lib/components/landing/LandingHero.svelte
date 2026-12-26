@@ -5,10 +5,11 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { School, LogIn, ArrowRight, UserCheck, QrCode } from 'lucide-svelte';
+	import { LogIn, ArrowRight, UserCheck, QrCode } from 'lucide-svelte';
 	import heroBg640 from '$lib/assets/Equipment/v1/equipment-on-white-640.webp';
 	import heroBg1280 from '$lib/assets/Equipment/v1/equipment-on-white-1280.webp';
 	import heroBg1920 from '$lib/assets/Equipment/v1/equipment-on-white-1920.webp';
+	import gcLogo from '$lib/assets/GC_LOGO-64.webp';
 	import LandingAppScreen from './LandingAppScreen.svelte';
 
 	interface Props {
@@ -52,7 +53,7 @@
 	</div>
 
 	<div class="hero-in">
-		<span class="chip up"><School size={15} />Gordon College</span>
+		<span class="chip up"><img src={gcLogo} alt="" width="20" height="20" decoding="async" />Gordon College</span>
 		<h1 class="h1 up d1">CHTM <span>Cooks</span></h1>
 		<p class="tagline up d2">Culinary Operations and Organizational Kitchen System</p>
 		<p class="desc up d3">

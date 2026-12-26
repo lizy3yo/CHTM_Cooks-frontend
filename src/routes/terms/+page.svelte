@@ -612,7 +612,7 @@
 			display: none;
 		}
 		.legal-content-wrap {
-			padding: 2.5rem 1rem;
+			padding: 7rem 1rem 2.5rem; /* keeps the title clear of the fixed nav */
 		}
 	}
 	h2 { margin-top: 1.25rem }
