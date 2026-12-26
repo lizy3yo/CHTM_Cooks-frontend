@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import logo from '$lib/assets/CHTM_LOGO-96.webp';
 
 	const currentYear = new Date().getFullYear();
@@ -51,14 +52,47 @@
 	// State for Touchpoint C: Persistent Access (Layout Switcher)
 	let activeLayoutMode = $state<'web' | 'mobile'>('web');
 
-	// Sidebar tracking active tab
-	let activeTab = $state<'overview' | 'touchpoint-a' | 'touchpoint-b' | 'touchpoint-c' | 'ph-compliance'>('overview');
+	let visibleSection = $state('overview');
+	let atBottom = $state(false);
+	// The last section is too short to reach the reading area, so the page end selects it.
+	const activeSection = $derived(atBottom ? 'ph-compliance' : visibleSection);
+	let scrollY = $state(0);
 
-	function switchTab(tab: typeof activeTab) {
-		activeTab = tab;
-		const element = document.getElementById(tab);
+	onMount(() => {
+		const sections = document.querySelectorAll('section[id]');
+		const observerOptions = {
+			root: null,
+			rootMargin: '-20% 0px -60% 0px',
+			threshold: 0
+		};
+
+		const observer = new IntersectionObserver((entries) => {
+			entries.forEach((entry) => {
+				if (entry.isIntersecting) {
+					visibleSection = entry.target.id;
+				}
+			});
+		}, observerOptions);
+
+		sections.forEach((section) => observer.observe(section));
+
+		const handleScroll = () => {
+			scrollY = window.scrollY;
+			atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+		};
+		window.addEventListener('scroll', handleScroll, { passive: true });
+
+		return () => {
+			sections.forEach((section) => observer.unobserve(section));
+			window.removeEventListener('scroll', handleScroll);
+		};
+	});
+
+	function scrollToSection(event: MouseEvent, id: string) {
+		event.preventDefault();
+		const element = document.getElementById(id);
 		if (element) {
-			const offset = 100;
+			const offset = 104;
 			const bodyRect = document.body.getBoundingClientRect().top;
 			const elementRect = element.getBoundingClientRect().top;
 			const elementPosition = elementRect - bodyRect;
@@ -68,6 +102,7 @@
 				top: offsetPosition,
 				behavior: 'smooth'
 			});
+			visibleSection = id;
 		}
 	}
 </script>
@@ -77,76 +112,77 @@
 	<meta name="description" content="Design Implementation Guide for displaying Privacy Policies and Terms & Conditions at critical user touchpoints." />
 </svelte:head>
 
-<div class="guide-page-root">
-	<!-- Decorative Background Gradients -->
+<div class="legal-page-root">
+	<!-- Decorative blobs -->
 	<div class="glow-orb orb-1"></div>
 	<div class="glow-orb orb-2"></div>
 
-	<!-- Sticky Header -->
-	<header class="guide-header">
-		<div class="header-content">
-			<button type="button" class="back-home-btn group" onclick={() => history.back()} aria-label="Back">
-				<svg class="arrow-icon group-hover:-translate-x-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
-				</svg>
-				Back
-			</button>
-			<div class="brand-badge">
-				<img src={logo} alt="CHTM Logo" class="brand-logo" />
-				<span>CHTM Cooks</span>
+	<!-- Floating Pill Navigation -->
+	<header class="legal-nav" class:scrolled={scrollY > 20} class:at-top={scrollY <= 20}>
+		<div class="nav-pill">
+			<div class="nav-inner">
+				<a href="/" class="nav-logo-link">
+					<div class="nav-logo-glow"></div>
+					<img src={logo} alt="CHTM Cooks" class="nav-logo-img" />
+					<div class="nav-logo-text">
+						<span class="nav-logo-title">CHTM Cooks</span>
+						<span class="nav-logo-sub">Legal Guide</span>
+					</div>
+				</a>
+				<button type="button" class="nav-back-btn" onclick={() => history.back()} aria-label="Back">
+					<svg class="nav-back-arrow" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+					</svg>
+					Back
+				</button>
 			</div>
 		</div>
 	</header>
 
-	<div class="guide-content-wrap">
-		<!-- Hero Section -->
+	<div class="legal-content-wrap">
+		<!-- Title Hero Section -->
 		<div class="hero-section">
-			<span class="category-tag">UX/UI & Compliance Guide</span>
-			<h1>Legal Design Implementation Guide</h1>
-			<p class="hero-desc">
-				How to professionally integrate Privacy Policies and Terms of Service into CHTM Cooks web and mobile touchpoints to ensure legal compliance and build user trust.
-			</p>
+			<span class="category-tag">UX/UI &amp; Compliance Guide</span>
+			<h1>Legal Design Guide</h1>
+			<p class="last-updated">How CHTM Cooks presents its Privacy Policy and Terms on web and mobile</p>
 		</div>
 
-		<div class="guide-layout-grid">
+		<div class="policy-layout-grid">
 			<!-- Main Content -->
-			<main class="guide-body">
+			<main class="policy-body">
 				
 				<!-- Section 1: Overview -->
 				<section id="overview" class="guide-section">
-					<h2>Executive Summary</h2>
+					<h2>1. Executive Summary</h2>
 					<p>
 						Modern privacy regulations (including the Philippine Data Privacy Act of 2012) require that legal documents are not merely hidden in a footer. Applications must actively present terms and policies to users at critical interaction points. 
 					</p>
 					<p>
-						This guide outlines the **three (3) critical touchpoints** that must be implemented in the CHTM Cooks ecosystem (both web and future mobile applications) to ensure compliance, transparency, and a premium, friction-free user experience.
+						This guide outlines the <strong>three (3) critical touchpoints</strong> that must be implemented in the CHTM Cooks ecosystem (both web and future mobile applications) to ensure compliance, transparency, and a premium, friction-free user experience.
 					</p>
 					
 					<div class="overview-cards-grid">
-						<div class="overview-card" onclick={() => switchTab('touchpoint-a')} role="button" tabindex="0" onkeydown={(e) => e.key === 'Enter' && switchTab('touchpoint-a')}>
+						<a href="#touchpoint-a" class="overview-card" onclick={(e) => scrollToSection(e, 'touchpoint-a')}>
 							<div class="card-num-badge">A</div>
 							<h3>Onboarding & Sign-up</h3>
 							<p>Provide explicit, individual legal check-ins near registration actions.</p>
-						</div>
-						<div class="overview-card" onclick={() => switchTab('touchpoint-b')} role="button" tabindex="0" onkeydown={(e) => e.key === 'Enter' && switchTab('touchpoint-b')}>
+						</a>
+						<a href="#touchpoint-b" class="overview-card" onclick={(e) => scrollToSection(e, 'touchpoint-b')}>
 							<div class="card-num-badge">B</div>
 							<h3>Just-in-Time Notices</h3>
 							<p>Explain data collection exactly when asking for sensitive details or permissions.</p>
-						</div>
-						<div class="overview-card" onclick={() => switchTab('touchpoint-c')} role="button" tabindex="0" onkeydown={(e) => e.key === 'Enter' && switchTab('touchpoint-c')}>
+						</a>
+						<a href="#touchpoint-c" class="overview-card" onclick={(e) => scrollToSection(e, 'touchpoint-c')}>
 							<div class="card-num-badge">C</div>
 							<h3>Persistent Access</h3>
 							<p>Ensure documents remain accessible at all times through menus and footers.</p>
-						</div>
+						</a>
 					</div>
 				</section>
 
-				<hr class="section-divider" />
-
 				<!-- Touchpoint A -->
 				<section id="touchpoint-a" class="guide-section">
-					<div class="section-badge">Touchpoint A</div>
-					<h2>Onboarding & Sign-up Consent</h2>
+					<h2>2. Touchpoint A: Onboarding &amp; Sign-up Consent</h2>
 					<p>
 						When creating an account, users must explicitly agree to the Terms of Service and acknowledge the Privacy Policy. Links must be clear, individual (not grouped under a single link), and positioned directly adjacent to the registration button.
 					</p>
@@ -204,7 +240,7 @@
 
 					<div class="ux-rules-box">
 						<h4>UX Requirements for Touchpoint A:</h4>
-						<ul>
+						<ul class="styled-list">
 							<li><strong>No Pre-checked Checkboxes:</strong> The checkbox must default to empty. Forced consent must be active.</li>
 							<li><strong>Individual Links:</strong> The labels must link directly to the specific documents, opening in a new tab or modal.</li>
 							<li><strong>Disable/Block Actions:</strong> Form submissions must trigger validation warnings if consent is unchecked.</li>
@@ -212,12 +248,9 @@
 					</div>
 				</section>
 
-				<hr class="section-divider" />
-
 				<!-- Touchpoint B -->
 				<section id="touchpoint-b" class="guide-section">
-					<div class="section-badge">Touchpoint B</div>
-					<h2>Point of Collection (Just-in-Time Notices)</h2>
+					<h2>3. Touchpoint B: Just-in-Time Notices</h2>
 					<p>
 						Do not wait for users to search the Privacy Policy. Whenever the application requests sensitive data (such as GPS locations, cameras for scanning, or government student IDs), a contextual notice explaining <strong>why</strong> it is collected and a link to the policy must be shown.
 					</p>
@@ -299,7 +332,7 @@
 
 					<div class="ux-rules-box">
 						<h4>UX Requirements for Touchpoint B:</h4>
-						<ul>
+						<ul class="styled-list">
 							<li><strong>Contextual Relevance:</strong> Notice triggers must sit right next to input elements, permissions buttons, or upload zones.</li>
 							<li><strong>Clarity:</strong> Concisely outline specifically what happens to that specific item of data, rather than referencing general terms.</li>
 							<li><strong>Direct Link:</strong> Include a direct hyperlink to the section of the Privacy Policy explaining that category of data collection.</li>
@@ -307,12 +340,9 @@
 					</div>
 				</section>
 
-				<hr class="section-divider" />
-
 				<!-- Touchpoint C -->
 				<section id="touchpoint-c" class="guide-section">
-					<div class="section-badge">Touchpoint C</div>
-					<h2>Persistent Access</h2>
+					<h2>4. Touchpoint C: Persistent Access</h2>
 					<p>
 						Legal documents must remain persistently accessible at all times throughout the application. 
 						For Web layouts, these links belong in the global footer. For Mobile applications, they must reside within settings, profile, or the "About" navigation.
@@ -385,7 +415,7 @@
 
 					<div class="ux-rules-box">
 						<h4>UX Requirements for Touchpoint C:</h4>
-						<ul>
+						<ul class="styled-list">
 							<li><strong>Footer Placement:</strong> For desktop/web, links should be styled cleanly in standard font weight, located in the primary site footer, and visible on all pages.</li>
 							<li><strong>Mobile Drawer:</strong> On small devices and mobile screens, place links in "Settings" or "About" tabs within three navigation taps from the home screen.</li>
 							<li><strong>No Obscurity:</strong> The legal links should not be hidden behind collapsed toggles or obscure icons.</li>
@@ -393,13 +423,11 @@
 					</div>
 				</section>
 
-				<hr class="section-divider" />
-
 				<!-- Philippines Compliance Notes -->
 				<section id="ph-compliance" class="guide-section">
-					<h2>Philippine Data Privacy Compliance (RA 10173)</h2>
+					<h2>5. Philippine Data Privacy Compliance (RA 10173)</h2>
 					<p>
-						In the Philippines, the National Privacy Commission (NPC) strictly enforces the **Data Privacy Act of 2012**. For educational and institutional applications like CHTM Cooks, the following mandates must be satisfied:
+						In the Philippines, the National Privacy Commission (NPC) strictly enforces the <strong>Data Privacy Act of 2012</strong>. For educational and institutional applications like CHTM Cooks, the following mandates must be satisfied:
 					</p>
 					
 					<div class="compliance-grid">
@@ -419,39 +447,39 @@
 				</section>
 			</main>
 
-			<!-- Sticky Navigation Drawer -->
-			<aside class="guide-sidebar">
+			<!-- Sidebar Table of Contents -->
+			<aside class="legal-sidebar">
 				<div class="toc-container">
 					<div class="toc-header">
-						<h3>Guide Chapters</h3>
+						<h3>Table of Contents</h3>
 					</div>
 					<nav class="toc-nav" aria-label="Table of Contents">
-						<button class:active={activeTab === 'overview'} onclick={() => switchTab('overview')}>Executive Summary</button>
-						<button class:active={activeTab === 'touchpoint-a'} onclick={() => switchTab('touchpoint-a')}>Touchpoint A: Sign-up</button>
-						<button class:active={activeTab === 'touchpoint-b'} onclick={() => switchTab('touchpoint-b')}>Touchpoint B: JIT Notices</button>
-						<button class:active={activeTab === 'touchpoint-c'} onclick={() => switchTab('touchpoint-c')}>Touchpoint C: Persistence</button>
-						<button class:active={activeTab === 'ph-compliance'} onclick={() => switchTab('ph-compliance')}>RA 10173 Compliance</button>
+						<a href="#overview" class:active={activeSection === 'overview'} onclick={(e) => scrollToSection(e, 'overview')}>1. Executive Summary</a>
+						<a href="#touchpoint-a" class:active={activeSection === 'touchpoint-a'} onclick={(e) => scrollToSection(e, 'touchpoint-a')}>2. Sign-up Consent</a>
+						<a href="#touchpoint-b" class:active={activeSection === 'touchpoint-b'} onclick={(e) => scrollToSection(e, 'touchpoint-b')}>3. Just-in-Time Notices</a>
+						<a href="#touchpoint-c" class:active={activeSection === 'touchpoint-c'} onclick={(e) => scrollToSection(e, 'touchpoint-c')}>4. Persistent Access</a>
+						<a href="#ph-compliance" class:active={activeSection === 'ph-compliance'} onclick={(e) => scrollToSection(e, 'ph-compliance')}>5. RA 10173 Compliance</a>
 					</nav>
 				</div>
 			</aside>
 		</div>
 	</div>
 
-	<!-- Simple Page Footer -->
-	<footer class="guide-footer">
+	<!-- Simple legal footer -->
+	<footer class="legal-footer">
 		<p>© {currentYear} CHTM Cooks · College of Hospitality & Tourism Management · Gordon College</p>
 	</footer>
 </div>
 
 <style>
-	/* Page Structure */
-	.guide-page-root {
+	/* Theme Integration and Page Styles */
+	.legal-page-root {
 		min-height: 100vh;
 		background-color: #ffffff;
 		color: var(--color-gray-900, #212121);
 		font-family: var(--font-primary, "Google Sans", sans-serif);
 		position: relative;
-		overflow-x: hidden;
+		overflow: clip;
 		display: flex;
 		flex-direction: column;
 	}
@@ -476,68 +504,132 @@
 		width: 600px;
 		height: 600px;
 		background: radial-gradient(circle, var(--color-rose-300, #fda4af), transparent);
-		bottom: 150px;
+		bottom: 100px;
 		left: -150px;
 	}
 
-	/* Sticky Header */
-	.guide-header {
-		background: rgba(255, 255, 255, 0.85);
-		backdrop-filter: blur(12px);
-		border-bottom: 1px solid rgba(233, 30, 99, 0.06);
-		position: sticky;
+	/* ── Floating Pill Nav ─────────────────────────────────── */
+	.legal-nav {
+		position: fixed;
 		top: 0;
-		z-index: 50;
-		height: 70px;
+		left: 0;
+		right: 0;
+		z-index: 100;
 		display: flex;
-		align-items: center;
+		justify-content: center;
+		padding: 1rem 1.5rem 0;
+		transition: padding 0.35s cubic-bezier(0.4, 0, 0.2, 1);
 	}
-	.header-content {
-		max-width: 1200px;
+	.legal-nav.scrolled { padding-top: 0.625rem; }
+	.nav-pill {
 		width: 100%;
-		margin: 0 auto;
+		max-width: 1200px;
+		background: rgba(255, 255, 255, 0.82);
+		border: 1px solid rgba(233, 30, 99, 0.08);
+		border-radius: 9999px;
+		backdrop-filter: blur(20px) saturate(180%);
+		-webkit-backdrop-filter: blur(20px) saturate(180%);
+		box-shadow: 0 1px 3px rgba(233, 30, 99, 0.06), 0 8px 32px rgba(233, 30, 99, 0.04);
+		transition: all 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+	}
+	.legal-nav.at-top .nav-pill {
+		background: rgba(255, 255, 255, 0.65);
+		border-color: rgba(233, 30, 99, 0.05);
+		box-shadow: 0 1px 2px rgba(233, 30, 99, 0.04), 0 4px 16px rgba(233, 30, 99, 0.02);
+	}
+	.legal-nav.scrolled .nav-pill {
+		background: rgba(255, 255, 255, 0.96);
+		border-color: rgba(233, 30, 99, 0.12);
+		box-shadow: 0 2px 4px rgba(233, 30, 99, 0.08), 0 12px 40px rgba(233, 30, 99, 0.07);
+	}
+	.nav-inner {
 		padding: 0 1.5rem;
+		height: 68px;
 		display: flex;
+		align-items: center;
 		justify-content: space-between;
-		align-items: center;
 	}
-	.back-home-btn {
+	.nav-logo-link {
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
-		color: var(--color-gray-600, #757575);
+		gap: 0.75rem;
 		text-decoration: none;
-		font-size: 0.9rem;
-		font-weight: 600;
-		transition: color 0.2s ease;
+		position: relative;
+		transition: transform 0.3s ease;
 	}
-	.back-home-btn:hover {
-		color: var(--color-primary-500, #e91e63);
+	.nav-logo-link:hover { transform: scale(1.03); }
+	.nav-logo-glow {
+		position: absolute;
+		inset: -4px;
+		background: radial-gradient(circle, rgba(233, 30, 99, 0.15), transparent 70%);
+		border-radius: 50%;
+		filter: blur(8px);
+		opacity: 0;
+		transition: opacity 0.3s ease;
+		pointer-events: none;
 	}
-	.arrow-icon {
-		width: 18px;
-		height: 18px;
+	.nav-logo-link:hover .nav-logo-glow { opacity: 1; }
+	.nav-logo-img {
+		width: 40px;
+		height: 40px;
+		position: relative;
+		z-index: 1;
+		filter: drop-shadow(0 2px 6px rgba(233, 30, 99, 0.18));
+	}
+	.nav-logo-text {
+		display: flex;
+		flex-direction: column;
+		position: relative;
+		z-index: 1;
+	}
+	.nav-logo-title {
+		font-size: 1.125rem;
+		font-weight: 900;
+		color: #1f2937;
+		letter-spacing: -0.02em;
+		line-height: 1.2;
+	}
+	.nav-logo-sub {
+		font-size: 0.6rem;
+		font-weight: 700;
+		color: #e91e63;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+	}
+	.nav-back-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+		padding: 0.5rem 1.125rem;
+		background: rgba(233, 30, 99, 0.06);
+		color: #e91e63;
+		font-size: 0.8125rem;
+		font-weight: 700;
+		border: 1px solid rgba(233, 30, 99, 0.12);
+		border-radius: 9999px;
+		text-decoration: none;
+		transition: all 0.25s ease;
+	}
+	.nav-back-btn:hover {
+		background: #e91e63;
+		color: #ffffff;
+		border-color: #e91e63;
+		box-shadow: 0 4px 14px rgba(233, 30, 99, 0.25);
+		transform: translateY(-1px);
+	}
+	.nav-back-arrow {
+		width: 15px;
+		height: 15px;
 		transition: transform 0.2s ease;
 	}
-	.brand-badge {
-		display: flex;
-		align-items: center;
-		gap: 0.625rem;
-		font-weight: 800;
-		font-size: 1rem;
-		color: #1a0a12;
-	}
-	.brand-logo {
-		width: 32px;
-		height: 32px;
-	}
+	.nav-back-btn:hover .nav-back-arrow { transform: translateX(-2px); }
 
-	/* Page Contents Wrapper */
-	.guide-content-wrap {
+	/* Content Layout */
+	.legal-content-wrap {
 		max-width: 1200px;
 		width: 100%;
 		margin: 0 auto;
-		padding: 4rem 1.5rem;
+		padding: 7rem 1.5rem 4rem;
 		flex-grow: 1;
 		position: relative;
 		z-index: 1;
@@ -546,7 +638,7 @@
 	/* Hero Section */
 	.hero-section {
 		margin-bottom: 3.5rem;
-		max-width: 800px;
+		text-align: left;
 	}
 	.category-tag {
 		background: var(--color-primary-50, #fce4ec);
@@ -561,36 +653,86 @@
 		margin-bottom: 1rem;
 	}
 	.hero-section h1 {
-		font-size: clamp(2rem, 5vw, 3rem);
+		font-size: clamp(2.25rem, 5vw, 3.25rem);
 		font-weight: 900;
 		color: #1a0a12;
-		margin: 0 0 1rem;
+		margin: 0 0 0.5rem;
 		letter-spacing: -0.03em;
 		line-height: 1.1;
 	}
-	.hero-desc {
-		font-size: 1.15rem;
-		line-height: 1.6;
-		color: #4b5563;
+	.last-updated {
+		font-size: 0.95rem;
+		color: var(--color-gray-600, #757575);
 		margin: 0;
 	}
 
 	/* Grid Design */
-	.guide-layout-grid {
+	.policy-layout-grid {
 		display: grid;
-		grid-template-columns: 1fr 280px;
+		grid-template-columns: 1fr 300px;
 		gap: 4rem;
 		align-items: start;
 	}
 
-	/* Sidebar Chapter Navigator */
-	.guide-sidebar {
+	/* Main Policy Body */
+	.policy-body {
+		min-width: 0;
+	}
+	.policy-body section {
+		margin-bottom: 3.5rem;
+		scroll-margin-top: 100px;
+	}
+	.policy-body section > h2 {
+		font-size: 1.625rem;
+		font-weight: 800;
+		color: #1a0a12;
+		margin: 0 0 1.25rem;
+		letter-spacing: -0.015em;
+		border-bottom: 2px solid var(--color-primary-50, #fce4ec);
+		padding-bottom: 0.5rem;
+	}
+	.policy-body section > p {
+		font-size: 1rem;
+		line-height: 1.7;
+		color: #4b5563;
+		margin: 0 0 1.25rem;
+	}
+	.styled-list {
+		margin: 0 0 1.5rem 1.25rem;
+		padding: 0;
+		list-style: none;
+	}
+	.styled-list li {
+		position: relative;
+		font-size: 1rem;
+		line-height: 1.65;
+		color: #4b5563;
+		margin-bottom: 0.75rem;
+		padding-left: 1.5rem;
+	}
+	.styled-list li::before {
+		content: "";
+		position: absolute;
+		left: 0;
+		top: 0.55rem;
+		width: 6px;
+		height: 6px;
+		background-color: var(--color-primary-500, #e91e63);
+		border-radius: 50%;
+	}
+	.styled-list li strong {
+		color: #1a0a12;
+	}
+
+	/* Sidebar Table of Contents */
+	.legal-sidebar {
 		position: sticky;
-		top: 86px; /* 70px header + 16px breathing room */
-		max-height: calc(100vh - 110px);
+		top: 112px;
+		max-height: calc(100vh - 136px);
 		display: flex;
 		flex-direction: column;
 	}
+
 	.toc-container {
 		background: rgba(255, 255, 255, 0.82);
 		backdrop-filter: blur(20px);
@@ -634,26 +776,21 @@
 		background-color: rgba(233, 30, 99, 0.2);
 		border-radius: 999px;
 	}
-	.toc-nav button {
-		background: none;
-		border: none;
-		text-align: left;
+	.toc-nav a {
 		font-size: 0.9rem;
 		color: var(--color-gray-600, #757575);
+		text-decoration: none;
 		line-height: 1.4;
-		padding: 0.5rem 0.75rem;
+		padding: 0.35rem 0.75rem;
 		border-radius: 8px;
-		cursor: pointer;
 		transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 		border-left: 2px solid transparent;
-		font-family: inherit;
-		width: 100%;
 	}
-	.toc-nav button:hover {
+	.toc-nav a:hover {
 		color: var(--color-primary-600, #d81b60);
 		background-color: var(--color-primary-50, #fce4ec);
 	}
-	.toc-nav button.active {
+	.toc-nav a.active {
 		color: var(--color-primary-800, #ad1457);
 		background-color: var(--color-primary-100, #f8bbd0);
 		font-weight: 700;
@@ -661,45 +798,18 @@
 		padding-left: 0.85rem;
 	}
 
-	/* Main Body Layout */
-	.guide-body {
-		min-width: 0;
+	/* Simple footer */
+	.legal-footer {
+		border-top: 1px solid rgba(233, 30, 99, 0.06);
+		padding: 2rem 1.5rem;
+		text-align: center;
+		background-color: #fafafa;
+		margin-top: auto;
 	}
-	.guide-section {
-		scroll-margin-top: 100px;
-		position: relative;
-	}
-	.guide-section h2 {
-		font-size: 1.75rem;
-		font-weight: 800;
-		color: #1a0a12;
-		margin: 0 0 1rem;
-		letter-spacing: -0.02em;
-	}
-	.guide-section p {
-		font-size: 1rem;
-		line-height: 1.7;
-		color: #4b5563;
-		margin: 0 0 1.5rem;
-	}
-	.section-badge {
-		background: linear-gradient(135deg, #e91e63, #f43f5e);
-		color: #ffffff;
-		font-size: 0.7rem;
-		font-weight: 700;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		padding: 0.25rem 0.65rem;
-		border-radius: 4px;
-		display: inline-block;
-		margin-bottom: 0.75rem;
-		box-shadow: 0 2px 8px rgba(233, 30, 99, 0.2);
-	}
-	.section-divider {
-		border: 0;
-		height: 1px;
-		background: linear-gradient(90deg, rgba(233, 30, 99, 0.08) 0%, rgba(233, 30, 99, 0.02) 100%);
-		margin: 3.5rem 0;
+	.legal-footer p {
+		font-size: 0.8125rem;
+		color: var(--color-gray-500, #9e9e9e);
+		margin: 0;
 	}
 
 	/* Overview Bento Cards */
@@ -710,6 +820,8 @@
 		margin-top: 2rem;
 	}
 	.overview-card {
+		display: block;
+		text-decoration: none;
 		background: #ffffff;
 		border: 1px solid rgba(233, 30, 99, 0.06);
 		border-radius: 16px;
@@ -718,7 +830,6 @@
 		cursor: pointer;
 		transition: all 0.25s ease;
 		text-align: left;
-		outline: none;
 	}
 	.overview-card:hover {
 		transform: translateY(-3px);
@@ -791,15 +902,14 @@
 		color: #1a0a12;
 		margin: 0 0 0.5rem;
 	}
-	.ux-rules-box ul {
+	.ux-rules-box .styled-list {
 		margin: 0;
-		padding-left: 1.25rem;
 	}
-	.ux-rules-box li {
-		font-size: 0.875rem;
-		color: #4b5563;
-		line-height: 1.6;
-		margin-bottom: 0.35rem;
+	.ux-rules-box .styled-list li {
+		font-size: 0.95rem;
+	}
+	.ux-rules-box .styled-list li:last-child {
+		margin-bottom: 0;
 	}
 
 	/* --- TOUCHPOINT A INTERACTIVE MOCK --- */
@@ -894,8 +1004,12 @@
 	}
 	.accent-link {
 		color: var(--color-primary-600, #d81b60);
-		text-decoration: underline;
+		text-decoration: none;
 		font-weight: 600;
+		border-bottom: 1px dashed var(--color-primary-300, #f06292);
+	}
+	.accent-link:hover {
+		border-bottom-style: solid;
 	}
 	.required-star {
 		color: var(--color-error, #ef4444);
@@ -1315,20 +1429,6 @@
 		margin: 0;
 	}
 
-	/* Simple footer */
-	.guide-footer {
-		border-top: 1px solid rgba(233, 30, 99, 0.06);
-		padding: 2rem 1.5rem;
-		text-align: center;
-		background-color: #fafafa;
-		margin-top: auto;
-	}
-	.guide-footer p {
-		font-size: 0.8125rem;
-		color: var(--color-gray-500, #9e9e9e);
-		margin: 0;
-	}
-
 	/* Animations */
 	.animate-scaleIn {
 		animation: scaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
@@ -1344,17 +1444,17 @@
 		}
 	}
 
-	/* Responsive Grid */
+	/* Media Queries */
 	@media (max-width: 980px) {
-		.guide-layout-grid {
-			grid-template-columns: 1fr;
+		.policy-layout-grid {
+			grid-template-columns: minmax(0, 1fr);
 			gap: 2rem;
 		}
-		.guide-sidebar {
+		.legal-sidebar {
 			display: none;
 		}
-		.guide-content-wrap {
-			padding: 2.5rem 1rem;
+		.legal-content-wrap {
+			padding: 7rem 1rem 2.5rem; /* keeps the title clear of the fixed nav */
 		}
 	}
 </style>

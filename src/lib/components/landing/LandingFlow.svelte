@@ -10,18 +10,11 @@
 		ChevronLeft,
 		ChevronRight
 	} from 'lucide-svelte';
-	import knives from '$lib/assets/Equipment/v2/006-knives.png';
-	import bowl from '$lib/assets/Equipment/v2/007-bowl.png';
+	import '$lib/styles/redesign.css';
+	import '$lib/components/student/request/request.css';
+	import TrackerStatus from '$lib/components/student/request/TrackerStatus.svelte';
+	import { sampleStageView } from './appSample';
 	import { reveal } from './reveal';
-
-	// Labels and tones follow statusDisplay.ts.
-	const statuses = [
-		{ cls: 's-review', label: 'Under Review' },
-		{ cls: 's-prep', label: 'Being Prepared' },
-		{ cls: 's-ready', label: 'Ready for Pickup' },
-		{ cls: 's-borrowed', label: 'Borrowed' },
-		{ cls: 's-returned', label: 'Returned' }
-	];
 
 	const steps = [
 		{
@@ -35,7 +28,7 @@
 				'Live availability on every item',
 				'One open request at a time keeps things fair'
 			],
-			note: 'Waiting for your instructor'
+			stage: 'pending_instructor' as const
 		},
 		{
 			short: 'Approve',
@@ -48,7 +41,7 @@
 				'A declined request comes with the reason',
 				'You are notified in the app and by email'
 			],
-			note: 'Approved by your instructor'
+			stage: 'approved_instructor' as const
 		},
 		{
 			short: 'Prepare',
@@ -61,7 +54,7 @@
 				'You see the moment it is ready',
 				'Pickup happens within lab hours'
 			],
-			note: 'Show your QR code at the lab desk'
+			stage: 'ready_for_pickup' as const
 		},
 		{
 			short: 'Claim',
@@ -74,7 +67,7 @@
 				'Each release is recorded in the stock ledger',
 				'Your due time is shown right away'
 			],
-			note: 'Due back Thu, Dec 19 · 4:00 PM'
+			stage: 'borrowed' as const
 		},
 		{
 			short: 'Return',
@@ -87,18 +80,16 @@
 				'Missing or damaged items open a replacement case',
 				'Clean returns keep your record in good standing'
 			],
-			note: 'All 7 pieces checked'
+			stage: 'pending_return' as const
 		}
-	];
-
-	const items = [
-		{ name: 'Chef knife set', group: 'Knives & cutting', qty: 2, img: knives },
-		{ name: 'Stainless mixing bowl', group: 'Prep ware', qty: 4, img: bowl }
 	];
 
 	let current = $state(0);
 	const step = $derived(steps[current]);
 	const last = steps.length - 1;
+	// The same sample request at each stage, through the student's real tracker.
+	const views = steps.map((s) => sampleStageView(s.stage));
+	const noop = () => {};
 </script>
 
 <section class="sec flow" id="request-flow">
@@ -159,31 +150,8 @@
 					</div>
 				</div>
 				<div class="flow-vis" aria-hidden="true">
-					<div class="card flow-card fade">
-						<div class="card-h">
-							<span>Request · Culinary Lab 2</span>
-							<span class="status {statuses[current].cls}">{statuses[current].label}</span>
-						</div>
-						{#each items as item (item.name)}
-							<div class="item-row">
-								<div class="thumb">
-									<img src={item.img} alt="" width="24" height="24" loading="lazy" decoding="async" />
-								</div>
-								<div><b>{item.name}</b><small>{item.group}</small></div>
-								<span class="qty">× {item.qty}</span>
-							</div>
-						{/each}
-						<div class="track" style="border-top:1px solid var(--line)">
-							{#each statuses as st, i (st.label)}
-								<div class="track-step" class:done={i < current} class:now={i === current}>
-									<span class="dot">{i < current ? '✓' : ''}</span>
-									<div>
-										<b>{st.label}</b>
-										{#if i === current}<small>{step.note}</small>{/if}
-									</div>
-								</div>
-							{/each}
-						</div>
+					<div class="rd rqp flow-shot fade" inert>
+						<TrackerStatus view={views[current]} onCancel={noop} onShowQr={noop} />
 					</div>
 				</div>
 			{/key}

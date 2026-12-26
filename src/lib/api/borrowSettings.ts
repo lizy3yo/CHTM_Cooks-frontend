@@ -12,6 +12,8 @@ export interface BorrowSettingsResponse {
 	maxExtendedItemsPerStudent: number;
 	allowedExtendedReasons: string[];
 	updatedAt: string | null;
+	/** When activity was last reset; confidential requests from before it are dropped. */
+	dataResetAt?: string | null;
 }
 
 export interface UpdateBorrowSettingsRequest {

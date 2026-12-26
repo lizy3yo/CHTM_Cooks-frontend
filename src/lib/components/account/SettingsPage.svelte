@@ -4,7 +4,8 @@
   menu (a row of buttons on phones), theme cards with small app previews,
   text size with a live sample, the AI assistant, and the policies in a side
   panel. Changes apply at once, so there is no save button. Roles without a
-  Help page get the guided tour here.
+  Help page get the guided tour here. The superadmin also gets sample data and
+  reset (SampleDataCard).
 -->
 <script lang="ts">
 	import '$lib/styles/redesign.css';
@@ -13,9 +14,10 @@
 	import { confirmStore } from '$lib/stores/confirm';
 	import { user } from '$lib/stores/auth';
 	import { requestTour, resetOnboarding, type OnboardingRole } from '$lib/stores/onboarding';
-	import { RotateCcw, PlayCircle, Palette, Type, Bot, ShieldCheck, FileText, Check, Compass } from 'lucide-svelte';
+	import { RotateCcw, PlayCircle, Palette, Type, Bot, ShieldCheck, FileText, Check, Compass, Database } from 'lucide-svelte';
 	import SidePanel from '$lib/components/ui/SidePanel.svelte';
 	import PolicyText from './PolicyText.svelte';
+	import SampleDataCard from './SampleDataCard.svelte';
 	import type { AccountRole } from './accountRoles';
 
 	let { role }: { role: AccountRole } = $props();
@@ -27,17 +29,20 @@
 
 	/** Help pages carry the tour for custodians, instructors and students. */
 	const tourHere = $derived(role === 'admin');
+	/** Superadmins share the admin pages, so this goes by the account itself. */
+	const dataHere = $derived($user?.role === 'superadmin');
 	const policyDate = $derived(role === 'student' ? 'May 2026' : 'February 2026');
 	const termsTitle = $derived(role === 'student' ? 'Terms and conditions' : 'Student terms and conditions');
 
-	type Section = 'appearance' | 'text' | 'assistant' | 'tour' | 'policies';
+	type Section = 'appearance' | 'text' | 'assistant' | 'tour' | 'policies' | 'data';
 	const sections = $derived(
 		[
 			{ id: 'appearance' as Section, label: 'Appearance', icon: Palette },
 			{ id: 'text' as Section, label: 'Text size', icon: Type },
 			{ id: 'assistant' as Section, label: 'AI assistant', icon: Bot },
 			...(tourHere ? [{ id: 'tour' as Section, label: 'Guided tour', icon: Compass }] : []),
-			{ id: 'policies' as Section, label: 'Policies', icon: ShieldCheck }
+			{ id: 'policies' as Section, label: 'Policies', icon: ShieldCheck },
+			...(dataHere ? [{ id: 'data' as Section, label: 'Sample data and reset', icon: Database }] : [])
 		]
 	);
 	let current = $state<Section>('appearance');
@@ -217,6 +222,8 @@
 					</div>
 				</div>
 			</section>
+
+			{#if dataHere}<SampleDataCard />{/if}
 		</div>
 	</div>
 </div>
