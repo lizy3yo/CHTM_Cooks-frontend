@@ -5,7 +5,7 @@
  */
 
 import { offlineFetch } from './offlineFirst';
-import { donationsAPI, type DonationRecord, type CreateDonationInput } from '../donations';
+import { donationsAPI, type DonationResponse, type CreateDonationRequest } from '../donations';
 
 export const donationsOfflineAPI = {
 	/**
@@ -16,7 +16,7 @@ export const donationsOfflineAPI = {
 		search?: string;
 		page?: number;
 		limit?: number;
-	} = {}): Promise<{ donations: DonationRecord[]; total: number; page: number; limit: number; pages: number }> {
+	} = {}): Promise<{ donations: DonationResponse[]; total: number; page: number; limit: number; pages: number }> {
 		try {
 			const query = new URLSearchParams();
 			if (params.status) query.set('status', params.status);
@@ -26,7 +26,7 @@ export const donationsOfflineAPI = {
 
 			const url = `/api/donations${query.toString() ? `?${query.toString()}` : ''}`;
 
-			const data = await offlineFetch<{ donations: DonationRecord[]; total: number; page: number; limit: number; pages: number }>(url, {
+			const data = await offlineFetch<{ donations: DonationResponse[]; total: number; page: number; limit: number; pages: number }>(url, {
 				strategy: 'cache-first',
 				cacheTable: 'donations',
 				method: 'GET'
@@ -42,9 +42,9 @@ export const donationsOfflineAPI = {
 	/**
 	 * Get donation by ID with offline support
 	 */
-	async getById(id: string): Promise<DonationRecord> {
+	async getById(id: string): Promise<DonationResponse> {
 		try {
-			const data = await offlineFetch<DonationRecord>(`/api/donations/${id}`, {
+			const data = await offlineFetch<DonationResponse>(`/api/donations/${id}`, {
 				strategy: 'cache-first',
 				cacheTable: 'donations',
 				method: 'GET'
@@ -60,9 +60,9 @@ export const donationsOfflineAPI = {
 	/**
 	 * Create donation with offline support
 	 */
-	async create(payload: CreateDonationInput): Promise<DonationRecord> {
+	async create(payload: CreateDonationRequest): Promise<DonationResponse> {
 		try {
-			const data = await offlineFetch<DonationRecord>('/api/donations', {
+			const data = await offlineFetch<DonationResponse>('/api/donations', {
 				method: 'POST',
 				body: JSON.stringify(payload),
 				queueIfOffline: true,
@@ -81,9 +81,9 @@ export const donationsOfflineAPI = {
 	/**
 	 * Approve donation with offline support
 	 */
-	async approve(id: string): Promise<DonationRecord> {
+	async approve(id: string): Promise<DonationResponse> {
 		try {
-			const data = await offlineFetch<DonationRecord>(`/api/donations/${id}/approve`, {
+			const data = await offlineFetch<DonationResponse>(`/api/donations/${id}/approve`, {
 				method: 'POST',
 				queueIfOffline: true,
 				actionType: 'UPDATE_REQUEST',
@@ -101,9 +101,9 @@ export const donationsOfflineAPI = {
 	/**
 	 * Reject donation with offline support
 	 */
-	async reject(id: string, reason: string): Promise<DonationRecord> {
+	async reject(id: string, reason: string): Promise<DonationResponse> {
 		try {
-			const data = await offlineFetch<DonationRecord>(`/api/donations/${id}/reject`, {
+			const data = await offlineFetch<DonationResponse>(`/api/donations/${id}/reject`, {
 				method: 'POST',
 				body: JSON.stringify({ reason }),
 				queueIfOffline: true,

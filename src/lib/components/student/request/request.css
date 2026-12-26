@@ -322,7 +322,7 @@ html.dark .rqp .rqtrack li.bad b { color: #f87171; }
 	.rqp .rsteps small { display: none; }
 	.rqp .rsteps b { font-size: 11.5px; white-space: nowrap; }
 	.rqp .dstrip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-	.rqp .rfoot { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--bg); margin: 16px 0 0; padding: 10px 0; z-index: 5; box-shadow: 0 0 0 16px var(--bg); clip-path: inset(-1px -16px -16px -16px); }
+	.rqp .rfoot { background: var(--bg); margin: 16px 0 0; padding: 10px 0; box-shadow: 0 0 0 16px var(--bg); clip-path: inset(-1px -16px -16px -16px); }
 	.rqp .pickrow { flex-wrap: wrap; }
 	.rqp .pickrow > div.pt { flex: 1 1 0; min-width: 0; }
 	.rqp .pickrow .qline { flex-basis: 100%; margin-left: 0; justify-content: flex-end; }

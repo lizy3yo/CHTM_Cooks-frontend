@@ -195,6 +195,8 @@
 	const MY_CLASSES_URL = '/api/class-codes/my-classes';
 	// Server-rendered with every student page (the layout reads it).
 	let availableClassCodes = $state<ClassCodeResponse[]>(seeded<{ classCodes?: ClassCodeResponse[] }>(MY_CLASSES_URL)?.classCodes ?? []);
+	// A closed or archived class takes no new requests (the server refuses them too).
+	const openClassCodes = $derived(availableClassCodes.filter((c) => c.isActive !== false && !c.isArchived));
 	let loadingClassCodes = $state(false);
 	let classCodesLoaded = $state(false);
 	let hasNoEnrollment = $state(false);
@@ -376,11 +378,11 @@
 
 	// ── Derived helpers for the form ────────────────────────────────────────
 	const totalPieces = $derived(selectedItems.reduce((a, i) => a + i.requestedQuantity, 0));
-	const selectedClass = $derived(availableClassCodes.find((c) => c.id === selectedClassCodeId) ?? null);
+	const selectedClass = $derived(openClassCodes.find((c) => c.id === selectedClassCodeId) ?? null);
 	const filteredClassCodes = $derived(
 		classSearchQuery.trim() === ''
-			? availableClassCodes
-			: availableClassCodes.filter((c) =>
+			? openClassCodes
+			: openClassCodes.filter((c) =>
 					[c.courseCode, c.courseName, c.section, c.semester, c.academicYear]
 						.join(' ')
 						.toLowerCase()
@@ -516,7 +518,7 @@
 			}
 			if (!selectedClassCodeId) stepErrors.classCode = 'Choose the class this request is for';
 			if (enrollmentError) stepErrors.classCode = "We couldn't check your classes. Retry above.";
-			else if (hasNoEnrollment || (classCodesLoaded && availableClassCodes.length === 0))
+			else if (hasNoEnrollment || (classCodesLoaded && openClassCodes.length === 0))
 				stepErrors.classCode = 'You must be enrolled in at least one class to send a request.';
 		} else if (currentStep === 3) {
 			if (!purposeDetails.trim()) stepErrors.purposeDetails = 'Tell us what the equipment is for';
@@ -698,7 +700,7 @@
 			toastStore.error("We couldn't check your classes. Retry, then add it.", 'Could not check');
 			return;
 		}
-		if (hasNoEnrollment || (classCodesLoaded && availableClassCodes.length === 0)) {
+		if (hasNoEnrollment || (classCodesLoaded && openClassCodes.length === 0)) {
 			toastStore.error('You must be enrolled in a class to add equipment.', 'Not enrolled');
 			return;
 		}
@@ -800,7 +802,7 @@
 		const next: Record<string, string> = {};
 		if (!selectedClassCodeId) next.classCode = 'Choose the class this request is for.';
 		if (enrollmentError) next.classCode = "We couldn't check your classes. Retry above.";
-		else if (hasNoEnrollment || availableClassCodes.length === 0)
+		else if (hasNoEnrollment || openClassCodes.length === 0)
 			next.classCode = 'You must be enrolled in at least one class to send a request.';
 		if (holdActive) next.obligations = 'Borrowing is on hold until the missing or damaged equipment is replaced.';
 		if (openRecord) next.pendingRequest = 'You already have a request in progress. You can send a new one after it is returned.';
@@ -905,7 +907,7 @@
 		returnTime = '17:00';
 		notes = '';
 		acknowledgeTerms = false;
-		selectedClassCodeId = availableClassCodes.length === 1 ? availableClassCodes[0].id : '';
+		selectedClassCodeId = openClassCodes.length === 1 ? openClassCodes[0].id : '';
 		errors = {};
 		submitError = '';
 		currentStep = 1;
@@ -947,11 +949,11 @@
 			if (!response.ok) throw new Error('Failed to fetch class codes');
 			const data = await response.json();
 			availableClassCodes = data.classCodes || [];
-			if (availableClassCodes.length === 0) {
+			if (openClassCodes.length === 0) {
 				hasNoEnrollment = true;
 				errors = { ...errors, classCode: 'You must be enrolled in at least one class to send a request.' };
-			} else if (availableClassCodes.length === 1) {
-				selectedClassCodeId = availableClassCodes[0].id;
+			} else if (openClassCodes.length === 1) {
+				selectedClassCodeId = openClassCodes[0].id;
 			}
 		} catch (error) {
 			console.error('[CLASS-CODES] Failed to load class codes:', error);
@@ -1407,7 +1409,7 @@
 									{#if item.available === 0 && !item.isrequired}
 										<span class="c-red">None free on the days you can book. Remove it to continue.</span>
 									{:else}
-										{#if sizeOf(item)}<b>{sizeOf(item)}</b> · {/if}up to {maxFor(item)} allowed · {freeOn(item, borrowDate)} free on {shortDayLabel(borrowDate)}
+										{#if sizeOf(item)}<b>{sizeOf(item)}</b>{' · '}{/if}up to {maxFor(item)} allowed · {freeOn(item, borrowDate)} free on {shortDayLabel(borrowDate)}
 									{/if}
 								</small>
 							</div>
@@ -1497,10 +1499,10 @@
 				<div class="card" data-tour="student-request-classcode">
 					<h3>Which class?</h3>
 					<p class="s">Your instructor for this class approves the request.</p>
-					{#if loadingClassCodes && availableClassCodes.length === 0}
+					{#if loadingClassCodes && openClassCodes.length === 0}
 						<div class="opts col">{#each [1, 2] as n (n)}<div class="skel" style="height:58px"></div>{/each}</div>
-					{:else if availableClassCodes.length > 0}
-						{#if availableClassCodes.length > 6}
+					{:else if openClassCodes.length > 0}
+						{#if openClassCodes.length > 6}
 							<div class="tools" style="margin:12px 0 0">
 								<label class="search"><Search size={16} /><input type="search" placeholder="Search your classes" bind:value={classSearchQuery} /></label>
 							</div>
@@ -1723,7 +1725,7 @@
 						<div class="pt">
 							<b>{item.name}</b>
 							<small>
-								{#if sizeOf(item)}{sizeOf(item)} · {/if}{item.category} · {shortDayLabel(borrowDate).replace(/,.*$/, '')} {parseDay(borrowDate).getDate()}: {freeOn(item, borrowDate)} free{#if nextBookable}{' · '}{shortDayLabel(nextBookable).replace(/,.*$/, '')} {parseDay(nextBookable).getDate()}: {freeOn(item, nextBookable)} free{/if}
+								{#if sizeOf(item)}{sizeOf(item)}{' · '}{/if}{item.category} · {shortDayLabel(borrowDate).replace(/,.*$/, '')} {parseDay(borrowDate).getDate()}: {freeOn(item, borrowDate)} free{#if nextBookable}{' · '}{shortDayLabel(nextBookable).replace(/,.*$/, '')} {parseDay(nextBookable).getDate()}: {freeOn(item, nextBookable)} free{/if}
 							</small>
 						</div>
 						{#if added}

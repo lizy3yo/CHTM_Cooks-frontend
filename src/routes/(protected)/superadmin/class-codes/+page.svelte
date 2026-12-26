@@ -74,6 +74,8 @@
 	let activeComplete = $state(!!seedList && seedList.classCodes.length >= seedList.pagination.total);
 	let loading = $state(!seedList);
 	let archivedLoading = $state(!seedArchived);
+	// Until the totals arrive the cards show a dash, never a misleading 0.
+	let statsReady = $state(!!classCodesAPI.peekCachedStats());
 	let stats = $state<ClassCodeStats>(
 		classCodesAPI.peekCachedStats() ?? { totalClasses: 0, activeClasses: 0, archivedClasses: 0, totalStudents: 0, avgClassSize: 0, totalInstructors: 0 }
 	);
@@ -127,6 +129,7 @@
 	async function loadStats(forceRefresh = true): Promise<void> {
 		try {
 			stats = await classCodesAPI.getStats(forceRefresh);
+			statsReady = true;
 		} catch {
 			/* keep the last numbers */
 		}
@@ -526,17 +529,17 @@
 		</button>
 		<button type="button" class="stat" onclick={() => (activeTab = 'all')}>
 			<p class="ml">Students enrolled</p>
-			<p class="mv">{stats.totalStudents.toLocaleString()}</p>
+			<p class="mv">{statsReady ? stats.totalStudents.toLocaleString() : '—'}</p>
 			<p class="mh">across all classes</p>
 		</button>
 		<button type="button" class="stat" onclick={() => (activeTab = 'all')}>
 			<p class="ml">Average class size</p>
-			<p class="mv">{Number(stats.avgClassSize || 0).toFixed(1)}</p>
+			<p class="mv">{statsReady ? Number(stats.avgClassSize || 0).toFixed(1) : '—'}</p>
 			<p class="mh">students per class</p>
 		</button>
 		<button type="button" class="stat" onclick={() => goto('/superadmin/users?role=instructor')} title="Open the instructors in Users">
 			<p class="ml">Instructors teaching</p>
-			<p class="mv">{stats.totalInstructors}</p>
+			<p class="mv">{statsReady ? stats.totalInstructors : '—'}</p>
 			<p class="mh">this semester</p>
 		</button>
 	</div>
