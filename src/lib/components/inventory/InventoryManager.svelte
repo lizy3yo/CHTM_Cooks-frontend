@@ -3932,7 +3932,7 @@ Kitchen Stove,Equipment,4-burner with oven,Equipment,,2,1,2,Station 1`;
 			<div class="callout">
 				<TriangleAlert size={18} />
 				<span><b>Needs attention:</b>
-					{#if outOfStockItems.length > 0}{outOfStockItems.length} {outOfStockItems.length === 1 ? 'kind of equipment has' : 'kinds of equipment have'} none on the shelf{/if}{#if outOfStockItems.length > 0 && lowStockItems.length > 0} · {/if}{#if lowStockItems.length > 0}{lowStockItems.length} {lowStockItems.length === 1 ? 'is' : 'are'} running low{/if}.</span>
+					{#if outOfStockItems.length > 0}{outOfStockItems.length} {outOfStockItems.length === 1 ? 'kind of equipment has' : 'kinds of equipment have'} none on the shelf{/if}{#if outOfStockItems.length > 0 && lowStockItems.length > 0}{' · '}{/if}{#if lowStockItems.length > 0}{lowStockItems.length} {lowStockItems.length === 1 ? 'is' : 'are'} running low{/if}.</span>
 				{#if outOfStockItems.length > 0}
 					<button type="button" class="btn sm" onclick={() => { switchTab('all-items'); statusFilter = 'out-of-stock'; }}>Show none available</button>
 				{/if}
