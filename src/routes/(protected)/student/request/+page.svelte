@@ -53,6 +53,7 @@
 	import { sizeLabel } from '$lib/utils/equipmentDisplay';
 	import { catalogAPI, type CatalogItem, type CatalogResponse } from '$lib/api/catalog';
 	import { openEquipment } from '$lib/stores/details.svelte';
+	import RecordLink from '$lib/components/details/RecordLink.svelte';
 	import { subscribeToInventoryChanges, type DayAvailability } from '$lib/api/inventory';
 	import { borrowRequestsAPI, type BorrowRequestRecord } from '$lib/api/borrowRequests';
 	import { replacementObligationsAPI, type ReplacementObligation } from '$lib/api/replacementObligations';
@@ -1401,10 +1402,10 @@
 					{#each [1, 2, 3] as n (n)}<div class="skel" style="height:62px;margin-bottom:8px"></div>{/each}
 				{:else if selectedItems.length > 0}
 					{#each pageOf(selectedItems, itemsPage) as item (item.id)}
-						<div class="pickrow {item.available === 0 && !item.isrequired ? 'out' : ''}">
+						<div class="pickrow opens {item.available === 0 && !item.isrequired ? 'out' : ''}">
 							{@render photo(item.id, item.name, item.picture, 44)}
 							<div class="pt">
-								<b>{item.name}{#if item.isrequired}<span class="badge t-violet">Required</span>{/if}</b>
+								<b><RecordLink kind="equipment" id={item.id} label="See the details of {item.name}" class="rowlink">{item.name}</RecordLink>{#if item.isrequired}<span class="badge t-violet">Required</span>{/if}</b>
 								<small>
 									{#if item.available === 0 && !item.isrequired}
 										<span class="c-red">None free on the days you can book. Remove it to continue.</span>
@@ -1606,8 +1607,8 @@
 						<button type="button" class="link" onclick={() => goToStep(1)}>Change</button>
 					</div>
 					{#each pageOf(selectedItems, reviewPage) as item (item.id)}
-						<div class="srow">
-							<span class="eqi">{@render photo(item.id, item.name, item.picture, 32)}<span class="eqt"><span class="eqn">{item.name}</span>{#if sizeOf(item)}<small>{sizeOf(item)}</small>{/if}</span></span>
+						<div class="srow opens">
+							<span class="eqi">{@render photo(item.id, item.name, item.picture, 32)}<span class="eqt"><span class="eqn"><RecordLink kind="equipment" id={item.id} label="See the details of {item.name}" class="rowlink">{item.name}</RecordLink></span>{#if sizeOf(item)}<small>{sizeOf(item)}</small>{/if}</span></span>
 							<b>× {item.requestedQuantity}</b>
 						</div>
 					{:else}

@@ -77,7 +77,9 @@
 		const cat = item.categoryId ? catalog?.categories.find((c) => c.id === item.categoryId) : null;
 		return cat?.name ?? item.categoryName ?? item.category ?? 'Uncategorized';
 	});
-	const maxPieces = $derived(item ? Math.max(1, Math.min(item.maxQuantityPerRequest ?? Infinity, Math.max(0, ...freeOn(item)))) : 1);
+	// The request form takes at most this many of one kind.
+	const MAX_PER_ITEM = 5;
+	const maxPieces = $derived(item ? Math.max(1, Math.min(item.maxQuantityPerRequest ?? MAX_PER_ITEM, MAX_PER_ITEM, Math.max(0, ...freeOn(item)))) : 1);
 	const inCart = $derived(item ? ($requestCartItems.find((c) => String(c.itemId) === String(item.id))?.quantity ?? 0) : 0);
 	const openRequest = $derived(requests.find((r) => OPEN_STATUSES.includes(r.status)) ?? null);
 	const onHold = $derived(owes || requests.some((r) => r.status === 'missing'));

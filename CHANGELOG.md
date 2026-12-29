@@ -4,6 +4,16 @@ All notable changes to the CHTM Cooks frontend are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.15] - 2026-12-29
+
+### Added
+- Request equipment: clicking a piece of equipment, in step 1 or in
+  Review, opens its details.
+
+### Fixed
+- Equipment details opened outside the catalog show the real limit of 5
+  pieces per request.
+
 ## [2.0.14] - 2026-12-25
 
 ### Added

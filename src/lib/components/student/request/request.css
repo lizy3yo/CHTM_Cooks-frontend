@@ -83,6 +83,14 @@ html.dark .rqp .rsteps li.done span.sn { background: #064e3b; color: #6ee7b7; }
 .rqp .pickrow > div.pt { min-width: 0; }
 .rqp .pickrow b .badge { margin-left: 4px; vertical-align: 1px; font-size: 11px; padding: 1px 7px; }
 .rqp .pickrow.out { border-color: #fecaca; }
+/* The whole row opens the equipment's details: the name is the button and its
+   click area covers the row. The photo and the quantity controls stay on top. */
+.rqp .opens { position: relative; cursor: pointer; }
+.rqp .opens .rowlink::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.rqp .opens .eph, .rqp .opens .qline { position: relative; z-index: 1; }
+.rqp .opens .qline { cursor: default; pointer-events: none; }
+.rqp .opens .qline > * { pointer-events: auto; }
+.rqp .opens:hover .rowlink { color: var(--pink); text-decoration-color: currentColor; }
 .rqp .picklist2 { max-height: min(52vh, 460px); overflow-y: auto; padding-right: 2px; }
 .rqp .picklist2 .pickrow { cursor: pointer; }
 .rqp .picklist2 .pickrow .ml-auto, .rqp .pickrow .ml-auto { margin-left: auto; }
