@@ -675,7 +675,8 @@
 	}
 	.icat .eqgrid {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+		/* At most five per row (four 14px gaps); fewer when a card would drop under 210px. */
+		grid-template-columns: repeat(auto-fill, minmax(max(210px, calc((100% - 56px) / 5 - 0.5px)), 1fr));
 		gap: 14px;
 	}
 	.icat .eqcard {
